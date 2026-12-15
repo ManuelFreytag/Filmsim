@@ -1,0 +1,104 @@
+name: "Fujichrome Provia 100F"
+code: "RDP III"
+datasheet_ref: "Fujifilm AF3-036E"
+process: "E-6"
+iso: 100
+rms_granularity: 8
+description: >-
+  Daylight-balanced professional E-6 color reversal slide film (matches X-S20
+  PROVIA / Standard). Features Micro-Fine-Grain AgBrI emulsions across 3 speed
+  tiers per layer, faithful spectral reproduction, clean Dmin highlights, and
+  deep Dmax=3.55 shadows.
+
+# Spectral sensitivity parameterization (380-730 nm, dual-asymmetric Gaussian lobes in nm)
+# Models published log-sensitivity curves from Fujifilm AF3-036E.
+spectral_sensitivity:
+  blue:
+    peak_nm: 445.0
+    sigma_short_nm: 28.0
+    sigma_long_nm: 22.0
+    secondary_peak_nm: 415.0
+    secondary_sigma_nm: 16.0
+    secondary_weight: 0.35
+  green:
+    peak_nm: 545.0
+    sigma_short_nm: 26.0
+    sigma_long_nm: 19.0
+    secondary_peak_nm: 512.0
+    secondary_sigma_nm: 18.0
+    secondary_weight: 0.28
+  red:
+    peak_nm: 636.0
+    sigma_short_nm: 25.0
+    sigma_long_nm: 16.0
+    secondary_peak_nm: 598.0
+    secondary_sigma_nm: 20.0
+    secondary_weight: 0.25
+
+# Spectral dye absorption profiles (380-730 nm) after E-6 CD-3 color development,
+# including physical unwanted blue/green side-absorptions of real CMY couplers.
+spectral_dyes:
+  d_min_rgb_approx: [0.105, 0.112, 0.128] # Clear triacetate base + slight warm UV/blue barrier
+  d_max_target: 3.55
+  yellow:
+    peak_nm: 446.0
+    sigma_short_nm: 30.0
+    sigma_long_nm: 26.0
+    side_absorptions: []
+  magenta:
+    peak_nm: 546.0
+    sigma_short_nm: 24.0
+    sigma_long_nm: 22.0
+    side_absorptions:
+      - { peak_nm: 442.0, sigma_nm: 28.0, weight: 0.13 }
+  cyan:
+    peak_nm: 656.0
+    sigma_short_nm: 34.0
+    sigma_long_nm: 28.0
+    side_absorptions:
+      - { peak_nm: 545.0, sigma_nm: 35.0, weight: 0.08 }
+      - { peak_nm: 445.0, sigma_nm: 32.0, weight: 0.05 }
+
+# Intra-emulsion optical scattering (MTF turbidity & subtle AHU residual halation in micrometers)
+optics:
+  mtf_sigma_um:
+    blue: 2.1   # Top layer: sharpest
+    green: 3.1  # Middle layer
+    red: 4.3    # Bottom layer: widest Mie turbidity scatter
+  halation:
+    radius_um: [165.0, 110.0, 60.0]    # Red (bottom), Green (mid), Blue (top)
+    strength: [0.020, 0.007, 0.001]    # E-6 anti-halation undercoat keeps halation subtle
+
+# E-6 First-Developer 2D reaction-diffusion & inter-layer iodide inhibition (IIE)
+chemistry:
+  diffusion_steps: 36
+  developer_diffusion_um: 85.0         # Lateral Mackie-line acutance radius
+  exhaustion_strength: 0.22            # Local highlight micro-contrast & 105% MTF boost
+  agitation_rate: 0.35                 # Continuous rotary/nitrogen-burst E-6 agitation
+  inter_image_matrix:                  # Cross-layer First-Dev iodide inhibition -> cleaner color purity
+    # [from_R, from_G, from_B] inhibiting target row [R, G, B]
+    - [0.00, 0.15, 0.05]
+    - [0.14, 0.00, 0.12]
+    - [0.05, 0.16, 0.00]
+
+# Silver halide (AgBrI) procedural crystal architecture (4-photon latent-image threshold)
+# 3 speed sub-populations (Slow / Medium / Fast) shape the emergent H&D toe, gamma, and shoulder.
+crystals:
+  cell_size_um: 1.65
+  photon_threshold: 4
+  dye_cloud_sigma_multiplier: 1.70
+  midgray_density_target: 0.72         # 18% reflectance -> T ~= 0.18 (sRGB ~118/255 middle gray)
+  sublayers:                           # [weight, rel_radius, rel_sensitivity]
+    - { name: "slow",   weight: 0.36, radius_factor: 0.68, sensitivity_factor: 0.30 }
+    - { name: "medium", weight: 0.42, radius_factor: 1.00, sensitivity_factor: 1.00 }
+    - { name: "fast",   weight: 0.22, radius_factor: 1.42, sensitivity_factor: 3.30 }
+  layers:
+    red:   { crystals_per_cell: 15, mean_radius_um: 0.33, lognormal_sigma: 0.26 }
+    green: { crystals_per_cell: 16, mean_radius_um: 0.30, lognormal_sigma: 0.25 }
+    blue:  { crystals_per_cell: 14, mean_radius_um: 0.35, lognormal_sigma: 0.27 }
+
+# Direct-positive lightbox / slide scanner readout
+lightbox:
+  illuminant: "D55"
+  viewing_flare: 0.0035                # 0.35% optical viewing flare lifts Dmax=3.55 naturally
+  display_gamma_adaptation: 1.0

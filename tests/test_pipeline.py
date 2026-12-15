@@ -1,0 +1,129 @@
+"""Physics invariant and integration tests for the Fujichrome E-6 simulation pipeline."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+
+from filmsim.cli import main as cli_main
+from filmsim.pipeline import DevelopConfig, develop_file, develop_linear_rgb
+from filmsim.spectral import build_spectral_tables
+from filmsim.stocks import list_stock_names, load_stock
+from filmsim.synthetic_target import write_synthetic_target_tiff
+
+
+def test_stock_datasheets_load() -> None:
+    """Ensure Provia 100F and Velvia 50 stock definitions load with expected E-6 metadata."""
+    names = list_stock_names()
+    assert "provia_100f" in names
+    assert "velvia_50" in names
+
+    provia = load_stock("provia_100f")
+    velvia = load_stock("velvia_50")
+    assert provia.process == "E-6"
+    assert velvia.process == "E-6"
+    assert velvia.d_max_target > provia.d_max_target
+
+
+def test_spectral_tables_preserve_achromatic_neutrality() -> None:
+    """Verify neutral gray scene input receives balanced actinic exposure and neutral LUT gray."""
+    for stock_key in ("provia_100f", "velvia_50"):
+        stock = load_stock(stock_key)
+        tables = build_spectral_tables(stock)
+
+        white_actinic = tables.rgb_to_actinic_matrix @ np.array([1.0, 1.0, 1.0], dtype=np.float32)
+        np.testing.assert_allclose(white_actinic, np.ones(3, dtype=np.float32), atol=1e-5)
+
+        # Mid-table diagonal (u_C == u_M == u_Y) must remain close to neutral D65 gray
+        mid_rgb = tables.cmy_density_lut[20, 20, 20]
+        channel_spread = float(np.max(mid_rgb) - np.min(mid_rgb))
+        assert channel_spread < 0.025
+
+
+def test_e6_reversal_monotonicity_and_neutral_midgray() -> None:
+    """Verify increasing exposure decreases CMY dye density and increases slide luminance."""
+    exposures = [0.004, 0.045, 0.18, 0.90, 4.0]
+    strip = np.zeros((64, 64 * len(exposures), 3), dtype=np.float32)
+    for idx, val in enumerate(exposures):
+        strip[:, idx * 64 : (idx + 1) * 64, :] = val
+
+    res = develop_linear_rgb(
+        strip,
+        DevelopConfig(stock_name="provia_100f", samples_per_pixel=16),
+    )
+
+    zone_densities = []
+    zone_srgb_means = []
+    for idx in range(len(exposures)):
+        x0, x1 = idx * 64 + 16, (idx + 1) * 64 - 16
+        d_patch = res.cmy_optical_density[16:48, x0:x1, :]
+        s_patch = res.srgb_encoded[16:48, x0:x1, :]
+        zone_densities.append(float(np.mean(d_patch)))
+        zone_srgb_means.append(np.mean(s_patch, axis=(0, 1)))
+
+    # E-6 direct-positive: higher scene exposure -> lower surviving CMY dye density -> brighter sRGB
+    for i in range(len(exposures) - 1):
+        assert zone_densities[i] > zone_densities[i + 1]
+        assert float(np.mean(zone_srgb_means[i])) < float(np.mean(zone_srgb_means[i + 1]))
+
+    # 18% middle gray (zone 2) should land near perceptual middle gray and stay neutral
+    mid_rgb = zone_srgb_means[2]
+    assert 0.38 <= float(np.mean(mid_rgb)) <= 0.54
+    assert float(np.max(mid_rgb) - np.min(mid_rgb)) < 0.04
+
+
+def test_velvia_50_exhibits_steeper_contrast_and_higher_saturation_than_provia() -> None:
+    """Verify Velvia 50 produces steeper H&D contrast and stronger green-channel separation."""
+    scene = np.zeros((64, 192, 3), dtype=np.float32)
+    scene[:, 0:64, :] = 0.035
+    scene[:, 64:128, :] = 0.72
+    scene[:, 128:192, :] = np.array([0.08, 0.32, 0.07], dtype=np.float32)
+
+    provia = develop_linear_rgb(
+        scene,
+        DevelopConfig(stock_name="provia_100f", samples_per_pixel=16),
+    )
+    velvia = develop_linear_rgb(
+        scene,
+        DevelopConfig(stock_name="velvia_50", samples_per_pixel=16),
+    )
+
+    p_contrast = float(
+        np.mean(provia.cmy_optical_density[16:48, 16:48])
+        - np.mean(provia.cmy_optical_density[16:48, 80:112])
+    )
+    v_contrast = float(
+        np.mean(velvia.cmy_optical_density[16:48, 16:48])
+        - np.mean(velvia.cmy_optical_density[16:48, 80:112])
+    )
+    assert v_contrast > p_contrast
+
+    # Foliage green relative chroma (G / (R + B)) should be stronger on Velvia 50
+    p_foliage = np.mean(provia.linear_display_rgb[16:48, 144:176], axis=(0, 1))
+    v_foliage = np.mean(velvia.linear_display_rgb[16:48, 144:176], axis=(0, 1))
+    p_purity = float(p_foliage[1] / (p_foliage[0] + p_foliage[2] + 1e-6))
+    v_purity = float(v_foliage[1] / (v_foliage[0] + v_foliage[2] + 1e-6))
+    assert v_purity > p_purity
+
+
+def test_end_to_end_synthetic_target_and_cli(tmp_path: Path) -> None:
+    """Verify full file pipeline and CLI write 16-bit TIFF, JPEG, and Grain Microscope PNG."""
+    target = write_synthetic_target_tiff(tmp_path / "target.tif", width=360, height=240)
+    result, written = develop_file(
+        input_path=target,
+        output_dir=tmp_path / "out",
+        config=DevelopConfig(
+            stock_name="provia_100f",
+            samples_per_pixel=4,
+            render_microscope=True,
+            microscope_size_px=128,
+        ),
+    )
+    assert len(written) == 3
+    assert all(p.is_file() for p in written)
+    assert result.microscope_srgb is not None
+    assert result.microscope_srgb.shape == (128, 128, 3)
+    assert float(np.std(result.microscope_srgb)) > 0.015
+
+    assert cli_main(["stocks"]) == 0
