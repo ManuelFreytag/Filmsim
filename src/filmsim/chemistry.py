@@ -52,8 +52,10 @@ def _downsample_2x(field: mx.array) -> mx.array:
     )
 
 
-def _upsample_bilinear(field: mx.array, target_h: int, target_w: int) -> mx.array:
-    """Smoothly upsample a continuum chemical field back to full image resolution."""
+def _upsample_bilinear(
+    field: mx.array, target_h: int, target_w: int, strip_rows: int = 1024
+) -> mx.array:
+    """Smoothly upsample a continuum chemical field back to full image resolution in row strips."""
     sh, sw = field.shape[0], field.shape[1]
     if sh == target_h and sw == target_w:
         return field
@@ -65,19 +67,27 @@ def _upsample_bilinear(field: mx.array, target_h: int, target_w: int) -> mx.arra
     y1 = np.minimum(y0 + 1, sh - 1)
     x1 = np.minimum(x0 + 1, sw - 1)
 
-    wy = mx.array(
-        (y_coords - y0).reshape(-1, 1, 1) if field.ndim == 3 else (y_coords - y0)[:, None]
-    )
-    wx = mx.array(
-        (x_coords - x0).reshape(1, -1, 1) if field.ndim == 3 else (x_coords - x0)[None, :]
-    )
-
-    iy0, iy1 = mx.array(y0), mx.array(y1)
+    wy_all = y_coords - y0
+    wx_np = (x_coords - x0).reshape(1, -1, 1) if field.ndim == 3 else (x_coords - x0)[None, :]
+    wx = mx.array(wx_np)
     ix0, ix1 = mx.array(x0), mx.array(x1)
 
-    top = (1.0 - wx) * field[iy0][:, ix0] + wx * field[iy0][:, ix1]
-    bot = (1.0 - wx) * field[iy1][:, ix0] + wx * field[iy1][:, ix1]
-    return (1.0 - wy) * top + wy * bot
+    strips: list[mx.array] = []
+    for r0 in range(0, target_h, strip_rows):
+        r1 = min(r0 + strip_rows, target_h)
+        wy_slice = wy_all[r0:r1]
+        wy = mx.array(wy_slice.reshape(-1, 1, 1) if field.ndim == 3 else wy_slice[:, None])
+        row0 = field[mx.array(y0[r0:r1])]
+        row1 = field[mx.array(y1[r0:r1])]
+        top = (1.0 - wx) * row0[:, ix0] + wx * row0[:, ix1]
+        bot = (1.0 - wx) * row1[:, ix0] + wx * row1[:, ix1]
+        strip = (1.0 - wy) * top + wy * bot
+        mx.eval(strip)
+        strips.append(strip)
+
+    out = mx.concatenate(strips, axis=0) if len(strips) > 1 else strips[0]
+    mx.eval(out)
+    return out
 
 
 def _laplacian_reflect(grid: mx.array) -> mx.array:
@@ -115,6 +125,8 @@ def solve_e6_first_developer_chemistry(
     coarse_pitch_um = pixel_pitch_um * (float(w) / float(ch_w))
 
     demand_rgb = _expected_first_dev_fraction(coarse_exp, stock, base_sensitivities_rgb)
+    mx.eval(demand_rgb)
+    del coarse_exp
 
     # Dimensionless explicit diffusion coefficient (clamped <= 0.20 for strict 2D CFL stability)
     total_var_um2 = chem.developer_diffusion_um**2
@@ -130,7 +142,7 @@ def solve_e6_first_developer_chemistry(
     exhaustion = float(chem.exhaustion_strength)
     agitation = float(chem.agitation_rate)
 
-    for _ in range(chem.diffusion_steps):
+    for step in range(chem.diffusion_steps):
         # Active silver reduction rate in First Developer
         active_rate = demand_rgb * (dev[:, :, None] / (1.0 + inh))
         mean_rate = mx.mean(active_rate, axis=-1)
@@ -148,6 +160,8 @@ def solve_e6_first_developer_chemistry(
         lap_inh = _laplacian_reflect(inh)
         inh = inh + (0.8 * kappa_per_step) * lap_inh + dt * (cross_release - 0.55 * inh)
         inh = mx.maximum(inh, 0.0)
+        if (step + 1) % 8 == 0:
+            mx.eval(dev, inh)
 
     # Normalize developer activity relative to uniform mid-gray bath equilibrium so global
     # mid-gray density calibration stays invariant while preserving local Mackie-line contrast!
@@ -158,7 +172,11 @@ def solve_e6_first_developer_chemistry(
     # experience zero net color shift while saturated colors trigger cross-layer inhibition!
     mean_inh = mx.mean(inh, axis=-1, keepdims=True)
     differential_inh = mx.maximum(inh - 0.85 * mean_inh, 0.0)
+    mx.eval(dev_normalized, differential_inh)
+    del demand_rgb, dev, inh
 
     full_dev = _upsample_bilinear(dev_normalized, h, w)
+    del dev_normalized
     full_inh = _upsample_bilinear(differential_inh, h, w)
+    del differential_inh
     return full_dev, full_inh

@@ -378,9 +378,17 @@ def simulate_crystals_and_dye_clouds(
 
     Processes tiles of `tile_size x tile_size` pixels so full 26 MP X-S20 RAWs (or 60 MP medium
     format files) keep peak GPU memory below 1.5 GB and avoid macOS Metal command-buffer timeouts.
+    When `pixel_pitch_um` is coarse (e.g. downsampled previews <6 MP), sub-pixel ray count scales
+    automatically with pixel area so Selwyn RMS granularity stays physically consistent.
     """
     kernel = _get_crystal_kernel()
     h, w, _ = actinic_exposure.shape
+    ref_pitch_um = 6.0
+    if pixel_pitch_um > ref_pitch_um:
+        area_ratio = (pixel_pitch_um / ref_pitch_um) ** 2
+        effective_samples = min(64, max(samples_per_pixel, round(samples_per_pixel * area_ratio)))
+    else:
+        effective_samples = max(1, samples_per_pixel)
     out_tiles_y: list[mx.array] = []
 
     for y0 in range(0, h, tile_size):
@@ -430,8 +438,11 @@ def simulate_crystals_and_dye_clouds(
             mx.eval(tile_3d)
             row_tiles.append(tile_3d)
 
-        out_tiles_y.append(
-            mx.concatenate(row_tiles, axis=1) if len(row_tiles) > 1 else row_tiles[0]
-        )
+        row_out = mx.concatenate(row_tiles, axis=1) if len(row_tiles) > 1 else row_tiles[0]
+        mx.eval(row_out)
+        del row_tiles
+        out_tiles_y.append(row_out)
 
-    return mx.concatenate(out_tiles_y, axis=0) if len(out_tiles_y) > 1 else out_tiles_y[0]
+    result = mx.concatenate(out_tiles_y, axis=0) if len(out_tiles_y) > 1 else out_tiles_y[0]
+    mx.eval(result)
+    return result

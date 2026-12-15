@@ -133,39 +133,52 @@ def get_prepared_stock(
 
 def linear_to_srgb(linear_rgb: np.ndarray) -> np.ndarray:
     """Encode linear D65 sRGB light into IEC 61966-2-1 display sRGB [0, 1]."""
-    clipped = np.clip(linear_rgb, 0.0, 1.0)
-    return np.where(
-        clipped <= 0.0031308,
-        clipped * 12.92,
-        1.055 * np.power(clipped, 1.0 / 2.4) - 0.055,
-    ).astype(np.float32)
+    out = np.clip(linear_rgb, 0.0, 1.0).astype(np.float32, copy=True)
+    hi = out > np.float32(0.0031308)
+    out[~hi] *= np.float32(12.92)
+    out[hi] = np.float32(1.055) * np.power(out[hi], np.float32(1.0 / 2.4)) - np.float32(0.055)
+    return out
 
 
-def _apply_cmy_spectral_lut(cmy_density: mx.array, tables: SpectralTables) -> mx.array:
+def _apply_cmy_spectral_lut(
+    cmy_density: mx.array, tables: SpectralTables, strip_rows: int = 2048
+) -> mx.array:
     """Evaluate 36-band Beer-Lambert transmission and D55 lightbox colorimetry via 3D LUT."""
     kernel = _get_lut3d_kernel()
     h, w, _ = cmy_density.shape
-    n_pixels = h * w
     lut_size = tables.cmy_density_lut.shape[0]
 
     lut_mx = mx.array(tables.cmy_density_lut.reshape(-1))
     inv_max = mx.array(np.array([1.0 / tables.cmy_lut_max_density], dtype=np.float32))
-    params = mx.array(np.array([n_pixels, lut_size], dtype=np.int32))
 
-    (rgb_flat,) = kernel(
-        inputs=[mx.contiguous(cmy_density).reshape(-1), lut_mx, inv_max, params],
-        grid=(n_pixels, 1, 1),
-        threadgroup=(256, 1, 1),
-        output_shapes=[(n_pixels * 3,)],
-        output_dtypes=[mx.float32],
-    )
-    out = rgb_flat.reshape((h, w, 3))
+    strips: list[mx.array] = []
+    for r0 in range(0, h, strip_rows):
+        r1 = min(r0 + strip_rows, h)
+        sh = r1 - r0
+        n_pixels = sh * w
+        params = mx.array(np.array([n_pixels, lut_size], dtype=np.int32))
+        (rgb_flat,) = kernel(
+            inputs=[mx.contiguous(cmy_density[r0:r1]).reshape(-1), lut_mx, inv_max, params],
+            grid=(n_pixels, 1, 1),
+            threadgroup=(256, 1, 1),
+            output_shapes=[(n_pixels * 3,)],
+            output_dtypes=[mx.float32],
+        )
+        strip_out = rgb_flat.reshape((sh, w, 3))
+        mx.eval(strip_out)
+        strips.append(strip_out)
+
+    out = mx.concatenate(strips, axis=0) if len(strips) > 1 else strips[0]
     mx.eval(out)
     return out
 
 
 def _sample_patch_nearest_bilinear(
-    field: np.ndarray, cx_norm: float, cy_norm: float, out_sz: int, span_px: float
+    field: np.ndarray | mx.array,
+    cx_norm: float,
+    cy_norm: float,
+    out_sz: int,
+    span_px: float,
 ) -> np.ndarray:
     """Sample a continuous sub-region of an exposure or chemistry field for microscope zoom."""
     h, w = field.shape[:2]
@@ -180,24 +193,30 @@ def _sample_patch_nearest_bilinear(
     x1 = np.minimum(x0 + 1, w - 1)
     y1 = np.minimum(y0 + 1, h - 1)
 
+    x_base, x_stop = int(x0.min()), int(x1.max()) + 1
+    y_base, y_stop = int(y0.min()), int(y1.max()) + 1
+    patch = np.asarray(field[y_base:y_stop, x_base:x_stop], dtype=np.float32)
+    lx0, lx1 = x0 - x_base, x1 - x_base
+    ly0, ly1 = y0 - y_base, y1 - y_base
+
     wx = (xs - x0).astype(np.float32)
     wy = (ys - y0).astype(np.float32)
-    if field.ndim == 3:
+    if patch.ndim == 3:
         wx = wx[None, :, None]
         wy = wy[:, None, None]
     else:
         wx = wx[None, :]
         wy = wy[:, None]
 
-    top = (1.0 - wx) * field[y0][:, x0] + wx * field[y0][:, x1]
-    bot = (1.0 - wx) * field[y1][:, x0] + wx * field[y1][:, x1]
+    top = (1.0 - wx) * patch[ly0][:, lx0] + wx * patch[ly0][:, lx1]
+    bot = (1.0 - wx) * patch[ly1][:, lx0] + wx * patch[ly1][:, lx1]
     return ((1.0 - wy) * top + wy * bot).astype(np.float32)
 
 
 def render_grain_microscope_patch(
-    actinic_opt_np: np.ndarray,
-    dev_np: np.ndarray,
-    inh_np: np.ndarray,
+    actinic_opt_np: np.ndarray | mx.array,
+    dev_np: np.ndarray | mx.array,
+    inh_np: np.ndarray | mx.array,
     stock: FilmStock,
     tables: SpectralTables,
     calibrated: CalibratedCrystalParams,
@@ -240,7 +259,10 @@ def render_grain_microscope_patch(
         seed=seed,
     )
     lin_rgb = _apply_cmy_spectral_lut(cmy_micro, tables)
-    return linear_to_srgb(np.asarray(lin_rgb))
+    lin_rgb_np = np.array(lin_rgb, dtype=np.float32, copy=True)
+    del exp_sub, dev_sub, inh_sub, cmy_micro, lin_rgb
+    mx.clear_cache()
+    return linear_to_srgb(lin_rgb_np)
 
 
 def develop_linear_rgb(linear_srgb: np.ndarray, config: DevelopConfig) -> DevelopResult:
@@ -253,16 +275,20 @@ def develop_linear_rgb(linear_srgb: np.ndarray, config: DevelopConfig) -> Develo
         raise ValueError(f"Unknown film_format '{config.film_format}'. Choose from: {valid}")
 
     h, w, _ = linear_srgb.shape
-    film_long_mm, film_short_mm = FILM_FORMATS_MM[config.film_format]
+    film_long_mm, _ = FILM_FORMATS_MM[config.film_format]
     long_px = max(h, w)
     pixel_pitch_um = (film_long_mm * 1000.0) / float(long_px)
 
     # Stage 1: Spectral sensitization (linear D65 sRGB -> 36-band radiance x stock S_l(lambda))
     mat_mx = mx.array(tables.rgb_to_actinic_matrix.T)
-    actinic_0 = mx.maximum(mx.array(linear_srgb.astype(np.float32)) @ mat_mx, 0.0)
+    actinic_0 = mx.maximum(mx.array(np.asarray(linear_srgb, dtype=np.float32)) @ mat_mx, 0.0)
+    mx.eval(actinic_0)
 
-    # Stage 2: Intra-emulsion Mie turbidity MTF & film-base halation via 2D GPU FFT
+    # Stage 2: Intra-emulsion Mie turbidity MTF & film-base halation via tiled 2D GPU FFT
     actinic_opt = apply_emulsion_optics(actinic_0, stock.optics, pixel_pitch_um=pixel_pitch_um)
+    mx.eval(actinic_opt)
+    del actinic_0, mat_mx
+    mx.clear_cache()
 
     # Stage 4: E-6 First-Developer 2D reaction-diffusion & cross-layer iodide inhibition
     dev_act, iodide_inh = solve_e6_first_developer_chemistry(
@@ -271,7 +297,24 @@ def develop_linear_rgb(linear_srgb: np.ndarray, config: DevelopConfig) -> Develo
         base_sensitivities_rgb=calibrated.base_sensitivities_rgb,
         pixel_pitch_um=pixel_pitch_um,
     )
-    mx.eval(actinic_opt, dev_act, iodide_inh)
+    mx.eval(dev_act, iodide_inh)
+    mx.clear_cache()
+
+    micro_np = None
+    if config.render_microscope:
+        micro_np = render_grain_microscope_patch(
+            actinic_opt_np=actinic_opt,
+            dev_np=dev_act,
+            inh_np=iodide_inh,
+            stock=stock,
+            tables=tables,
+            calibrated=calibrated,
+            image_pixel_pitch_um=pixel_pitch_um,
+            center_xy=config.microscope_center_xy,
+            size_px=config.microscope_size_px,
+            microscope_pitch_um=config.microscope_pitch_um,
+            seed=config.seed,
+        )
 
     # Stage 3 & 5: Procedural cellular Poisson AgBrI crystals + E-6 Gaussian CMY dye clouds
     cmy_density = simulate_crystals_and_dye_clouds(
@@ -286,28 +329,17 @@ def develop_linear_rgb(linear_srgb: np.ndarray, config: DevelopConfig) -> Develo
         samples_per_pixel=config.samples_per_pixel,
         seed=config.seed,
     )
+    del actinic_opt, dev_act, iodide_inh
+    mx.clear_cache()
 
     # Stage 6: 36-band Beer-Lambert CMY + side-absorptions + D55 lightbox readout
     lin_display = _apply_cmy_spectral_lut(cmy_density, tables)
-    lin_np = np.asarray(lin_display)
+    lin_np = np.array(lin_display, dtype=np.float32, copy=True)
+    del lin_display
+    cmy_np = np.array(cmy_density, dtype=np.float32, copy=True)
+    del cmy_density
+    mx.clear_cache()
     srgb_np = linear_to_srgb(lin_np)
-    cmy_np = np.asarray(cmy_density)
-
-    micro_np = None
-    if config.render_microscope:
-        micro_np = render_grain_microscope_patch(
-            actinic_opt_np=np.asarray(actinic_opt),
-            dev_np=np.asarray(dev_act),
-            inh_np=np.asarray(iodide_inh),
-            stock=stock,
-            tables=tables,
-            calibrated=calibrated,
-            image_pixel_pitch_um=pixel_pitch_um,
-            center_xy=config.microscope_center_xy,
-            size_px=config.microscope_size_px,
-            microscope_pitch_um=config.microscope_pitch_um,
-            seed=config.seed,
-        )
 
     frame_area_um2 = (w * pixel_pitch_um) * (h * pixel_pitch_um)
     crystals_per_cell = sum(layer.crystals_per_cell for layer in stock.crystals.layers_rgb)

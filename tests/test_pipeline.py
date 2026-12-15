@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import mlx.core as mx
 import numpy as np
 
 from filmsim.cli import main as cli_main
+from filmsim.optics import apply_emulsion_optics
 from filmsim.pipeline import DevelopConfig, develop_file, develop_linear_rgb
 from filmsim.spectral import build_spectral_tables
 from filmsim.stocks import list_stock_names, load_stock
@@ -127,3 +129,55 @@ def test_end_to_end_synthetic_target_and_cli(tmp_path: Path) -> None:
     assert float(np.std(result.microscope_srgb)) > 0.015
 
     assert cli_main(["stocks"]) == 0
+
+
+def test_tiled_optics_avoids_bluestein_oom_and_seams_above_4096px() -> None:
+    """Ensure >4096-px frames stay in Stockham FFT tiles with seamless energy conservation."""
+    stock = load_stock("provia_100f")
+    # Width 4400 exceeds MLX's 4096-point Stockham FFT limit and spans multiple overlap-save tiles.
+    uniform = mx.ones((256, 4400, 3), dtype=mx.float32) * 0.42
+    mx.eval(uniform)
+    mx.clear_cache()
+    mx.reset_peak_memory()
+
+    filtered_uniform = apply_emulsion_optics(uniform, stock.optics, pixel_pitch_um=5.76)
+    peak_bytes = mx.get_peak_memory()
+    out_np = np.asarray(filtered_uniform)
+
+    # Bluestein chirp-Z on >4096 px would use several GiB; tiled Stockham stays <256 MiB.
+    assert peak_bytes < 256 * 1024 * 1024
+    np.testing.assert_allclose(out_np, 0.42, atol=1e-5)
+
+    # Smooth horizontal gradient across tile boundaries must have no step discontinuity at seams.
+    ramp_x = np.linspace(0.05, 0.95, 4400, dtype=np.float32)[None, :, None]
+    ramp = mx.array(np.broadcast_to(ramp_x, (128, 4400, 3)).copy())
+    mx.eval(ramp)
+    filtered_ramp = np.asarray(apply_emulsion_optics(ramp, stock.optics, pixel_pitch_um=5.76))
+    dx = np.abs(np.diff(filtered_ramp[64, :, 0]))
+    assert float(np.max(dx)) < 0.002
+
+
+def test_sequential_multi_stock_microscope_releases_metal_cache(tmp_path: Path) -> None:
+    """Verify batch CLI `--stock all --microscope` develops all combinations and frees GPU cache."""
+    in_dir = tmp_path / "samples"
+    out_dir = tmp_path / "output"
+    write_synthetic_target_tiff(in_dir / "frame_a.tif", width=320, height=240)
+    write_synthetic_target_tiff(in_dir / "frame_b.tif", width=320, height=240)
+
+    rc = cli_main(
+        [
+            "develop",
+            str(in_dir),
+            "--out",
+            str(out_dir),
+            "--stock",
+            "all",
+            "--microscope",
+            "--samples",
+            "4",
+        ]
+    )
+    assert rc == 0
+    # 2 input frames x 2 stocks x 3 artifacts (.tif, .jpg, _microscope.png) = 12 files
+    assert len(list(out_dir.iterdir())) == 12
+    assert mx.get_cache_memory() == 0
