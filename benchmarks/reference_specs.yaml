@@ -1,0 +1,99 @@
+# Declarative Fujifilm datasheet targets, synthetic color probes, and benchmark presets.
+# Kept strictly separate from physical simulation code in src/filmsim/.
+
+datasheets:
+  provia_100f:
+    ref: "AF3-036E"
+    d_min: 0.11
+    d_max: 3.55
+    rms_granularity: 8
+    gamma_low: 1.65
+    gamma_high: 2.00
+    mtf_50_cymm: 50.0
+  velvia_50:
+    ref: "AF3-0221E2"
+    d_min: 0.12
+    d_max: 3.80
+    rms_granularity: 9
+    gamma_low: 2.00
+    gamma_high: 2.45
+    mtf_50_cymm: 60.0
+
+# Canonical Macbeth ColorChecker 24 patch names matching COLORCHECKER_24_LINEAR_SRGB order
+colorchecker_24_names:
+  - "Dark Skin"
+  - "Light Skin"
+  - "Blue Sky"
+  - "Foliage"
+  - "Blue Flower"
+  - "Bluish Green"
+  - "Orange"
+  - "Purplish Blue"
+  - "Moderate Red"
+  - "Purple"
+  - "Yellow Green"
+  - "Orange Yellow"
+  - "Blue"
+  - "Green"
+  - "Red"
+  - "Yellow"
+  - "Magenta"
+  - "Cyan"
+  - "White 90%"
+  - "Neutral 8"
+  - "Neutral 6.5"
+  - "Neutral 5 (18%)"
+  - "Neutral 3.5"
+  - "Black 3.1%"
+
+# High-saturation linear D65 sRGB probes for gamut clipping and hue-twist audits
+saturated_primary_probes:
+  - { name: "Vivid Red", rgb: [0.75, 0.03, 0.02] }
+  - { name: "Emerald Green", rgb: [0.03, 0.65, 0.06] }
+  - { name: "Cobalt Blue", rgb: [0.03, 0.06, 0.72] }
+  - { name: "Canary Yellow", rgb: [0.80, 0.72, 0.02] }
+  - { name: "Electric Cyan", rgb: [0.02, 0.62, 0.72] }
+  - { name: "Deep Magenta", rgb: [0.65, 0.04, 0.55] }
+
+# Benchmark execution presets (full datasheet verification vs fast CI/iteration mode)
+presets:
+  full:
+    hd_n_steps: 41
+    hd_log10_h_min: -3.0
+    hd_log10_h_max: 1.5
+    hd_patch_px: 48
+    hd_samples_per_pixel: 8
+    rms_aperture_diameter_um: 48.0
+    rms_sample_pitch_um: 0.25
+    rms_patch_size_px: 1536
+    selwyn_patch_px: 256
+    selwyn_ref_long_px: 6000
+    selwyn_samples_per_pixel: 16
+    mtf_pixel_pitch_um: 3.0
+    mtf_width_px: 512
+    mtf_height_px: 448
+    mtf_edge_angle_deg: 5.0
+    mtf_samples_per_pixel: 12
+    mtf_crystal_realizations: 4
+    color_patch_px: 48
+    color_samples_per_pixel: 12
+  fast:
+    hd_n_steps: 41
+    hd_log10_h_min: -3.0
+    hd_log10_h_max: 1.5
+    hd_patch_px: 32
+    hd_samples_per_pixel: 4
+    rms_aperture_diameter_um: 48.0
+    rms_sample_pitch_um: 0.25
+    rms_patch_size_px: 768
+    selwyn_patch_px: 128
+    selwyn_ref_long_px: 6000
+    selwyn_samples_per_pixel: 8
+    mtf_pixel_pitch_um: 3.0
+    mtf_width_px: 512
+    mtf_height_px: 256
+    mtf_edge_angle_deg: 5.0
+    mtf_samples_per_pixel: 8
+    mtf_crystal_realizations: 2
+    color_patch_px: 32
+    color_samples_per_pixel: 8

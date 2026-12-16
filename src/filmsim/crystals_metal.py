@@ -143,10 +143,12 @@ for (uint s = 0u; s < n_samples; ++s) {
                     float var_eff = var_dye + var_sub;
                     if (dist2 > 8.0f * var_eff) continue;
 
-                    // Quantum photon absorption & E-6 First-Developer reduction probability
+                    // Quantum photon absorption & E-6 First-Developer reduction probability.
+                    // Developer exhaustion and iodide inhibition scale effective exposure so
+                    // specular highlights still clear cleanly to D_min instead of capping gray.
                     float area_um2 = 3.14159265f * r_um * r_um;
-                    float mu = eff_sens * area_um2 * E_ch;
-                    float p_first_dev = saturate(latent_prob_4photon(mu) * chem_mod);
+                    float mu = eff_sens * area_um2 * E_ch * chem_mod;
+                    float p_first_dev = latent_prob_4photon(mu);
 
                     // E-6 Reversal Physics: crystals REDUCED in First Developer are bleached out;
                     // crystals SURVIVING First Developer (u.w >= p_first_dev) are chemically

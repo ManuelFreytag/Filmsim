@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from filmsim.benchmark import benchmark_stocks, write_benchmark_artifacts
 from filmsim.pipeline import (
     DevelopConfig,
     develop_file,
@@ -229,6 +230,32 @@ def _cmd_test_target(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_benchmark(args: argparse.Namespace) -> int:
+    """Run quantitative H&D, ISO 10508 RMS granularity, MTF, and colorimetry benchmarks."""
+    stock_keys = _resolve_stock_selection(args.stock)
+    out_dir = Path(args.out)
+
+    mode_label = "fast" if args.fast else "full"
+    joined = ", ".join(stock_keys)
+    print(f"Running sensitometry benchmark ({mode_label}, seed={args.seed}) on: {joined}")
+    suite = benchmark_stocks(stock_keys, seed=args.seed, fast=args.fast)
+    written = write_benchmark_artifacts(suite, output_dir=out_dir)
+
+    for r in suite.stocks:
+        print(
+            f"  [{r.stock_key:<11}] "
+            f"Dmin={r.hd.d_min_visual:.3f} Dmax={r.hd.d_max_visual:.2f}/{r.d_max_target:.2f} "
+            f"gamma={r.hd.gamma_midscale:.2f} lat={r.hd.exposure_latitude_stops:.2f}EV | "
+            f"RMS={r.granularity.rms_visual:.2f}/{r.rms_granularity_target} | "
+            f"Mackie={r.mtf.mackie_peak_5_15_cymm * 100.0:.1f}%@{r.mtf.mackie_peak_freq_cymm:.0f} "
+            f"MTF50={r.mtf.mtf_50_freq_cymm:.1f}cy/mm | "
+            f"neut={r.colorimetry.neutral_srgb_max_spread:.4f} ({r.elapsed_seconds:.2f}s)"
+        )
+    for p in written:
+        print(f"  -> {p}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Create the top-level `filmsim` CLI argument parser."""
     parser = argparse.ArgumentParser(
@@ -309,6 +336,24 @@ def build_parser() -> argparse.ArgumentParser:
     tt.add_argument("--height", type=int, default=1200, help="Synthetic target height")
     tt.add_argument("--samples", type=int, default=12, help="Monte Carlo samples per pixel")
 
+    bm = sub.add_parser(
+        "benchmark",
+        help="Run quantitative sensitometry (H&D, ISO 10508 RMS, MTF, ColorChecker) benchmarks",
+    )
+    bm.add_argument("--stock", default="all", help="Stock key, comma-separated list, or 'all'")
+    bm.add_argument("--out", default="output", help="Output directory (default: output/)")
+    bm.add_argument(
+        "--seed",
+        type=int,
+        default=20261215,
+        help="Deterministic PRNG seed for reproducible measurements (default: 20261215)",
+    )
+    bm.add_argument(
+        "--fast",
+        action="store_true",
+        help="Use smaller patches / fewer realizations for rapid iteration",
+    )
+
     return parser
 
 
@@ -323,6 +368,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_develop(args)
     if args.command == "test-target":
         return _cmd_test_target(args)
+    if args.command == "benchmark":
+        return _cmd_benchmark(args)
     return 1
 
 

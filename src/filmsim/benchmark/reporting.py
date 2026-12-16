@@ -1,0 +1,513 @@
+"""JSON, Markdown, and pure-SVG report writers for sensitometry benchmark runs."""
+
+from __future__ import annotations
+
+import json
+import math
+from html import escape
+from pathlib import Path
+
+from filmsim.benchmark.specs import (
+    BenchmarkSuiteReport,
+    ReferenceSpecs,
+    load_reference_specs,
+)
+
+_SVG_PANEL_W = 460
+_SVG_PANEL_H = 370
+_SVG_GAP = 20
+_SVG_PAD_L, _SVG_PAD_R, _SVG_PAD_T, _SVG_PAD_B = 58, 24, 48, 52
+_SVG_PLOT_W = _SVG_PANEL_W - _SVG_PAD_L - _SVG_PAD_R
+_SVG_PLOT_H = _SVG_PANEL_H - _SVG_PAD_T - _SVG_PAD_B
+
+
+def format_markdown_report(
+    suite: BenchmarkSuiteReport,
+    specs: ReferenceSpecs | None = None,
+) -> str:
+    """Format a human-readable Markdown sensitometry, granularity, MTF, and colorimetry report."""
+    ref_specs = specs if specs is not None else load_reference_specs()
+    lines: list[str] = [
+        "# `filmsim` Quantitative Sensitometry & Physics Benchmark Report",
+        "",
+        f"- **Generated (UTC):** `{suite.generated_utc}`",
+        f"- **Seed:** `{suite.seed}` | **Mode:** `{'fast' if suite.fast_mode else 'full'}`",
+        "- **Plots:** `sensitometry_hd_curves.svg`, `sensitometry_mtf_curves.svg`",
+        "",
+        "## 1. Executive Summary vs. Fujifilm Datasheets",
+        "",
+        (
+            "| Stock | Datasheet | D_min (V) | D_max (V / Target) | Gamma (0.5-2.0) | "
+            "Lat (D=0.3..2.5) | ISO 10508 RMS (Meas / Target) | Mackie Peak (5-15 cy/mm) | "
+            "MTF50 (cy/mm) | Neutral Spread (sRGB) |"
+        ),
+        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+
+    for r in suite.stocks:
+        lines.append(
+            f"| **{r.stock_name}** (`{r.stock_key}`) | {r.datasheet_ref} | "
+            f"{r.hd.d_min_visual:.3f} | {r.hd.d_max_visual:.2f} / {r.d_max_target:.2f} | "
+            f"{r.hd.gamma_midscale:.2f} | {r.hd.exposure_latitude_stops:.2f} stops | "
+            f"{r.granularity.rms_visual:.2f} / {r.rms_granularity_target} | "
+            f"{r.mtf.mackie_peak_5_15_cymm * 100.0:.1f}% @ {r.mtf.mackie_peak_freq_cymm:.0f} | "
+            f"{r.mtf.mtf_50_freq_cymm:.1f} | {r.colorimetry.neutral_srgb_max_spread:.4f} |"
+        )
+
+    for r in suite.stocks:
+        ref = ref_specs.datasheets.get(r.stock_key)
+        gamma_note = (
+            f"Datasheet target gamma {ref.gamma_low:.2f}-{ref.gamma_high:.2f}" if ref else ""
+        )
+        lines.extend(
+            [
+                "",
+                "---",
+                "",
+                f"## {r.stock_name} (`{r.stock_key}` — {r.stock_code}, {r.datasheet_ref})",
+                "",
+                f"*Completed in {r.elapsed_seconds:.2f} s.*",
+                "",
+                "### A. Per-Channel H&D Characteristic Curves (41 Steps, -3.0 to +1.5 log10 H)",
+                "",
+                "| Channel | D_min | Mid-Gray (0 EV) | D_max | Mid-Scale Gamma | Notes |",
+                "| :--- | ---: | ---: | ---: | ---: | :--- |",
+                (
+                    f"| **Visual (Beer-Lambert)** | {r.hd.d_min_visual:.3f} | "
+                    f"{r.hd.midgray_density_visual:.3f} | {r.hd.d_max_visual:.3f} | "
+                    f"{r.hd.gamma_midscale:.3f} | Peak gamma = {r.hd.gamma_max:.2f}, "
+                    f"Lat = {r.hd.exposure_latitude_stops:.2f} stops |"
+                ),
+                (
+                    f"| Cyan (Red layer) | {r.hd.d_min_cmy[0]:.3f} | "
+                    f"{r.hd.midgray_density_cmy[0]:.3f} | {r.hd.d_max_cmy[0]:.3f} | "
+                    f"{r.hd.gamma_midscale_cmy[0]:.3f} | Max CMY spread (active) = "
+                    f"{r.hd.max_channel_mismatch_od:.3f} OD |"
+                ),
+                (
+                    f"| Magenta (Green layer) | {r.hd.d_min_cmy[1]:.3f} | "
+                    f"{r.hd.midgray_density_cmy[1]:.3f} | {r.hd.d_max_cmy[1]:.3f} | "
+                    f"{r.hd.gamma_midscale_cmy[1]:.3f} | Exposure @ net D=1.00: "
+                    f"{r.hd.exposure_at_net_d1:.4f} |"
+                ),
+                (
+                    f"| Yellow (Blue layer) | {r.hd.d_min_cmy[2]:.3f} | "
+                    f"{r.hd.midgray_density_cmy[2]:.3f} | {r.hd.d_max_cmy[2]:.3f} | "
+                    f"{r.hd.gamma_midscale_cmy[2]:.3f} | {gamma_note} |"
+                ),
+                "",
+                "### B. ISO 10508 Diffuse RMS Granularity & Selwyn Format Scaling",
+                "",
+                (
+                    f"- **48.0 um Circular Aperture (`{r.granularity.sample_pitch_um:.2f} um/px`, "
+                    f"`{r.granularity.patch_size_px}x{r.granularity.patch_size_px}` patch at net "
+                    f"D = {r.granularity.measured_net_density_visual:.3f}):** "
+                    f"**RMS Visual = {r.granularity.rms_visual:.2f}** "
+                    f"(Datasheet target: **{r.granularity.datasheet_rms_target}**; "
+                    f"C/M/Y = {r.granularity.rms_cmy[0]:.2f} / "
+                    f"{r.granularity.rms_cmy[1]:.2f} / {r.granularity.rms_cmy[2]:.2f})"
+                ),
+                (
+                    f"- **Selwyn Format Scaling Ratios (vs. 35mm):** "
+                    f"`apsc/35mm` = **{r.granularity.selwyn_ratio_apsc_to_35mm:.3f}** "
+                    f"(ideal 1.532), "
+                    f"`645/35mm` = **{r.granularity.selwyn_ratio_645_to_35mm:.3f}** "
+                    f"(ideal 0.643)"
+                ),
+                "",
+                "| Format | Long Edge (mm) | Pitch @ 6000px (um) | Net D (V) | "
+                "Per-Pixel RMS | Selwyn G (OD*um) |",
+                "| :--- | ---: | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for sf in r.granularity.selwyn_formats:
+            lines.append(
+                f"| `{sf.film_format}` | {sf.film_long_mm:.1f} | {sf.pixel_pitch_um:.3f} | "
+                f"{sf.mean_net_density_visual:.3f} | {sf.rms_per_pixel:.2f} | "
+                f"{sf.selwyn_g_od_um:.4f} |"
+            )
+
+        lines.extend(
+            [
+                "",
+                "### C. Slanted-Edge MTF (ISO 12233, 1-120 cy/mm) & Optics Energy Conservation",
+                "",
+                (
+                    f"- **Optics Energy Conservation Max Error:** "
+                    f"`{r.mtf.optics_energy_conservation_err:.2e}`"
+                ),
+                (
+                    f"- **First-Developer Mackie-Line Peak (5-15 cy/mm):** "
+                    f"**{r.mtf.mackie_peak_5_15_cymm * 100.0:.1f}%** "
+                    f"@ **{r.mtf.mackie_peak_freq_cymm:.0f} cy/mm** "
+                    f"(**{r.mtf.mackie_boost_over_optics_5_15 * 100.0:+.1f}%** chemical lift "
+                    f"above pure emulsion optics)"
+                ),
+                (
+                    f"- **Key Frequencies (Visual):** "
+                    f"10 cy/mm = {r.mtf.mtf_at_10_cymm * 100.0:.1f}%, "
+                    f"30 cy/mm = {r.mtf.mtf_at_30_cymm * 100.0:.1f}%, "
+                    f"50 cy/mm = {r.mtf.mtf_at_50_cymm * 100.0:.1f}%"
+                ),
+                (
+                    f"- **50% MTF Frequency:** Visual = **{r.mtf.mtf_50_freq_cymm:.1f} cy/mm** "
+                    f"(R / G / B = {r.mtf.mtf_50_freq_rgb_cymm[0]:.1f} / "
+                    f"{r.mtf.mtf_50_freq_rgb_cymm[1]:.1f} / "
+                    f"{r.mtf.mtf_50_freq_rgb_cymm[2]:.1f} cy/mm)"
+                ),
+                "",
+                "### D. Synthetic ColorChecker & Neutral-Axis Colorimetry Audit",
+                "",
+                (
+                    f"- **Neutral Axis:** Stage-1 actinic max rel. spread = "
+                    f"`{r.colorimetry.neutral_actinic_max_rel_spread:.2e}`, "
+                    f"sRGB max spread = `{r.colorimetry.neutral_srgb_max_spread:.4f}`, "
+                    f"max Lab C* = `{r.colorimetry.neutral_max_chroma_ab:.2f}`, "
+                    f"18% mid-gray sRGB = `({r.colorimetry.midgray_srgb[0]:.3f}, "
+                    f"{r.colorimetry.midgray_srgb[1]:.3f}, {r.colorimetry.midgray_srgb[2]:.3f})`"
+                ),
+                (
+                    f"- **24-Patch ColorChecker:** Mean dE2000 = "
+                    f"**{r.colorimetry.colorchecker_mean_delta_e2000:.2f}**, "
+                    f"Mean Chroma Ratio = "
+                    f"**{r.colorimetry.colorchecker_mean_chroma_ratio:.3f}**, "
+                    f"Mean/Max |Hue Shift| = "
+                    f"{r.colorimetry.colorchecker_mean_abs_hue_shift_deg:.2f} / "
+                    f"{r.colorimetry.colorchecker_max_abs_hue_shift_deg:.2f} deg, "
+                    f"Out-of-sRGB Rate = "
+                    f"**{r.colorimetry.colorchecker_gamut_clip_rate * 100.0:.1f}%**"
+                ),
+                (
+                    f"- **Saturated Primaries (6 Probes):** Max |Hue Shift| = "
+                    f"{r.colorimetry.primary_max_abs_hue_shift_deg:.2f} deg, "
+                    f"**Max Clipping Hue Twist = "
+                    f"{r.colorimetry.primary_max_clipping_hue_twist_deg:.2f} deg**, "
+                    f"Out-of-sRGB Rate = "
+                    f"**{r.colorimetry.primary_gamut_clip_rate * 100.0:.1f}%**"
+                ),
+                "",
+                "| Saturated Probe | Output sRGB | Unclipped Slide sRGB | Hue Shift (deg) | "
+                "Clip Twist (deg) | Out of sRGB? |",
+                "| :--- | :--- | :--- | ---: | ---: | :--- |",
+            ]
+        )
+        for p in r.colorimetry.patches:
+            if p.category != "saturated_primary":
+                continue
+            out_s = (
+                f"({p.output_srgb_encoded[0]:.2f}, "
+                f"{p.output_srgb_encoded[1]:.2f}, "
+                f"{p.output_srgb_encoded[2]:.2f})"
+            )
+            unc_s = (
+                f"({p.unclipped_slide_linear_srgb[0]:+.2f}, "
+                f"{p.unclipped_slide_linear_srgb[1]:+.2f}, "
+                f"{p.unclipped_slide_linear_srgb[2]:+.2f})"
+            )
+            lines.append(
+                f"| {p.name} | `{out_s}` | `{unc_s}` | {p.hue_shift_deg:+.2f} | "
+                f"{p.clipping_hue_twist_deg:+.2f} | "
+                f"{'YES' if p.is_out_of_srgb_gamut else 'no'} |"
+            )
+
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _svg_header(n_panels: int) -> tuple[list[str], int]:
+    """Build the shared SVG root header and CSS style block for multi-panel charts."""
+    total_w = n_panels * _SVG_PANEL_W + (n_panels - 1) * _SVG_GAP
+    total_h = _SVG_PANEL_H + 26
+    header = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{total_w}" height="{total_h}" '
+        f'viewBox="0 0 {total_w} {total_h}">',
+        "<style>",
+        "  text { font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif; }",
+        "  .title { font-size: 14px; font-weight: 600; fill: #111827; }",
+        "  .subtitle { font-size: 11px; fill: #4b5563; }",
+        "  .axis { font-size: 10px; fill: #374151; }",
+        "  .grid { stroke: #e5e7eb; stroke-width: 1; }",
+        "  .box { fill: #ffffff; stroke: #d1d5db; stroke-width: 1; }",
+        "</style>",
+        f'<rect width="{total_w}" height="{total_h}" fill="#f9fafb" />',
+    ]
+    return header, total_h
+
+
+def _svg_polyline(xs: list[float], ys: list[float]) -> str:
+    """Format parallel coordinate lists into a compact SVG polyline `points` attribute."""
+    return " ".join(f"{x:.1f},{y:.1f}" for x, y in zip(xs, ys, strict=True))
+
+
+def _svg_panel_chrome(
+    svg: list[str],
+    ox: int,
+    total_h: int,
+    title: str,
+    subtitle: str,
+    x_label: str,
+    y_label: str,
+) -> tuple[int, int]:
+    """Append panel background box, titles, and axis labels; return plot origin `(px0, py0)`."""
+    px0 = ox + _SVG_PAD_L
+    py0 = _SVG_PAD_T
+    svg.extend(
+        [
+            f'<rect x="{ox + 6}" y="6" width="{_SVG_PANEL_W - 12}" height="{total_h - 12}" '
+            f'rx="8" class="box" />',
+            f'<text x="{px0}" y="26" class="title">{escape(title)}</text>',
+            f'<text x="{px0}" y="41" class="subtitle">{escape(subtitle)}</text>',
+            f'<text x="{px0 + _SVG_PLOT_W / 2:.1f}" y="{py0 + _SVG_PLOT_H + 34}" '
+            f'text-anchor="middle" class="axis">{escape(x_label)}</text>',
+            f'<text x="{ox + 18}" y="{py0 + _SVG_PLOT_H / 2:.1f}" text-anchor="middle" '
+            f'transform="rotate(-90 {ox + 18} {py0 + _SVG_PLOT_H / 2:.1f})" '
+            f'class="axis">{escape(y_label)}</text>',
+        ]
+    )
+    return px0, py0
+
+
+def _svg_legend(
+    svg: list[str], lx: float, ly: float, width: int, items: list[tuple[str, str, str]]
+) -> None:
+    """Append a compact legend box with colored line swatches."""
+    svg.append(
+        f'<rect x="{lx - 6}" y="{ly - 11}" width="{width}" height="{len(items) * 14 + 10}" '
+        f'rx="4" fill="#ffffff" fill-opacity="0.88" stroke="#e5e7eb" />'
+    )
+    for idx, (col, text_lbl, dash) in enumerate(items):
+        iy = ly + idx * 14
+        svg.append(
+            f'<line x1="{lx}" y1="{iy}" x2="{lx + 16}" y2="{iy}" '
+            f'stroke="{col}" stroke-width="2"{dash} />'
+        )
+        svg.append(f'<text x="{lx + 21}" y="{iy + 3}" class="axis">{escape(text_lbl)}</text>')
+
+
+def render_hd_curves_svg(suite: BenchmarkSuiteReport) -> str:
+    """Generate a lightweight pure-SVG side-by-side H&D characteristic curve chart."""
+    svg, total_h = _svg_header(max(1, len(suite.stocks)))
+    x_min, x_max = -3.0, 1.5
+    y_min, y_max = 0.0, 4.0
+
+    for p_idx, report in enumerate(suite.stocks):
+        ox = p_idx * (_SVG_PANEL_W + _SVG_GAP)
+        subtitle = (
+            f"Dmin={report.hd.d_min_visual:.2f} | Dmax={report.hd.d_max_visual:.2f} "
+            f"(target {report.d_max_target:.2f}) | gamma={report.hd.gamma_midscale:.2f} | "
+            f"Lat={report.hd.exposure_latitude_stops:.2f} EV"
+        )
+        px0, py0 = _svg_panel_chrome(
+            svg,
+            ox,
+            total_h,
+            title=f"{report.stock_name} ({report.stock_code})",
+            subtitle=subtitle,
+            x_label="Relative Exposure (log10 H, 0 = 18% gray)",
+            y_label="Optical Density (D)",
+        )
+
+        def map_x(val: float, base_x: int = px0) -> float:
+            return base_x + ((val - x_min) / (x_max - x_min)) * _SVG_PLOT_W
+
+        def map_y(val: float, base_y: int = py0) -> float:
+            clamped = max(y_min, min(y_max, val))
+            return base_y + (1.0 - (clamped - y_min) / (y_max - y_min)) * _SVG_PLOT_H
+
+        y_25, y_03 = map_y(2.5), map_y(0.3)
+        svg.append(
+            f'<rect x="{px0:.1f}" y="{y_25:.1f}" width="{_SVG_PLOT_W:.1f}" '
+            f'height="{y_03 - y_25:.1f}" fill="#f3f4f6" opacity="0.6" />'
+        )
+
+        for x_tick in (-3.0, -2.0, -1.0, 0.0, 1.0):
+            gx = map_x(x_tick)
+            stroke = "#9ca3af" if x_tick == 0.0 else "#e5e7eb"
+            dash = ' stroke-dasharray="3,3"' if x_tick == 0.0 else ""
+            svg.append(
+                f'<line x1="{gx:.1f}" y1="{py0}" x2="{gx:.1f}" y2="{py0 + _SVG_PLOT_H}" '
+                f'stroke="{stroke}" stroke-width="1"{dash} />'
+            )
+            label = f"{x_tick:+.0f}" if x_tick != 0.0 else "0 (18%)"
+            svg.append(
+                f'<text x="{gx:.1f}" y="{py0 + _SVG_PLOT_H + 15}" text-anchor="middle" '
+                f'class="axis">{label}</text>'
+            )
+
+        for y_tick in (0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0):
+            gy = map_y(y_tick)
+            svg.append(
+                f'<line x1="{px0}" y1="{gy:.1f}" x2="{px0 + _SVG_PLOT_W}" y2="{gy:.1f}" '
+                f'class="grid" />'
+            )
+            if int(round(y_tick * 2)) % 2 == 0:
+                svg.append(
+                    f'<text x="{px0 - 8}" y="{gy + 3:.1f}" text-anchor="end" '
+                    f'class="axis">{y_tick:.1f}</text>'
+                )
+
+        gy_dmax = map_y(report.d_max_target)
+        svg.append(
+            f'<line x1="{px0}" y1="{gy_dmax:.1f}" x2="{px0 + _SVG_PLOT_W}" y2="{gy_dmax:.1f}" '
+            f'stroke="#6b7280" stroke-width="1" stroke-dasharray="4,3" />'
+        )
+        svg.append(
+            f'<rect x="{px0}" y="{py0}" width="{_SVG_PLOT_W}" height="{_SVG_PLOT_H}" '
+            f'fill="none" stroke="#9ca3af" stroke-width="1" />'
+        )
+
+        xs = [map_x(v) for v in report.hd.log10_h]
+        for vals, color, sw, dash in (
+            (report.hd.density_c, "#dc2626", "1.6", ""),
+            (report.hd.density_m, "#16a34a", "1.6", ""),
+            (report.hd.density_y, "#2563eb", "1.6", ""),
+            (report.hd.density_visual, "#111827", "2.0", ' stroke-dasharray="5,3"'),
+        ):
+            ys = [map_y(v) for v in vals]
+            svg.append(
+                f'<polyline fill="none" stroke="{color}" stroke-width="{sw}"{dash} '
+                f'points="{_svg_polyline(xs, ys)}" />'
+            )
+
+        _svg_legend(
+            svg,
+            lx=px0 + _SVG_PLOT_W - 112,
+            ly=py0 + 16,
+            width=112,
+            items=[
+                ("#dc2626", "Cyan (R layer)", ""),
+                ("#16a34a", "Magenta (G layer)", ""),
+                ("#2563eb", "Yellow (B layer)", ""),
+                ("#111827", "Visual (V)", ' stroke-dasharray="4,2"'),
+            ],
+        )
+
+    svg.append("</svg>")
+    return "\n".join(svg)
+
+
+def render_mtf_curves_svg(suite: BenchmarkSuiteReport) -> str:
+    """Generate a lightweight pure-SVG log-frequency slanted-edge MTF chart (1-120 cy/mm)."""
+    svg, total_h = _svg_header(max(1, len(suite.stocks)))
+    log_f_min, log_f_max = math.log10(1.0), math.log10(120.0)
+    max_obs = max((max(r.mtf.mtf_visual) for r in suite.stocks), default=1.2)
+    y_min, y_max = 0.0, max(1.30, math.ceil(max_obs * 10.0) / 10.0 + 0.05)
+
+    for p_idx, report in enumerate(suite.stocks):
+        ox = p_idx * (_SVG_PANEL_W + _SVG_GAP)
+        subtitle = (
+            f"Mackie={report.mtf.mackie_peak_5_15_cymm * 100.0:.1f}% "
+            f"@{report.mtf.mackie_peak_freq_cymm:.0f} "
+            f"({report.mtf.mackie_boost_over_optics_5_15 * 100.0:+.1f}% vs optics) | "
+            f"MTF50={report.mtf.mtf_50_freq_cymm:.1f} cy/mm"
+        )
+        px0, py0 = _svg_panel_chrome(
+            svg,
+            ox,
+            total_h,
+            title=f"{report.stock_name} — Slanted-Edge MTF",
+            subtitle=subtitle,
+            x_label="Spatial Frequency (cycles/mm, log scale)",
+            y_label="MTF Response (%)",
+        )
+
+        def map_x(freq: float, base_x: int = px0) -> float:
+            lf = math.log10(max(freq, 1.0))
+            return base_x + ((lf - log_f_min) / (log_f_max - log_f_min)) * _SVG_PLOT_W
+
+        def map_y(val: float, base_y: int = py0) -> float:
+            clamped = max(y_min, min(y_max, val))
+            return base_y + (1.0 - (clamped - y_min) / (y_max - y_min)) * _SVG_PLOT_H
+
+        x_5, x_15 = map_x(5.0), map_x(15.0)
+        svg.append(
+            f'<rect x="{x_5:.1f}" y="{py0}" width="{x_15 - x_5:.1f}" '
+            f'height="{_SVG_PLOT_H}" fill="#fef3c7" opacity="0.55" />'
+        )
+
+        for f_tick in (1, 2, 5, 10, 20, 50, 100, 120):
+            gx = map_x(float(f_tick))
+            svg.append(
+                f'<line x1="{gx:.1f}" y1="{py0}" x2="{gx:.1f}" y2="{py0 + _SVG_PLOT_H}" '
+                f'class="grid" />'
+            )
+            svg.append(
+                f'<text x="{gx:.1f}" y="{py0 + _SVG_PLOT_H + 15}" text-anchor="middle" '
+                f'class="axis">{f_tick}</text>'
+            )
+
+        y_val = 0.0
+        while y_val <= y_max + 1e-6:
+            gy = map_y(y_val)
+            svg.append(
+                f'<line x1="{px0}" y1="{gy:.1f}" x2="{px0 + _SVG_PLOT_W}" y2="{gy:.1f}" '
+                f'class="grid" />'
+            )
+            svg.append(
+                f'<text x="{px0 - 8}" y="{gy + 3:.1f}" text-anchor="end" '
+                f'class="axis">{int(round(y_val * 100))}%</text>'
+            )
+            y_val += 0.2
+
+        for ref_val in (0.50, 1.00):
+            gy = map_y(ref_val)
+            svg.append(
+                f'<line x1="{px0}" y1="{gy:.1f}" x2="{px0 + _SVG_PLOT_W}" y2="{gy:.1f}" '
+                f'stroke="#6b7280" stroke-width="1" stroke-dasharray="4,3" />'
+            )
+
+        svg.append(
+            f'<rect x="{px0}" y="{py0}" width="{_SVG_PLOT_W}" height="{_SVG_PLOT_H}" '
+            f'fill="none" stroke="#9ca3af" stroke-width="1" />'
+        )
+
+        xs = [map_x(f) for f in report.mtf.frequencies_cymm]
+        for vals, color, sw in (
+            (report.mtf.mtf_red, "#dc2626", "1.3"),
+            (report.mtf.mtf_green, "#16a34a", "1.3"),
+            (report.mtf.mtf_blue, "#2563eb", "1.3"),
+            (report.mtf.mtf_visual, "#111827", "2.2"),
+        ):
+            ys = [map_y(v) for v in vals]
+            svg.append(
+                f'<polyline fill="none" stroke="{color}" stroke-width="{sw}" '
+                f'points="{_svg_polyline(xs, ys)}" />'
+            )
+
+        _svg_legend(
+            svg,
+            lx=px0 + 12,
+            ly=py0 + _SVG_PLOT_H - 62,
+            width=98,
+            items=[
+                ("#111827", "Visual MTF", ""),
+                ("#dc2626", "Red layer", ""),
+                ("#16a34a", "Green layer", ""),
+                ("#2563eb", "Blue layer", ""),
+            ],
+        )
+
+    svg.append("</svg>")
+    return "\n".join(svg)
+
+
+def write_benchmark_artifacts(
+    suite: BenchmarkSuiteReport,
+    output_dir: str | Path,
+    specs: ReferenceSpecs | None = None,
+) -> list[Path]:
+    """Write JSON, Markdown, and SVG H&D / MTF benchmark artifacts to `output_dir`."""
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    json_path = out_dir / "sensitometry_report.json"
+    md_path = out_dir / "sensitometry_report.md"
+    hd_svg_path = out_dir / "sensitometry_hd_curves.svg"
+    mtf_svg_path = out_dir / "sensitometry_mtf_curves.svg"
+
+    json_path.write_text(json.dumps(suite.to_dict(), indent=2) + "\n", encoding="utf-8")
+    md_path.write_text(format_markdown_report(suite, specs=specs), encoding="utf-8")
+    hd_svg_path.write_text(render_hd_curves_svg(suite), encoding="utf-8")
+    mtf_svg_path.write_text(render_mtf_curves_svg(suite), encoding="utf-8")
+
+    return [json_path, md_path, hd_svg_path, mtf_svg_path]

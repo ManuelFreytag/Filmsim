@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import warnings
 from dataclasses import dataclass
 
@@ -25,6 +26,7 @@ SRGB_TO_XYZ_D65 = np.array(
     dtype=np.float64,
 )
 XYZ_D65_TO_SRGB = np.linalg.inv(SRGB_TO_XYZ_D65)
+D65_WHITE_XYZ = np.array([0.95047, 1.00000, 1.08883], dtype=np.float64)
 
 # Process-wide cache of stock-independent Jakob & Hanika (2019) sRGB-D65 polynomial coefficients
 # keyed by 3D LUT resolution (e.g. 64 -> shape (64, 64, 64, 3) float64).
@@ -380,6 +382,104 @@ def _calibrate_neutral_dye_weights(
     return weights * float(target_max_density)
 
 
+def _build_lightbox_projection(
+    illum_spd: np.ndarray,
+    cmfs: np.ndarray,
+    d_min_spectrum: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute D55-to-D65 Bradford lightbox XYZ and linear sRGB projection matrices."""
+    t_clear = np.power(10.0, -0.75 * d_min_spectrum)
+    clear_white_xyz = np.sum((illum_spd * t_clear)[:, None] * cmfs, axis=0)
+    clear_white_xyz = clear_white_xyz / clear_white_xyz[1]
+    cat_to_d65 = _bradford_cat_matrix(clear_white_xyz, D65_WHITE_XYZ)
+    xyz_norm_scale = 1.0 / float(np.sum((illum_spd * t_clear) * cmfs[:, 1]))
+    illum_cmfs = (illum_spd[:, None] * cmfs) * xyz_norm_scale
+    xyz_to_d65_srgb = (XYZ_D65_TO_SRGB @ cat_to_d65).T
+    return illum_cmfs, cat_to_d65, xyz_to_d65_srgb
+
+
+@dataclass(frozen=True)
+class SpectralDensitometer:
+    """Exact 36-band Beer-Lambert visual transmission and unclipped lightbox colorimetry."""
+
+    net_dmax: float
+    d_min_spectrum: np.ndarray
+    weighted_dyes: np.ndarray
+    visual_weights: np.ndarray
+    d_min_visual: float
+    illum_cmfs: np.ndarray
+    cat_to_d65: np.ndarray
+    xyz_to_d65_srgb: np.ndarray
+    viewing_flare: float
+
+    def visual_transmittance(self, cmy_net: np.ndarray, chunk_pixels: int = 131_072) -> np.ndarray:
+        """Evaluate flare-free 36-band ISO photopic visual transmittance from net CMY density."""
+        orig_shape = cmy_net.shape[:-1]
+        flat = np.asarray(cmy_net, dtype=np.float32).reshape(-1, 3)
+        n_total = flat.shape[0]
+        out = np.empty(n_total, dtype=np.float32)
+
+        inv_net_dmax = np.float32(1.0 / self.net_dmax)
+        d_min_f32 = self.d_min_spectrum.astype(np.float32)
+        dyes_f32 = self.weighted_dyes.astype(np.float32)
+        vis_w_f32 = self.visual_weights.astype(np.float32)
+        neg_ln10 = np.float32(-math.log(10.0))
+
+        for start in range(0, n_total, chunk_pixels):
+            end = min(start + chunk_pixels, n_total)
+            u_batch = flat[start:end] * inv_net_dmax
+            d_spec = d_min_f32[None, :] + u_batch @ dyes_f32
+            out[start:end] = np.exp(neg_ln10 * d_spec) @ vis_w_f32
+
+        return out.reshape(orig_shape)
+
+    def visual_density(self, cmy_net: np.ndarray) -> np.ndarray:
+        """Compute flare-free ISO visual optical density `-log10(T_V)` from net CMY density."""
+        trans = self.visual_transmittance(cmy_net)
+        return (-np.log10(np.maximum(trans, 1e-8))).astype(np.float64)
+
+    def unclipped_lightbox_srgb_and_xyz(
+        self, cmy_net_vec: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Compute unclipped D65-adapted linear sRGB and CIE XYZ for net CMY dye vectors."""
+        cmy_arr = np.atleast_2d(np.asarray(cmy_net_vec, dtype=np.float64))
+        u = cmy_arr / self.net_dmax
+        d_spec = self.d_min_spectrum[None, :] + u @ self.weighted_dyes
+        trans = np.power(10.0, -d_spec) + self.viewing_flare
+        xyz_illum = trans @ self.illum_cmfs
+        xyz_d65 = xyz_illum @ self.cat_to_d65.T
+        srgb_lin_unclipped = xyz_illum @ self.xyz_to_d65_srgb
+        return srgb_lin_unclipped, xyz_d65
+
+
+def build_spectral_densitometer(stock: FilmStock, tables: SpectralTables) -> SpectralDensitometer:
+    """Build an exact 36-band Beer-Lambert densitometer aligned with `build_spectral_tables`."""
+    cmfs, illum_spd, _ = _cie_cmfs_and_illuminant(stock.illuminant)
+    net_dmax = max(stock.d_max_target - float(np.mean(stock.d_min_rgb)), 1.5)
+    d_min_spec = np.asarray(tables.d_min_spectrum, dtype=np.float64)
+    weighted_dyes = np.asarray(tables.dye_extinction_cmy, dtype=np.float64)
+
+    y_weights = illum_spd * cmfs[:, 1]
+    visual_weights = y_weights / float(np.sum(y_weights))
+    t_dmin_vis = float(np.sum(np.power(10.0, -d_min_spec) * visual_weights))
+    d_min_visual = -math.log10(max(t_dmin_vis, 1e-12))
+    illum_cmfs, cat_to_d65, xyz_to_d65_srgb = _build_lightbox_projection(
+        illum_spd, cmfs, d_min_spec
+    )
+
+    return SpectralDensitometer(
+        net_dmax=net_dmax,
+        d_min_spectrum=d_min_spec,
+        weighted_dyes=weighted_dyes,
+        visual_weights=visual_weights,
+        d_min_visual=d_min_visual,
+        illum_cmfs=illum_cmfs,
+        cat_to_d65=cat_to_d65,
+        xyz_to_d65_srgb=xyz_to_d65_srgb,
+        viewing_flare=float(stock.viewing_flare),
+    )
+
+
 def build_spectral_tables(stock: FilmStock, lut_size: int = 64) -> SpectralTables:
     """Precompute 64^3 Jakob & Hanika (2019) exposure LUT and 64^3 Beer-Lambert CMY->sRGB 3D LUT.
 
@@ -419,12 +519,7 @@ def build_spectral_tables(stock: FilmStock, lut_size: int = 64) -> SpectralTable
     weighted_dyes = coupler_weights[:, None] * dyes_cmy
 
     # 4. Bake 64x64x64 Beer-Lambert Lightbox 3D LUT for normalized dye amounts u in [0, 1.25]
-    t_clear = 10.0 ** (-0.75 * d_min_spectrum)
-    clear_white_xyz = np.sum((illum_spd * t_clear)[:, None] * cmfs, axis=0)
-    clear_white_xyz = clear_white_xyz / clear_white_xyz[1]
-    d65_white_xyz = np.array([0.95047, 1.00000, 1.08883], dtype=np.float64)
-    cat_to_d65 = _bradford_cat_matrix(clear_white_xyz, d65_white_xyz)
-    xyz_norm_scale = 1.0 / float(np.sum((illum_spd * t_clear) * cmfs[:, 1]))
+    illum_cmfs, _, xyz_to_d65_srgb = _build_lightbox_projection(illum_spd, cmfs, d_min_spectrum)
 
     u_max = 1.25
     grid = np.linspace(0.0, u_max, lut_size, dtype=np.float64)
@@ -434,8 +529,6 @@ def build_spectral_tables(stock: FilmStock, lut_size: int = 64) -> SpectralTable
     n_total = flat_u.shape[0]
     out_rgb = np.empty((n_total, 3), dtype=np.float32)
     chunk = 8192
-    illum_cmfs = (illum_spd[:, None] * cmfs) * xyz_norm_scale
-    xyz_to_d65_srgb = (XYZ_D65_TO_SRGB @ cat_to_d65).T
 
     for start in range(0, n_total, chunk):
         end = min(start + chunk, n_total)

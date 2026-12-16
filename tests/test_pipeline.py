@@ -7,9 +7,15 @@ from pathlib import Path
 import mlx.core as mx
 import numpy as np
 
+from filmsim.chemistry import solve_e6_first_developer_chemistry
 from filmsim.cli import main as cli_main
 from filmsim.optics import apply_emulsion_optics
-from filmsim.pipeline import DevelopConfig, develop_file, develop_linear_rgb
+from filmsim.pipeline import (
+    DevelopConfig,
+    develop_file,
+    develop_linear_rgb,
+    get_prepared_stock,
+)
 from filmsim.spectral import build_spectral_tables
 from filmsim.stocks import list_stock_names, load_stock
 from filmsim.synthetic_target import write_synthetic_target_tiff
@@ -107,6 +113,69 @@ def test_velvia_50_exhibits_steeper_contrast_and_higher_saturation_than_provia()
     p_purity = float(p_foliage[1] / (p_foliage[0] + p_foliage[2] + 1e-6))
     v_purity = float(v_foliage[1] / (v_foliage[0] + v_foliage[2] + 1e-6))
     assert v_purity > p_purity
+
+
+def test_chemistry_uniform_midgray_equilibrium_is_unity() -> None:
+    """Verify uniform 18% neutral gray hits exact dev_activity=1.0 and zero net IIE cast."""
+    for stock_key in ("provia_100f", "velvia_50"):
+        stock, _, calibrated = get_prepared_stock(stock_key)
+
+        mid_exp = mx.full((32, 32, 3), 0.18, dtype=mx.float32)
+        dev_mid, inh_mid = solve_e6_first_developer_chemistry(
+            mid_exp, stock, calibrated.base_sensitivities_rgb, pixel_pitch_um=6.0
+        )
+        np.testing.assert_allclose(np.asarray(dev_mid), 1.0, atol=1e-3)
+        assert float(np.max(np.abs(np.asarray(inh_mid)))) < 1e-4
+
+        # Deep shadows must stay below the 1.25 upper clamp so Mackie-line headroom is preserved.
+        shadow_exp = mx.full((32, 32, 3), 0.0225, dtype=mx.float32)
+        dev_shadow, _ = solve_e6_first_developer_chemistry(
+            shadow_exp, stock, calibrated.base_sensitivities_rgb, pixel_pitch_um=6.0
+        )
+        assert 1.02 < float(np.mean(np.asarray(dev_shadow))) < 1.22
+
+
+def test_provia_100f_slide_contrast_and_clean_highlights() -> None:
+    """Verify Provia 100F has genuine E-6 slide contrast, clean highlights, and true midgray."""
+    stops_ev = (-2.0, -1.0, 0.0, 1.0, 2.0, 3.0)
+    wedge = np.zeros((64, 64 * len(stops_ev), 3), dtype=np.float32)
+    for idx, ev in enumerate(stops_ev):
+        wedge[:, idx * 64 : (idx + 1) * 64, :] = 0.18 * (2.0**ev)
+
+    provia = develop_linear_rgb(
+        wedge, DevelopConfig(stock_name="provia_100f", samples_per_pixel=16)
+    )
+    velvia = develop_linear_rgb(wedge, DevelopConfig(stock_name="velvia_50", samples_per_pixel=16))
+
+    def _patch_metrics(res) -> tuple[list[float], list[float], list[np.ndarray]]:
+        densities: list[float] = []
+        lumas: list[float] = []
+        srgb_means: list[np.ndarray] = []
+        for idx in range(len(stops_ev)):
+            x0, x1 = idx * 64 + 16, (idx + 1) * 64 - 16
+            densities.append(float(np.mean(res.cmy_optical_density[16:48, x0:x1, :])))
+            lin = np.mean(res.linear_display_rgb[16:48, x0:x1, :], axis=(0, 1))
+            lumas.append(float(0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]))
+            srgb_means.append(np.mean(res.srgb_encoded[16:48, x0:x1, :], axis=(0, 1)))
+        return densities, lumas, srgb_means
+
+    p_d, p_y, p_srgb = _patch_metrics(provia)
+    v_d, _, _ = _patch_metrics(velvia)
+
+    log10_2ev = 2.0 * np.log10(2.0)
+    p_gamma_mid = (p_d[1] - p_d[3]) / log10_2ev
+    v_gamma_mid = (v_d[1] - v_d[3]) / log10_2ev
+    p_eff_contrast = (np.log10(p_y[3]) - np.log10(p_y[1])) / log10_2ev
+
+    # Provia 100F must have real slide gamma (~1.6-1.8), strictly below Velvia 50 and >1.0 linear
+    assert 1.50 <= p_gamma_mid < v_gamma_mid
+    assert p_eff_contrast > 1.25
+
+    # Calibrated 18% middle gray (index 2) and clean bright highlights (indices 4 & 5)
+    assert abs(p_d[2] - 0.72) < 0.05
+    assert float(np.max(p_srgb[2]) - np.min(p_srgb[2])) < 0.025
+    assert float(np.mean(p_srgb[4])) > 0.82
+    assert p_d[5] < 0.04
 
 
 def test_end_to_end_synthetic_target_and_cli(tmp_path: Path) -> None:

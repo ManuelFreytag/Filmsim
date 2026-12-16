@@ -99,6 +99,61 @@ def _laplacian_reflect(grid: mx.array) -> mx.array:
     return (up + down + left + right) - 4.0 * grid
 
 
+def _uniform_midgray_equilibrium(
+    stock: FilmStock,
+    base_sensitivities_rgb: tuple[float, float, float],
+    midgray_exposure: float = 0.18,
+) -> tuple[float, np.ndarray]:
+    """Integrate the 0D First-Developer ODE at uniform 18% gray for finite-time normalization.
+
+    Matches the exact `diffusion_steps` horizon (`t = 1.0`) of the 2D PDE so a spatially uniform
+    18% neutral gray patch produces `dev_activity == 1.0` and zero net inter-image inhibition,
+    preserving crystal mid-gray density calibration and achromatic neutrality.
+    """
+    chem = stock.chemistry
+    if chem.diffusion_steps <= 0:
+        return 1.0, np.zeros(3, dtype=np.float64)
+
+    mean_areas = np.array(
+        [np.pi * (layer.mean_radius_um**2) for layer in stock.crystals.layers_rgb],
+        dtype=np.float64,
+    )
+    sens_vec = np.array(base_sensitivities_rgb, dtype=np.float64)
+    demand = np.zeros(3, dtype=np.float64)
+    for sub in stock.crystals.sublayers:
+        mu = np.maximum(
+            midgray_exposure
+            * sens_vec
+            * (mean_areas * (sub.radius_factor**2))
+            * float(sub.sensitivity_factor),
+            0.0,
+        )
+        poly = 1.0 + mu + 0.5 * (mu * mu) + (1.0 / 6.0) * (mu * mu * mu)
+        demand += float(sub.weight) * np.clip(1.0 - np.exp(-mu) * poly, 0.0, 1.0)
+
+    dt = 1.0 / float(chem.diffusion_steps)
+    exhaustion = float(chem.exhaustion_strength)
+    agitation = float(chem.agitation_rate)
+    iie_mat = np.array(chem.inter_image_matrix, dtype=np.float64).T
+
+    dev = 1.0
+    inh = np.zeros(3, dtype=np.float64)
+    for _ in range(chem.diffusion_steps):
+        active_rate = demand * (dev / (1.0 + inh))
+        mean_rate = float(np.mean(active_rate))
+        dev = float(
+            np.clip(
+                dev + dt * (-exhaustion * mean_rate + agitation * (1.0 - dev)),
+                0.35,
+                1.15,
+            )
+        )
+        cross_release = active_rate @ iie_mat
+        inh = np.maximum(inh + dt * (cross_release - 0.55 * inh), 0.0)
+
+    return max(dev, 0.35), inh
+
+
 def solve_e6_first_developer_chemistry(
     actinic_exposure: mx.array,
     stock: FilmStock,
@@ -163,15 +218,20 @@ def solve_e6_first_developer_chemistry(
         if (step + 1) % 8 == 0:
             mx.eval(dev, inh)
 
-    # Normalize developer activity relative to uniform mid-gray bath equilibrium so global
-    # mid-gray density calibration stays invariant while preserving local Mackie-line contrast!
-    mid_eq = 1.0 / (1.0 + (exhaustion * 0.55) / max(agitation, 0.05))
+    # Normalize developer activity against the exact finite-time 18% mid-gray ODE equilibrium so
+    # calibrated mid-gray density stays invariant while preserving local Mackie-line contrast.
+    mid_eq, inh_eq = _uniform_midgray_equilibrium(stock, base_sensitivities_rgb)
     dev_normalized = mx.clip(dev / mid_eq, 0.55, 1.25)
 
-    # Normalize inter-image inhibition relative to neutral balanced exposure: achromatic grays
-    # experience zero net color shift while saturated colors trigger cross-layer inhibition!
+    # Subtract neutral-balanced inter-image inhibition weighted by the 0D mid-gray inhibitor
+    # profile so achromatic grays experience zero net color cast while saturated colors trigger IIE.
+    mean_inh_eq = float(np.mean(inh_eq))
+    if mean_inh_eq > 1e-6:
+        neutral_profile = mx.array((inh_eq / mean_inh_eq).astype(np.float32)[None, None, :])
+    else:
+        neutral_profile = mx.ones((1, 1, 3), dtype=mx.float32)
     mean_inh = mx.mean(inh, axis=-1, keepdims=True)
-    differential_inh = mx.maximum(inh - 0.85 * mean_inh, 0.0)
+    differential_inh = mx.maximum(inh - mean_inh * neutral_profile, 0.0)
     mx.eval(dev_normalized, differential_inh)
     del demand_rgb, dev, inh
 

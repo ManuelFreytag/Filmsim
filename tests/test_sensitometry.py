@@ -1,0 +1,196 @@
+"""Regression and physics-invariant tests for the measurement-first sensitometry harness."""
+
+from __future__ import annotations
+
+import json
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import numpy as np
+
+from filmsim.benchmark import (
+    circular_aperture_kernel,
+    load_reference_specs,
+    measure_colorimetry_audit,
+    measure_hd_curve,
+    measure_iso10508_granularity,
+    measure_slanted_edge_mtf,
+)
+from filmsim.cli import main as cli_main
+from filmsim.pipeline import get_prepared_stock
+
+
+def test_reference_specs_yaml_and_circular_aperture_invariants() -> None:
+    """Verify declarative benchmark YAML loads cleanly and circular aperture is symmetric."""
+    specs = load_reference_specs()
+    assert "provia_100f" in specs.datasheets
+    assert "velvia_50" in specs.datasheets
+    assert len(specs.colorchecker_24_names) == 24
+    assert len(specs.saturated_primary_probes) == 6
+    assert {"full", "fast"} <= set(specs.presets.keys())
+
+    kernel = circular_aperture_kernel(diameter_um=48.0, pixel_pitch_um=0.5)
+    assert abs(float(np.sum(kernel)) - 1.0) < 1e-12
+    np.testing.assert_allclose(kernel, kernel.T, atol=1e-12)
+    np.testing.assert_allclose(kernel, np.flipud(kernel), atol=1e-12)
+
+
+def test_hd_characteristic_curves_and_determinism() -> None:
+    """Verify 41-step H&D curves capture reversal monotonicity, Velvia contrast, and determinism."""
+    p_stock, p_tables, p_cal = get_prepared_stock("provia_100f")
+    v_stock, v_tables, v_cal = get_prepared_stock("velvia_50")
+
+    p_hd = measure_hd_curve(p_stock, p_tables, p_cal, patch_px=32, samples_per_pixel=4, seed=777)
+    p_hd_repeat = measure_hd_curve(
+        p_stock, p_tables, p_cal, patch_px=32, samples_per_pixel=4, seed=777
+    )
+    v_hd = measure_hd_curve(v_stock, v_tables, v_cal, patch_px=32, samples_per_pixel=4, seed=777)
+
+    # Exact bit-level determinism for identical seed
+    assert p_hd.density_visual == p_hd_repeat.density_visual
+    assert len(p_hd.log10_h) == 41
+    assert p_hd.log10_h[0] == -3.0
+    assert p_hd.log10_h[-1] == 1.5
+
+    # Reversal physics: high density in deep shadows -> low D_min in highlights.
+    # Analytical CMY layer D_max matches datasheet targets (3.55 / 3.80), while visual D_max
+    # sits slightly lower (~2.7-2.8) under current synthetic Gaussian dye troughs prior to WS-E1.
+    assert min(p_hd.d_max_cmy) > 3.40
+    assert min(v_hd.d_max_cmy) > 3.70
+    assert float(np.mean(v_hd.d_max_cmy)) > float(np.mean(p_hd.d_max_cmy))
+    assert p_hd.density_visual[0] > 2.50
+    assert p_hd.density_visual[-1] < 0.20
+
+    # Velvia 50 must have steeper per-channel mid-scale gamma than Provia 100F
+    p_gamma_cmy = float(np.mean(p_hd.gamma_midscale_cmy))
+    v_gamma_cmy = float(np.mean(v_hd.gamma_midscale_cmy))
+    assert 1.70 < p_gamma_cmy < v_gamma_cmy
+    assert p_hd.gamma_midscale > 1.40
+    assert 2.5 < v_hd.exposure_latitude_stops < 8.5
+    assert 2.5 < p_hd.exposure_latitude_stops < 8.5
+    assert p_hd.max_channel_mismatch_od < 0.25
+
+
+def test_iso10508_rms_granularity_and_selwyn_scaling() -> None:
+    """Verify 48 um micro-densitometer lands at net D=1.00 and obeys Selwyn format scaling."""
+    stock, tables, calibrated = get_prepared_stock("provia_100f")
+    hd = measure_hd_curve(stock, tables, calibrated, patch_px=32, samples_per_pixel=4, seed=101)
+    gran = measure_iso10508_granularity(
+        stock,
+        tables,
+        calibrated,
+        exposure_at_net_d1=hd.exposure_at_net_d1,
+        patch_size_px=768,
+        selwyn_patch_px=128,
+        selwyn_samples=8,
+        seed=101,
+    )
+
+    assert abs(gran.measured_net_density_visual - 1.00) < 0.03
+    assert 1.0 < gran.rms_visual < 30.0
+    assert all(rms > 0.5 for rms in gran.rms_cmy)
+
+    # Smaller film format (apsc) has coarser per-pixel grain than 35mm, which is coarser than 645
+    assert gran.selwyn_ratio_apsc_to_35mm > 1.15
+    assert 0.45 < gran.selwyn_ratio_645_to_35mm < 0.90
+    assert len(gran.selwyn_formats) == 3
+    assert all(sf.selwyn_g_od_um > 0.0 for sf in gran.selwyn_formats)
+
+
+def test_slanted_edge_mtf_mackie_boost_and_layer_hierarchy() -> None:
+    """Verify slanted-edge MTF detects Mackie-line adjacency overshoot and optical roll-off."""
+    stock, tables, calibrated = get_prepared_stock("provia_100f")
+    hd = measure_hd_curve(stock, tables, calibrated, patch_px=32, samples_per_pixel=4, seed=202)
+    mtf = measure_slanted_edge_mtf(
+        stock,
+        tables,
+        calibrated,
+        hd=hd,
+        height_px=256,
+        samples_per_pixel=8,
+        crystal_realizations=2,
+        seed=202,
+    )
+
+    assert mtf.optics_energy_conservation_err < 1e-5
+    assert len(mtf.frequencies_cymm) == 120
+    assert mtf.frequencies_cymm[0] == 1.0
+    assert mtf.frequencies_cymm[-1] == 120.0
+
+    # First-Developer lateral diffusion creates positive Mackie-line MTF lift in 5-15 cy/mm
+    assert mtf.mackie_boost_over_optics_5_15 > 0.015
+    assert mtf.mackie_peak_5_15_cymm > 0.97
+    assert 5.0 <= mtf.mackie_peak_freq_cymm <= 15.0
+
+    # High-frequency optical turbidity roll-off and top-to-bottom (B sharper than R) layer depth
+    assert 15.0 < mtf.mtf_50_freq_cymm < 115.0
+    assert mtf.mtf_visual[-1] < 0.40
+    mtf50_r, _, mtf50_b = mtf.mtf_50_freq_rgb_cymm
+    assert mtf50_b > mtf50_r
+
+
+def test_colorimetry_audit_neutral_axis_and_velvia_chroma() -> None:
+    """Verify neutral-axis achromaticity and Velvia 50 stronger ColorChecker chroma ratio."""
+    p_stock, p_tables, p_cal = get_prepared_stock("provia_100f")
+    v_stock, v_tables, v_cal = get_prepared_stock("velvia_50")
+
+    p_col = measure_colorimetry_audit(
+        p_stock, p_tables, p_cal, patch_px=32, samples_per_pixel=8, seed=303
+    )
+    v_col = measure_colorimetry_audit(
+        v_stock, v_tables, v_cal, patch_px=32, samples_per_pixel=8, seed=303
+    )
+
+    assert len(p_col.patches) == 30  # 24 ColorChecker + 6 saturated primary probes
+    assert p_col.neutral_actinic_max_rel_spread < 1e-4
+    assert p_col.neutral_srgb_max_spread < 0.04
+    assert 0.38 <= float(np.mean(p_col.midgray_srgb)) <= 0.56
+    assert 0.0 <= p_col.colorchecker_gamut_clip_rate <= 1.0
+    assert 0.0 <= p_col.primary_gamut_clip_rate <= 1.0
+
+    # Velvia 50 must produce stronger chromatic saturation across the Macbeth ColorChecker
+    assert v_col.colorchecker_mean_chroma_ratio > p_col.colorchecker_mean_chroma_ratio
+
+
+def test_benchmark_cli_writes_json_markdown_and_svg_plots(tmp_path: Path) -> None:
+    """Verify `filmsim benchmark --stock all --fast` generates valid JSON, Markdown, and SVGs."""
+    rc = cli_main(
+        [
+            "benchmark",
+            "--stock",
+            "all",
+            "--out",
+            str(tmp_path),
+            "--seed",
+            "12345",
+            "--fast",
+        ]
+    )
+    assert rc == 0
+
+    json_path = tmp_path / "sensitometry_report.json"
+    md_path = tmp_path / "sensitometry_report.md"
+    hd_svg_path = tmp_path / "sensitometry_hd_curves.svg"
+    mtf_svg_path = tmp_path / "sensitometry_mtf_curves.svg"
+
+    for artifact in (json_path, md_path, hd_svg_path, mtf_svg_path):
+        assert artifact.is_file()
+        assert artifact.stat().st_size > 200
+
+    payload = json.loads(json_path.read_text(encoding="utf-8"))
+    assert payload["seed"] == 12345
+    assert payload["fast_mode"] is True
+    stock_keys = [s["stock_key"] for s in payload["stocks"]]
+    assert stock_keys == ["provia_100f", "velvia_50"]
+
+    md_text = md_path.read_text(encoding="utf-8")
+    assert "Fujichrome Provia 100F" in md_text
+    assert "Fujichrome Velvia 50" in md_text
+    assert "ISO 10508" in md_text
+
+    # Confirm both generated SVG plots are valid XML with plotted polyline series
+    for svg_path in (hd_svg_path, mtf_svg_path):
+        root = ET.fromstring(svg_path.read_text(encoding="utf-8"))
+        assert root.tag.endswith("svg")
+        polylines = [el for el in root.iter() if el.tag.endswith("polyline")]
+        assert len(polylines) >= 8  # 4 series x 2 stocks

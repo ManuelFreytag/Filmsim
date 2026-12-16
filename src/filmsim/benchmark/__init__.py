@@ -1,0 +1,163 @@
+"""Quantitative verification and benchmarking harness for `filmsim`.
+
+Separates datasheet verification, synthetic probes, and report rendering cleanly from core
+emulsion simulation modules in `filmsim`.
+"""
+
+from __future__ import annotations
+
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+from filmsim.benchmark.acutance import measure_slanted_edge_mtf
+from filmsim.benchmark.colorimetry import measure_colorimetry_audit
+from filmsim.benchmark.reporting import (
+    format_markdown_report,
+    render_hd_curves_svg,
+    render_mtf_curves_svg,
+    write_benchmark_artifacts,
+)
+from filmsim.benchmark.sensitometry import (
+    circular_aperture_kernel,
+    measure_hd_curve,
+    measure_iso10508_granularity,
+)
+from filmsim.benchmark.specs import (
+    BenchmarkPreset,
+    BenchmarkSuiteReport,
+    ColorimetryAuditResult,
+    ColorPatchAudit,
+    ColorProbe,
+    DatasheetReference,
+    FormatSelwynResult,
+    GranularityResult,
+    HDCharacteristicResult,
+    ReferenceSpecs,
+    SlantedEdgeMTFResult,
+    StockBenchmarkReport,
+    load_reference_specs,
+)
+from filmsim.pipeline import get_prepared_stock
+
+
+def benchmark_stock(
+    stock_name_or_path: str | Path,
+    seed: int = 20261215,
+    fast: bool = False,
+    specs: ReferenceSpecs | None = None,
+) -> StockBenchmarkReport:
+    """Run the full 4-part quantitative datasheet benchmark suite for a single film stock."""
+    t0 = time.perf_counter()
+    ref_specs = specs if specs is not None else load_reference_specs()
+    preset = ref_specs.presets["fast" if fast else "full"]
+    stock, tables, calibrated = get_prepared_stock(stock_name_or_path)
+
+    hd = measure_hd_curve(
+        stock,
+        tables,
+        calibrated,
+        n_steps=preset.hd_n_steps,
+        log10_h_min=preset.hd_log10_h_min,
+        log10_h_max=preset.hd_log10_h_max,
+        patch_px=preset.hd_patch_px,
+        samples_per_pixel=preset.hd_samples_per_pixel,
+        seed=seed,
+    )
+    granularity = measure_iso10508_granularity(
+        stock,
+        tables,
+        calibrated,
+        exposure_at_net_d1=hd.exposure_at_net_d1,
+        sample_pitch_um=preset.rms_sample_pitch_um,
+        aperture_diameter_um=preset.rms_aperture_diameter_um,
+        patch_size_px=preset.rms_patch_size_px,
+        selwyn_patch_px=preset.selwyn_patch_px,
+        selwyn_ref_long_px=preset.selwyn_ref_long_px,
+        selwyn_samples=preset.selwyn_samples_per_pixel,
+        seed=seed,
+    )
+    mtf = measure_slanted_edge_mtf(
+        stock,
+        tables,
+        calibrated,
+        hd=hd,
+        pixel_pitch_um=preset.mtf_pixel_pitch_um,
+        width_px=preset.mtf_width_px,
+        height_px=preset.mtf_height_px,
+        edge_angle_deg=preset.mtf_edge_angle_deg,
+        samples_per_pixel=preset.mtf_samples_per_pixel,
+        crystal_realizations=preset.mtf_crystal_realizations,
+        seed=seed,
+    )
+    colorimetry = measure_colorimetry_audit(
+        stock,
+        tables,
+        calibrated,
+        specs=ref_specs,
+        patch_px=preset.color_patch_px,
+        samples_per_pixel=preset.color_samples_per_pixel,
+        seed=seed,
+    )
+
+    return StockBenchmarkReport(
+        stock_key=stock.key,
+        stock_name=stock.name,
+        stock_code=stock.code,
+        datasheet_ref=stock.datasheet_ref,
+        iso=stock.iso,
+        d_max_target=stock.d_max_target,
+        rms_granularity_target=stock.rms_granularity,
+        hd=hd,
+        granularity=granularity,
+        mtf=mtf,
+        colorimetry=colorimetry,
+        elapsed_seconds=time.perf_counter() - t0,
+    )
+
+
+def benchmark_stocks(
+    stock_names: list[str],
+    seed: int = 20261215,
+    fast: bool = False,
+    specs: ReferenceSpecs | None = None,
+) -> BenchmarkSuiteReport:
+    """Run the quantitative benchmark suite across one or more film stocks."""
+    ref_specs = specs if specs is not None else load_reference_specs()
+    reports = tuple(
+        benchmark_stock(name, seed=seed, fast=fast, specs=ref_specs) for name in stock_names
+    )
+    return BenchmarkSuiteReport(
+        generated_utc=datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        seed=seed,
+        fast_mode=fast,
+        stocks=reports,
+    )
+
+
+__all__ = [
+    "BenchmarkPreset",
+    "BenchmarkSuiteReport",
+    "ColorPatchAudit",
+    "ColorProbe",
+    "ColorimetryAuditResult",
+    "DatasheetReference",
+    "FormatSelwynResult",
+    "GranularityResult",
+    "HDCharacteristicResult",
+    "ReferenceSpecs",
+    "SlantedEdgeMTFResult",
+    "StockBenchmarkReport",
+    "benchmark_stock",
+    "benchmark_stocks",
+    "circular_aperture_kernel",
+    "format_markdown_report",
+    "load_reference_specs",
+    "measure_colorimetry_audit",
+    "measure_hd_curve",
+    "measure_iso10508_granularity",
+    "measure_slanted_edge_mtf",
+    "render_hd_curves_svg",
+    "render_mtf_curves_svg",
+    "write_benchmark_artifacts",
+]

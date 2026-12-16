@@ -1,0 +1,282 @@
+"""Benchmark configuration, YAML reference datasheet loader, and typed result models."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import yaml
+
+
+@dataclass(frozen=True)
+class DatasheetReference:
+    """Published manufacturer sensitometric targets for side-by-side verification."""
+
+    ref: str
+    d_min: float
+    d_max: float
+    rms_granularity: int
+    gamma_low: float
+    gamma_high: float
+    mtf_50_cymm: float
+
+
+@dataclass(frozen=True)
+class ColorProbe:
+    """Named linear D65 sRGB color probe used in saturated gamut-stress audits."""
+
+    name: str
+    rgb: tuple[float, float, float]
+
+
+@dataclass(frozen=True)
+class BenchmarkPreset:
+    """Sampling dimensions and Monte Carlo ray counts for a benchmark run."""
+
+    hd_n_steps: int
+    hd_log10_h_min: float
+    hd_log10_h_max: float
+    hd_patch_px: int
+    hd_samples_per_pixel: int
+    rms_aperture_diameter_um: float
+    rms_sample_pitch_um: float
+    rms_patch_size_px: int
+    selwyn_patch_px: int
+    selwyn_ref_long_px: int
+    selwyn_samples_per_pixel: int
+    mtf_pixel_pitch_um: float
+    mtf_width_px: int
+    mtf_height_px: int
+    mtf_edge_angle_deg: float
+    mtf_samples_per_pixel: int
+    mtf_crystal_realizations: int
+    color_patch_px: int
+    color_samples_per_pixel: int
+
+
+@dataclass(frozen=True)
+class ReferenceSpecs:
+    """Loaded verification reference data (datasheets, probes, and run presets)."""
+
+    datasheets: dict[str, DatasheetReference]
+    colorchecker_24_names: tuple[str, ...]
+    saturated_primary_probes: tuple[ColorProbe, ...]
+    presets: dict[str, BenchmarkPreset]
+
+
+@dataclass(frozen=True)
+class HDCharacteristicResult:
+    """41-step sensitometric H&D characteristic curve measurements for one stock."""
+
+    log10_h: tuple[float, ...]
+    exposure_linear: tuple[float, ...]
+    ev_relative: tuple[float, ...]
+    density_c: tuple[float, ...]
+    density_m: tuple[float, ...]
+    density_y: tuple[float, ...]
+    density_visual: tuple[float, ...]
+    d_min_visual: float
+    d_max_visual: float
+    d_min_cmy: tuple[float, float, float]
+    d_max_cmy: tuple[float, float, float]
+    midgray_density_visual: float
+    midgray_density_cmy: tuple[float, float, float]
+    gamma_midscale: float
+    gamma_midscale_cmy: tuple[float, float, float]
+    gamma_max: float
+    exposure_latitude_stops: float
+    log10_h_at_d03: float
+    log10_h_at_d25: float
+    max_channel_mismatch_od: float
+    exposure_at_net_d1: float
+
+
+@dataclass(frozen=True)
+class FormatSelwynResult:
+    """Per-format Selwyn granularity statistics at a fixed reference frame resolution."""
+
+    film_format: str
+    film_long_mm: float
+    pixel_pitch_um: float
+    mean_net_density_visual: float
+    sigma_density_visual: float
+    rms_per_pixel: float
+    selwyn_g_od_um: float
+
+
+@dataclass(frozen=True)
+class GranularityResult:
+    """ISO 10508 diffuse RMS granularity (48.0 um aperture) and Selwyn format scaling."""
+
+    aperture_diameter_um: float
+    sample_pitch_um: float
+    patch_size_px: int
+    exposure_at_net_d1: float
+    measured_net_density_visual: float
+    rms_visual: float
+    rms_cmy: tuple[float, float, float]
+    datasheet_rms_target: int
+    selwyn_formats: tuple[FormatSelwynResult, ...]
+    selwyn_ratio_apsc_to_35mm: float
+    selwyn_ratio_645_to_35mm: float
+
+
+@dataclass(frozen=True)
+class SlantedEdgeMTFResult:
+    """ISO 12233 slanted-edge spatial frequency response (1-120 cy/mm) and optics check."""
+
+    pixel_pitch_um: float
+    edge_angle_deg: float
+    frequencies_cymm: tuple[float, ...]
+    mtf_visual: tuple[float, ...]
+    mtf_red: tuple[float, ...]
+    mtf_green: tuple[float, ...]
+    mtf_blue: tuple[float, ...]
+    mackie_peak_5_15_cymm: float
+    mackie_peak_freq_cymm: float
+    mackie_boost_over_optics_5_15: float
+    mtf_at_10_cymm: float
+    mtf_at_30_cymm: float
+    mtf_at_50_cymm: float
+    mtf_50_freq_cymm: float
+    mtf_50_freq_rgb_cymm: tuple[float, float, float]
+    optics_energy_conservation_err: float
+
+
+@dataclass(frozen=True)
+class ColorPatchAudit:
+    """Colorimetric evaluation of a single synthetic ColorChecker or primary probe patch."""
+
+    name: str
+    category: str
+    input_linear_srgb: tuple[float, float, float]
+    output_linear_display_rgb: tuple[float, float, float]
+    output_srgb_encoded: tuple[float, float, float]
+    unclipped_slide_linear_srgb: tuple[float, float, float]
+    cmy_net_density: tuple[float, float, float]
+    delta_e_2000: float
+    hue_shift_deg: float
+    clipping_hue_twist_deg: float
+    chroma_in: float
+    chroma_out: float
+    is_out_of_srgb_gamut: bool
+
+
+@dataclass(frozen=True)
+class ColorimetryAuditResult:
+    """24-patch ColorChecker, neutral ramp, and saturated primary gamut audit."""
+
+    neutral_ramp_exposures: tuple[float, ...]
+    neutral_actinic_max_rel_spread: float
+    neutral_srgb_max_spread: float
+    neutral_max_chroma_ab: float
+    midgray_srgb: tuple[float, float, float]
+    colorchecker_mean_delta_e2000: float
+    colorchecker_mean_chroma_ratio: float
+    colorchecker_mean_abs_hue_shift_deg: float
+    colorchecker_max_abs_hue_shift_deg: float
+    colorchecker_gamut_clip_rate: float
+    primary_max_abs_hue_shift_deg: float
+    primary_max_clipping_hue_twist_deg: float
+    primary_gamut_clip_rate: float
+    patches: tuple[ColorPatchAudit, ...]
+
+
+@dataclass(frozen=True)
+class StockBenchmarkReport:
+    """Complete quantitative sensitometry, granularity, MTF, and colorimetry report."""
+
+    stock_key: str
+    stock_name: str
+    stock_code: str
+    datasheet_ref: str
+    iso: int
+    d_max_target: float
+    rms_granularity_target: int
+    hd: HDCharacteristicResult
+    granularity: GranularityResult
+    mtf: SlantedEdgeMTFResult
+    colorimetry: ColorimetryAuditResult
+    elapsed_seconds: float
+
+
+@dataclass(frozen=True)
+class BenchmarkSuiteReport:
+    """Collection of per-stock quantitative reports with reproducible run metadata."""
+
+    generated_utc: str
+    seed: int
+    fast_mode: bool
+    stocks: tuple[StockBenchmarkReport, ...]
+
+    def to_dict(self) -> dict:
+        """Convert the full benchmark suite report into a JSON-serializable dict."""
+        return asdict(self)
+
+
+def default_benchmarks_dir() -> Path:
+    """Locate the repository benchmarks directory containing declarative reference YAML files."""
+    repo_candidate = Path(__file__).resolve().parents[3] / "benchmarks"
+    if repo_candidate.is_dir():
+        return repo_candidate
+    return Path.cwd() / "benchmarks"
+
+
+def load_reference_specs(path: str | Path | None = None) -> ReferenceSpecs:
+    """Load declarative Fujifilm datasheet targets, color probes, and presets from YAML."""
+    yaml_path = (
+        Path(path) if path is not None else default_benchmarks_dir() / "reference_specs.yaml"
+    )
+    with yaml_path.open("r", encoding="utf-8") as handle:
+        raw = yaml.safe_load(handle)
+
+    datasheets = {
+        key: DatasheetReference(
+            ref=str(val["ref"]),
+            d_min=float(val["d_min"]),
+            d_max=float(val["d_max"]),
+            rms_granularity=int(val["rms_granularity"]),
+            gamma_low=float(val["gamma_low"]),
+            gamma_high=float(val["gamma_high"]),
+            mtf_50_cymm=float(val["mtf_50_cymm"]),
+        )
+        for key, val in raw["datasheets"].items()
+    }
+    probes = tuple(
+        ColorProbe(
+            name=str(item["name"]),
+            rgb=(float(item["rgb"][0]), float(item["rgb"][1]), float(item["rgb"][2])),
+        )
+        for item in raw["saturated_primary_probes"]
+    )
+    presets = {
+        name: BenchmarkPreset(
+            hd_n_steps=int(cfg["hd_n_steps"]),
+            hd_log10_h_min=float(cfg["hd_log10_h_min"]),
+            hd_log10_h_max=float(cfg["hd_log10_h_max"]),
+            hd_patch_px=int(cfg["hd_patch_px"]),
+            hd_samples_per_pixel=int(cfg["hd_samples_per_pixel"]),
+            rms_aperture_diameter_um=float(cfg["rms_aperture_diameter_um"]),
+            rms_sample_pitch_um=float(cfg["rms_sample_pitch_um"]),
+            rms_patch_size_px=int(cfg["rms_patch_size_px"]),
+            selwyn_patch_px=int(cfg["selwyn_patch_px"]),
+            selwyn_ref_long_px=int(cfg["selwyn_ref_long_px"]),
+            selwyn_samples_per_pixel=int(cfg["selwyn_samples_per_pixel"]),
+            mtf_pixel_pitch_um=float(cfg["mtf_pixel_pitch_um"]),
+            mtf_width_px=int(cfg["mtf_width_px"]),
+            mtf_height_px=int(cfg["mtf_height_px"]),
+            mtf_edge_angle_deg=float(cfg["mtf_edge_angle_deg"]),
+            mtf_samples_per_pixel=int(cfg["mtf_samples_per_pixel"]),
+            mtf_crystal_realizations=int(cfg["mtf_crystal_realizations"]),
+            color_patch_px=int(cfg["color_patch_px"]),
+            color_samples_per_pixel=int(cfg["color_samples_per_pixel"]),
+        )
+        for name, cfg in raw["presets"].items()
+    }
+
+    return ReferenceSpecs(
+        datasheets=datasheets,
+        colorchecker_24_names=tuple(str(n) for n in raw["colorchecker_24_names"]),
+        saturated_primary_probes=probes,
+        presets=presets,
+    )
