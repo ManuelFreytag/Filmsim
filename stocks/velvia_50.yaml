@@ -11,9 +11,17 @@ description: >-
   while strong First-Developer iodide inter-image inhibition and deeper red/green
   spectral separation produce vivid emerald greens, cobalt skies, and golden reds.
 
-# Spectral sensitivity parameterization (380-730 nm, Fujifilm RVP 50 profile)
-# Note deeper red peak (648 nm) and tighter green-red trough around 585 nm for separation.
+# Spectral sensitivity curves (380-730 nm @ 10 nm, 36 bands)
+# Digitized directly from Fujifilm AF3-0221E2 Section 20 (log10 sensitivity at D=1.0 above D_min).
+# Note Velvia 50's deeper 650 nm red peak and pronounced 585-615 nm green-red spectral notch;
+# Gaussian parameters retained as backwards-compatible fallback metadata.
 spectral_sensitivity:
+  wavelengths_nm: [
+    380, 390, 400, 410, 420, 430, 440, 450, 460,
+    470, 480, 490, 500, 510, 520, 530, 540, 550,
+    560, 570, 580, 590, 600, 610, 620, 630, 640,
+    650, 660, 670, 680, 690, 700, 710, 720, 730
+  ]
   blue:
     peak_nm: 442.0
     sigma_short_nm: 26.0
@@ -21,6 +29,12 @@ spectral_sensitivity:
     secondary_peak_nm: 414.0
     secondary_sigma_nm: 15.0
     secondary_weight: 0.32
+    log10_sensitivity: [
+      -0.689, -0.136, 0.423, 0.562, 0.549, 0.510, 0.514, 0.572, 0.466,
+      0.219, -0.072, -0.587, -1.036, -1.487, -1.937, -2.387, -2.837, -3.287,
+      -3.737, -4.187, -4.637, -5.087, -5.537, -5.987, -6.437, -6.887, -7.337,
+      -7.787, -8.237, -8.687, -9.137, -9.587, -10.037, -10.487, -10.937, -11.387
+    ]
   green:
     peak_nm: 547.0
     sigma_short_nm: 23.0
@@ -28,6 +42,12 @@ spectral_sensitivity:
     secondary_peak_nm: 516.0
     secondary_sigma_nm: 16.0
     secondary_weight: 0.24
+    log10_sensitivity: [
+      -5.971, -5.471, -4.971, -4.471, -3.971, -3.471, -2.971, -2.471, -1.971,
+      -1.471, -0.971, -0.609, -0.334, -0.117, 0.053, 0.243, 0.459, 0.552,
+      0.448, 0.445, 0.321, -0.526, -1.391, -2.256, -3.121, -3.986, -4.851,
+      -5.716, -6.581, -7.446, -8.311, -9.176, -10.041, -10.906, -11.771, -12.636
+    ]
   red:
     peak_nm: 648.0
     sigma_short_nm: 21.0
@@ -35,22 +55,54 @@ spectral_sensitivity:
     secondary_peak_nm: 612.0
     secondary_sigma_nm: 17.0
     secondary_weight: 0.22
+    log10_sensitivity: [
+      -10.649, -10.149, -9.649, -9.149, -8.649, -8.149, -7.649, -7.149, -6.649,
+      -6.149, -5.649, -5.149, -4.649, -4.149, -3.648, -3.148, -2.648, -2.148,
+      -1.649, -1.149, -0.735, -0.343, -0.168, -0.112, -0.006, 0.200, 0.444,
+      0.548, 0.324, -0.103, -0.303, -0.569, -1.011, -1.511, -2.011, -2.511
+    ]
 
-# High-purity RVP 50 CMY dye couplers with deep Dmax=3.80
+# High-purity RVP 50 CMY dye couplers (380-730 nm @ 10 nm, 36 bands) with deep Dmax=3.80.
+# Digitized directly from Fujifilm AF3-0221E2 Section 22 (Separated Light, peak-normalized OD),
+# plus physical cellulose triacetate + UV-overcoat base+fog D_min(lambda).
 spectral_dyes:
-  d_min_rgb_approx: [0.110, 0.118, 0.136] # Slightly warmer base character than Provia 100F
+  wavelengths_nm: [
+    380, 390, 400, 410, 420, 430, 440, 450, 460,
+    470, 480, 490, 500, 510, 520, 530, 540, 550,
+    560, 570, 580, 590, 600, 610, 620, 630, 640,
+    650, 660, 670, 680, 690, 700, 710, 720, 730
+  ]
+  d_min_rgb_approx: [0.110, 0.118, 0.136] # Status A R/G/B base+fog anchor (AF3-0221E2 Sec. 19)
+  d_min_spectrum: [
+    0.460, 0.310, 0.205, 0.160, 0.145, 0.140, 0.136, 0.133, 0.130,
+    0.127, 0.124, 0.122, 0.121, 0.120, 0.119, 0.118, 0.118, 0.117,
+    0.116, 0.115, 0.114, 0.113, 0.112, 0.111, 0.111, 0.110, 0.110,
+    0.109, 0.109, 0.109, 0.108, 0.108, 0.108, 0.108, 0.108, 0.108
+  ]
   d_max_target: 3.80
   yellow:
     peak_nm: 445.0
     sigma_short_nm: 28.0
     sigma_long_nm: 24.0
     side_absorptions: []
+    optical_density: [
+      0.555, 0.452, 0.515, 0.639, 0.781, 0.910, 0.985, 1.000, 0.940,
+      0.819, 0.662, 0.504, 0.360, 0.268, 0.205, 0.158, 0.118, 0.086,
+      0.059, 0.039, 0.022, 0.011, 0.000, 0.000, 0.000, 0.000, 0.000,
+      0.000, 0.000, 0.000, 0.000, 0.000, 0.000, 0.000, 0.000, 0.000
+    ]
   magenta:
     peak_nm: 545.0
     sigma_short_nm: 22.0
     sigma_long_nm: 20.0
     side_absorptions:
       - { peak_nm: 442.0, sigma_nm: 26.0, weight: 0.11 }
+    optical_density: [
+      0.292, 0.135, 0.111, 0.130, 0.155, 0.187, 0.198, 0.193, 0.214,
+      0.261, 0.336, 0.446, 0.585, 0.723, 0.855, 0.953, 1.000, 1.000,
+      0.940, 0.822, 0.663, 0.505, 0.355, 0.239, 0.162, 0.112, 0.081,
+      0.058, 0.042, 0.031, 0.024, 0.019, 0.017, 0.016, 0.014, 0.013
+    ]
   cyan:
     peak_nm: 658.0
     sigma_short_nm: 31.0
@@ -58,6 +110,12 @@ spectral_dyes:
     side_absorptions:
       - { peak_nm: 546.0, sigma_nm: 33.0, weight: 0.065 }
       - { peak_nm: 445.0, sigma_nm: 30.0, weight: 0.045 }
+    optical_density: [
+      0.366, 0.225, 0.169, 0.126, 0.105, 0.085, 0.069, 0.056, 0.051,
+      0.048, 0.048, 0.054, 0.065, 0.082, 0.105, 0.139, 0.182, 0.231,
+      0.288, 0.352, 0.426, 0.516, 0.612, 0.712, 0.809, 0.891, 0.951,
+      0.990, 1.000, 0.987, 0.943, 0.880, 0.788, 0.690, 0.598, 0.505
+    ]
 
 # High-resolving-power emulsion optics (160 lines/mm high-contrast resolving power)
 optics:

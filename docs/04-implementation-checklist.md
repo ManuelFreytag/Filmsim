@@ -88,7 +88,7 @@ flowchart TD
 ### Phase 2 (P1–P2) — High-Leverage E-6 Slide Film Upgrades
 *Goal: Close the colorimetric and statistical gap to real Provia 100F & Velvia 50 using the biggest-bang-for-the-buck physical fixes—verified before/after via `WS-M`.*
 
-- [ ] **WS-E1 — Digitized 36-Band Datasheet Spectral Curves (`380–730 nm`)**
+- [x] **WS-E1 — Digitized 36-Band Datasheet Spectral Curves (`380–730 nm`)**
   - **Files:** `src/filmsim/stocks.py`, `src/filmsim/spectral.py`, `stocks/provia_100f.yaml`, `stocks/velvia_50.yaml`, `tests/test_spectral_upsampling.py`.
   - **Why Biggest Bang:** Replaces synthetic dual-asymmetric Gaussian approximations with real digitized spectral sensitivity $S_{R,G,B}(\lambda)$, CMY dye extinction $\epsilon_{C,M,Y}(\lambda)$, and base+fog $D_{\min}(\lambda)$ tables from Fujifilm `AF3-036E` and `AF3-0221E2` (keeping Gaussian parameterization as a backwards-compatible fallback).
   - **Acceptance Criteria:** Tabulated 36-band curves load cleanly, pass neutral coupler balancing (`D=1.0` achromatic within `1e-4`), and `WS-M` ColorChecker output shows distinct Provia vs. Velvia spectral separation (deeper Velvia red/green separation and cobalt blues) directly from measured curves.

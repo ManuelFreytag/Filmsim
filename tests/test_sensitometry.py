@@ -53,21 +53,23 @@ def test_hd_characteristic_curves_and_determinism() -> None:
     assert p_hd.log10_h[-1] == 1.5
 
     # Reversal physics: high density in deep shadows -> low D_min in highlights.
-    # Analytical CMY layer D_max matches datasheet targets (3.55 / 3.80), while visual D_max
-    # sits slightly lower (~2.7-2.8) under current synthetic Gaussian dye troughs prior to WS-E1.
+    # With digitized Fujifilm 36-band dye spectra (WS-E1), both analytical CMY and visual
+    # Beer-Lambert D_max closely track published targets (Provia ~3.55, Velvia ~3.80).
     assert min(p_hd.d_max_cmy) > 3.40
     assert min(v_hd.d_max_cmy) > 3.70
     assert float(np.mean(v_hd.d_max_cmy)) > float(np.mean(p_hd.d_max_cmy))
-    assert p_hd.density_visual[0] > 2.50
+    assert p_hd.density_visual[0] > 3.35
+    assert v_hd.density_visual[0] > 3.60
+    assert v_hd.density_visual[0] > p_hd.density_visual[0]
     assert p_hd.density_visual[-1] < 0.20
 
-    # Velvia 50 must have steeper per-channel mid-scale gamma than Provia 100F
+    # Velvia 50 must have steeper mid-scale gamma (both visual and per-channel) than Provia 100F
     p_gamma_cmy = float(np.mean(p_hd.gamma_midscale_cmy))
     v_gamma_cmy = float(np.mean(v_hd.gamma_midscale_cmy))
     assert 1.70 < p_gamma_cmy < v_gamma_cmy
-    assert p_hd.gamma_midscale > 1.40
-    assert 2.5 < v_hd.exposure_latitude_stops < 8.5
-    assert 2.5 < p_hd.exposure_latitude_stops < 8.5
+    assert 1.65 < p_hd.gamma_midscale < v_hd.gamma_midscale
+    assert 2.5 < v_hd.exposure_latitude_stops < 6.5
+    assert 2.5 < p_hd.exposure_latitude_stops < 6.5
     assert p_hd.max_channel_mismatch_od < 0.25
 
 
@@ -148,8 +150,13 @@ def test_colorimetry_audit_neutral_axis_and_velvia_chroma() -> None:
     assert 0.0 <= p_col.colorchecker_gamut_clip_rate <= 1.0
     assert 0.0 <= p_col.primary_gamut_clip_rate <= 1.0
 
-    # Velvia 50 must produce stronger chromatic saturation across the Macbeth ColorChecker
-    assert v_col.colorchecker_mean_chroma_ratio > p_col.colorchecker_mean_chroma_ratio
+    # Velvia 50 must produce stronger ColorChecker chroma and deeper Cobalt Blue / Vivid Red
+    assert v_col.colorchecker_mean_chroma_ratio > p_col.colorchecker_mean_chroma_ratio + 0.10
+    p_by_name = {patch.name: patch for patch in p_col.patches}
+    v_by_name = {patch.name: patch for patch in v_col.patches}
+    assert v_by_name["Blue"].chroma_out > p_by_name["Blue"].chroma_out + 10.0
+    assert v_by_name["Cobalt Blue"].chroma_out > p_by_name["Cobalt Blue"].chroma_out + 10.0
+    assert v_by_name["Vivid Red"].chroma_out > p_by_name["Vivid Red"].chroma_out + 8.0
 
 
 def test_benchmark_cli_writes_json_markdown_and_svg_plots(tmp_path: Path) -> None:

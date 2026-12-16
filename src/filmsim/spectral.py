@@ -56,7 +56,22 @@ def _asymmetric_gaussian(
 
 
 def build_sensitivity_curve(band: SensitivityBand, wl: np.ndarray = WAVELENGTHS_NM) -> np.ndarray:
-    """Construct a layer's normalized spectral sensitivity curve S(lambda) across 380-730 nm."""
+    """Construct a layer's normalized spectral sensitivity curve S(lambda) across 380-730 nm.
+
+    Uses digitized datasheet `log10_sensitivity` tables when provided (interpolating in log10
+    space so steep spectral cutoffs remain exponential) and falls back to the dual-asymmetric
+    Gaussian parameterization otherwise.
+    """
+    if band.log10_sensitivity is not None:
+        src_wl = (
+            np.asarray(band.wavelengths_nm, dtype=np.float64)
+            if band.wavelengths_nm is not None
+            else WAVELENGTHS_NM
+        )
+        log_vals = np.asarray(band.log10_sensitivity, dtype=np.float64)
+        log_interp = np.interp(wl, src_wl, log_vals)
+        return np.power(10.0, log_interp - np.max(log_interp))
+
     primary = _asymmetric_gaussian(wl, band.peak_nm, band.sigma_short_nm, band.sigma_long_nm)
     secondary = band.secondary_weight * np.exp(
         -0.5 * ((wl - band.secondary_peak_nm) / band.secondary_sigma_nm) ** 2
@@ -66,11 +81,47 @@ def build_sensitivity_curve(band: SensitivityBand, wl: np.ndarray = WAVELENGTHS_
 
 
 def build_dye_curve(dye: DyeProfile, wl: np.ndarray = WAVELENGTHS_NM) -> np.ndarray:
-    """Construct a chromogenic dye's spectral optical density curve epsilon(lambda)."""
+    """Construct a chromogenic dye's peak-normalized spectral density curve epsilon(lambda).
+
+    Uses digitized datasheet `optical_density` tables when provided and falls back to the
+    asymmetric Gaussian + side-absorption lobe parameterization otherwise.
+    """
+    if dye.optical_density is not None:
+        src_wl = (
+            np.asarray(dye.wavelengths_nm, dtype=np.float64)
+            if dye.wavelengths_nm is not None
+            else WAVELENGTHS_NM
+        )
+        od_vals = np.asarray(dye.optical_density, dtype=np.float64)
+        curve = np.maximum(np.interp(wl, src_wl, od_vals), 0.0)
+        return curve / np.max(curve)
+
     curve = _asymmetric_gaussian(wl, dye.peak_nm, dye.sigma_short_nm, dye.sigma_long_nm)
     for side in dye.side_absorptions:
         curve = curve + side.weight * np.exp(-0.5 * ((wl - side.peak_nm) / side.sigma_nm) ** 2)
     return curve / np.max(curve)
+
+
+def build_d_min_spectrum(stock: FilmStock, wl: np.ndarray = WAVELENGTHS_NM) -> np.ndarray:
+    """Construct the base+fog minimum optical density spectrum D_min(lambda) across 380-730 nm.
+
+    Uses the tabulated `stock.d_min_spectrum` when present and falls back to piecewise-linear
+    R/G/B interpolation of `stock.d_min_rgb`.
+    """
+    if stock.d_min_spectrum is not None:
+        src_wl = (
+            np.asarray(stock.d_min_wavelengths_nm, dtype=np.float64)
+            if stock.d_min_wavelengths_nm is not None
+            else WAVELENGTHS_NM
+        )
+        d_min_vals = np.asarray(stock.d_min_spectrum, dtype=np.float64)
+        return np.maximum(np.interp(wl, src_wl, d_min_vals), 0.0)
+
+    d_min_r, d_min_g, d_min_b = stock.d_min_rgb
+    w_b = np.clip((500.0 - wl) / 80.0, 0.0, 1.0)
+    w_r = np.clip((wl - 580.0) / 80.0, 0.0, 1.0)
+    w_g = np.clip(1.0 - w_b - w_r, 0.0, 1.0)
+    return w_r * d_min_r + w_g * d_min_g + w_b * d_min_b
 
 
 def _cie_cmfs_and_illuminant(illuminant_name: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -505,12 +556,8 @@ def build_spectral_tables(stock: FilmStock, lut_size: int = 64) -> SpectralTable
     # 1b. Full 64^3 Jakob & Hanika (2019) sigmoid spectral upsampling 3D LUT
     actinic_lut_3d = build_jakob2019_actinic_lut(sens_rgb, d65_spd, cmfs, lut_size=lut_size)
 
-    # 2. Base + fog minimum density spectrum D_min(lambda) across Red/Green/Blue regions.
-    d_min_r, d_min_g, d_min_b = stock.d_min_rgb
-    w_b = np.clip((500.0 - wl) / 80.0, 0.0, 1.0)
-    w_r = np.clip((wl - 580.0) / 80.0, 0.0, 1.0)
-    w_g = np.clip(1.0 - w_b - w_r, 0.0, 1.0)
-    d_min_spectrum = w_r * d_min_r + w_g * d_min_g + w_b * d_min_b
+    # 2. Base + fog minimum density spectrum D_min(lambda) across 380-730 nm.
+    d_min_spectrum = build_d_min_spectrum(stock, wl)
 
     # 3. Calibrate factory CMY coupler weights so equal development yields neutral gray across D,
     #    while preserving full non-linear Beer-Lambert spectral side-absorptions for chromatic hues.

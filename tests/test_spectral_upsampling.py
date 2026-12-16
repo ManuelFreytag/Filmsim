@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 
 import mlx.core as mx
 import numpy as np
+import pytest
 
 from filmsim.pipeline import apply_actinic_spectral_lut
 from filmsim.spectral import (
@@ -14,11 +16,21 @@ from filmsim.spectral import (
     _cie_cmfs_and_illuminant,
     _get_jakob2019_srgb_coefficients,
     _smooth_srgb_basis_spectra,
+    build_d_min_spectrum,
+    build_dye_curve,
+    build_sensitivity_curve,
+    build_spectral_densitometer,
     build_spectral_tables,
     evaluate_actinic_lut_cpu,
     jakob_hanika_sigmoid_reflectance,
 )
-from filmsim.stocks import load_stock
+from filmsim.stocks import (
+    DEFAULT_SPECTRAL_WAVELENGTHS_NM,
+    DyeProfile,
+    SensitivityBand,
+    _parse_tabulated_curve,
+    load_stock,
+)
 
 
 def test_jakob2019_actinic_lut_preserves_neutral_axis_within_1e4() -> None:
@@ -168,3 +180,159 @@ def test_gpu_actinic_lut_adds_under_3ms_on_26mp_frame() -> None:
         f"(lut={median_lut_ms:.2f} ms, lin={median_lin_ms:.2f} ms, added={added_ms:.2f} ms)"
     )
     assert median_lut_ms < 4.5
+
+
+def test_tabulated_36band_datasheet_curves_load_and_validate() -> None:
+    """Verify Provia 100F and Velvia 50 load 36-band datasheet tables and validate schema bounds."""
+    for stock_key in ("provia_100f", "velvia_50"):
+        stock = load_stock(stock_key)
+        assert stock.d_min_spectrum is not None
+        assert len(stock.d_min_spectrum) == 36
+        assert stock.d_min_wavelengths_nm == DEFAULT_SPECTRAL_WAVELENGTHS_NM
+
+        d_min = build_d_min_spectrum(stock, WAVELENGTHS_NM)
+        assert d_min.shape == (36,)
+        assert float(np.min(d_min)) >= 0.08
+        # UV-cut protective overcoat rises smoothly toward 380 nm relative to visible base
+        assert float(d_min[0]) > float(d_min[16])
+
+        for band in stock.sensitivity_rgb:
+            assert band.log10_sensitivity is not None
+            assert len(band.log10_sensitivity) == 36
+            curve = build_sensitivity_curve(band, WAVELENGTHS_NM)
+            assert curve.shape == (36,)
+            assert np.all(np.isfinite(curve))
+            assert float(np.min(curve)) >= 0.0
+            assert abs(float(np.max(curve)) - 1.0) < 1e-12
+
+        for dye in stock.dyes_cmy:
+            assert dye.optical_density is not None
+            assert len(dye.optical_density) == 36
+            curve = build_dye_curve(dye, WAVELENGTHS_NM)
+            assert curve.shape == (36,)
+            assert np.all(np.isfinite(curve))
+            assert float(np.min(curve)) >= 0.0
+            assert abs(float(np.max(curve)) - 1.0) < 1e-12
+
+    # Validation guards for malformed tabulated YAML curves
+    with pytest.raises(ValueError, match="length mismatch"):
+        _parse_tabulated_curve([0.1, 0.2, 0.3], [400.0, 500.0], label="mismatch")
+    with pytest.raises(ValueError, match="strictly increasing"):
+        _parse_tabulated_curve([0.1, 0.2], [500.0, 500.0], label="non_mono")
+    with pytest.raises(ValueError, match="non-negative"):
+        _parse_tabulated_curve([0.1, -0.05], [400.0, 500.0], label="neg_od", non_negative=True)
+    with pytest.raises(ValueError, match="strictly positive peak"):
+        _parse_tabulated_curve(
+            [0.0, 0.0],
+            [400.0, 500.0],
+            label="zero_peak",
+            non_negative=True,
+            require_positive_peak=True,
+        )
+
+
+def test_gaussian_fallback_remains_backwards_compatible() -> None:
+    """Verify stocks lacking tabulated arrays fall back cleanly to Gaussian parameterization."""
+    provia_tab = load_stock("provia_100f")
+    provia_gauss = replace(
+        provia_tab,
+        sensitivity_rgb=tuple(
+            SensitivityBand(
+                peak_nm=b.peak_nm,
+                sigma_short_nm=b.sigma_short_nm,
+                sigma_long_nm=b.sigma_long_nm,
+                secondary_peak_nm=b.secondary_peak_nm,
+                secondary_sigma_nm=b.secondary_sigma_nm,
+                secondary_weight=b.secondary_weight,
+            )
+            for b in provia_tab.sensitivity_rgb
+        ),
+        dyes_cmy=tuple(
+            DyeProfile(
+                peak_nm=d.peak_nm,
+                sigma_short_nm=d.sigma_short_nm,
+                sigma_long_nm=d.sigma_long_nm,
+                side_absorptions=d.side_absorptions,
+            )
+            for d in provia_tab.dyes_cmy
+        ),
+        d_min_wavelengths_nm=None,
+        d_min_spectrum=None,
+    )
+
+    tab_tables = build_spectral_tables(provia_tab, lut_size=17)
+    gauss_tables = build_spectral_tables(provia_gauss, lut_size=17)
+
+    assert gauss_tables.sensitivity_curves_rgb.shape == (3, 36)
+    assert gauss_tables.dye_extinction_cmy.shape == (3, 36)
+    assert gauss_tables.d_min_spectrum.shape == (36,)
+
+    # Confirm tabulated datasheet curves are active and flatten the visible neutral dye sum
+    assert (
+        float(np.max(np.abs(tab_tables.dye_extinction_cmy - gauss_tables.dye_extinction_cmy))) > 0.2
+    )
+    vis_band = (WAVELENGTHS_NM >= 420.0) & (WAVELENGTHS_NM <= 660.0)
+    tab_net_dmax = provia_tab.d_max_target - float(np.mean(provia_tab.d_min_rgb))
+    tab_unit_sum = np.sum(tab_tables.dye_extinction_cmy, axis=0) / tab_net_dmax
+    gauss_unit_sum = np.sum(gauss_tables.dye_extinction_cmy, axis=0) / tab_net_dmax
+    assert float(np.std(tab_unit_sum[vis_band])) < 0.12
+    assert float(np.std(tab_unit_sum[vis_band])) < 0.35 * float(np.std(gauss_unit_sum[vis_band]))
+
+
+def test_tabulated_neutral_coupler_balancing_and_provia_vs_velvia_separation() -> None:
+    """Verify D=1.0 neutral coupler achromaticity (<1e-4) and Provia vs Velvia spectral traits."""
+    provia = load_stock("provia_100f")
+    velvia = load_stock("velvia_50")
+    p_tables = build_spectral_tables(provia, lut_size=33)
+    v_tables = build_spectral_tables(velvia, lut_size=33)
+
+    cmfs, d55_spd, _ = _cie_cmfs_and_illuminant("D55")
+    white_xyz = np.sum(d55_spd[:, None] * cmfs, axis=0)
+
+    for stock, tables in ((provia, p_tables), (velvia, v_tables)):
+        dens = build_spectral_densitometer(stock, tables)
+        unit_dye_od = np.sum(tables.dye_extinction_cmy.astype(np.float64), axis=0) / dens.net_dmax
+        trans_d1 = np.power(10.0, -unit_dye_od)
+        gray_xyz = np.sum((d55_spd * trans_d1)[:, None] * cmfs, axis=0)
+        rel_xyz_err = float(np.max(np.abs(gray_xyz / white_xyz - 0.1)))
+        assert rel_xyz_err < 1e-4
+
+        # With real broad overlapping Fujichrome dyes, visual D_max closely matches d_max_target
+        vis_dmax = float(dens.visual_density(np.array([[dens.net_dmax] * 3], dtype=np.float32))[0])
+        assert abs(vis_dmax - stock.d_max_target) < 0.12
+
+    # Measured Fujifilm AF3-0221E2 vs AF3-036E physical spectral separation:
+    # 1. Velvia 50 has lower R*G cross-overlap and a deeper 580-610 nm green-red spectral notch
+    p_sens = p_tables.sensitivity_curves_rgb.astype(np.float64)
+    v_sens = v_tables.sensitivity_curves_rgb.astype(np.float64)
+    p_gr_overlap = float(np.sum(p_sens[0] * p_sens[1]))
+    v_gr_overlap = float(np.sum(v_sens[0] * v_sens[1]))
+    assert v_gr_overlap < 0.70 * p_gr_overlap
+
+    notch = (WAVELENGTHS_NM >= 580.0) & (WAVELENGTHS_NM <= 610.0)
+    p_gr_notch_sum = float(np.sum(p_sens[0, notch] + p_sens[1, notch]))
+    v_gr_notch_sum = float(np.sum(v_sens[0, notch] + v_sens[1, notch]))
+    assert v_gr_notch_sum < 0.75 * p_gr_notch_sum
+
+    # 2. Velvia 50 cyan dye has cleaner blue-green side-absorption (460-500 nm) than Provia 100F
+    p_cyan = build_dye_curve(provia.dyes_cmy[0], WAVELENGTHS_NM)
+    v_cyan = build_dye_curve(velvia.dyes_cmy[0], WAVELENGTHS_NM)
+    bg_band = (WAVELENGTHS_NM >= 460.0) & (WAVELENGTHS_NM <= 500.0)
+    assert float(np.mean(v_cyan[bg_band])) < 0.55 * float(np.mean(p_cyan[bg_band]))
+
+    # 3. Actinic selectivity: Velvia 50 separates emerald green and cobalt blue more cleanly
+    probes = np.array(
+        [
+            [[0.03, 0.65, 0.06]],  # Emerald green
+            [[0.03, 0.06, 0.72]],  # Cobalt blue
+        ],
+        dtype=np.float32,
+    )
+    p_act = evaluate_actinic_lut_cpu(probes, p_tables.rgb_to_actinic_lut)[:, 0, :]
+    v_act = evaluate_actinic_lut_cpu(probes, v_tables.rgb_to_actinic_lut)[:, 0, :]
+    p_green_sep = float(p_act[0, 1] / (p_act[0, 0] + p_act[0, 2] + 1e-6))
+    v_green_sep = float(v_act[0, 1] / (v_act[0, 0] + v_act[0, 2] + 1e-6))
+    p_blue_sep = float(p_act[1, 2] / (p_act[1, 0] + p_act[1, 1] + 1e-6))
+    v_blue_sep = float(v_act[1, 2] / (v_act[1, 0] + v_act[1, 1] + 1e-6))
+    assert v_green_sep > p_green_sep
+    assert v_blue_sep > p_blue_sep
