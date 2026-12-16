@@ -14,7 +14,7 @@ import rawpy
 import tifffile
 from PIL import Image
 
-from filmsim.exif_fuji import FujiMetadata, parse_fuji_raf_metadata
+from src.utils.exif_fuji import FujiMetadata, parse_fuji_raf_metadata
 
 WhiteBalanceMode = Literal["as-shot", "daylight", "auto"]
 VALID_WB_MODES: tuple[WhiteBalanceMode, ...] = ("as-shot", "daylight", "auto")

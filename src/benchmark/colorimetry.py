@@ -12,27 +12,25 @@ with warnings.catch_warnings():
     warnings.simplefilter("ignore")
     import colour
 
-from filmsim.benchmark.sensitometry import MIDGRAY_EXPOSURE, solve_uniform_chemistry
-from filmsim.benchmark.specs import (
+from src.benchmark.sensitometry import MIDGRAY_EXPOSURE, solve_uniform_chemistry
+from src.benchmark.specs import (
     ColorimetryAuditResult,
     ColorPatchAudit,
     ReferenceSpecs,
     load_reference_specs,
 )
-from filmsim.crystals_metal import CalibratedCrystalParams, simulate_crystals_and_dye_clouds
-from filmsim.pipeline import (
-    _apply_cmy_spectral_lut,
-    apply_actinic_spectral_lut,
-    linear_to_srgb,
-)
-from filmsim.spectral import (
+from src.benchmark.synthetic_target import COLORCHECKER_24_LINEAR_SRGB
+from src.physics.crystals import CalibratedCrystalParams, simulate_crystals_and_dye_clouds
+from src.physics.spectral import (
     D65_WHITE_XYZ,
     SRGB_TO_XYZ_D65,
     SpectralTables,
+    apply_actinic_spectral_lut,
+    apply_cmy_spectral_lut,
     build_spectral_densitometer,
 )
-from filmsim.stocks import FilmStock
-from filmsim.synthetic_target import COLORCHECKER_24_LINEAR_SRGB
+from src.utils.export import linear_to_srgb
+from src.utils.stocks import FilmStock
 
 _D65_WHITE_XY = colour.XYZ_to_xy(D65_WHITE_XYZ)
 
@@ -130,7 +128,7 @@ def measure_colorimetry_audit(
         samples_per_pixel=samples_per_pixel,
         seed=seed,
     )
-    lin_disp_mx = _apply_cmy_spectral_lut(cmy_mx, tables)
+    lin_disp_mx = apply_cmy_spectral_lut(cmy_mx, tables)
     cmy_strip = np.array(cmy_mx, dtype=np.float32, copy=True)
     lin_disp_strip = np.array(lin_disp_mx, dtype=np.float32, copy=True)
     del cmy_mx, lin_disp_mx

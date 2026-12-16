@@ -1,7 +1,7 @@
-"""Quantitative verification and benchmarking harness for `filmsim`.
+"""Quantitative verification, synthetic test targets, and benchmarking harness for `filmsim`.
 
-Separates datasheet verification, synthetic probes, and report rendering cleanly from core
-emulsion simulation modules in `filmsim`.
+Separates datasheet verification, synthetic probes, visual targets, and report rendering cleanly
+from core emulsion simulation modules in `src/physics/`.
 """
 
 from __future__ import annotations
@@ -10,20 +10,20 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from filmsim.benchmark.acutance import measure_slanted_edge_mtf
-from filmsim.benchmark.colorimetry import measure_colorimetry_audit
-from filmsim.benchmark.reporting import (
+from src.benchmark.acutance import measure_slanted_edge_mtf
+from src.benchmark.colorimetry import measure_colorimetry_audit
+from src.benchmark.reporting import (
     format_markdown_report,
     render_hd_curves_svg,
     render_mtf_curves_svg,
     write_benchmark_artifacts,
 )
-from filmsim.benchmark.sensitometry import (
+from src.benchmark.sensitometry import (
     circular_aperture_kernel,
     measure_hd_curve,
     measure_iso10508_granularity,
 )
-from filmsim.benchmark.specs import (
+from src.benchmark.specs import (
     BenchmarkPreset,
     BenchmarkSuiteReport,
     ColorimetryAuditResult,
@@ -36,9 +36,18 @@ from filmsim.benchmark.specs import (
     ReferenceSpecs,
     SlantedEdgeMTFResult,
     StockBenchmarkReport,
+    default_benchmarks_dir,
     load_reference_specs,
 )
-from filmsim.pipeline import get_prepared_stock
+from src.benchmark.synthetic_target import (
+    COLORCHECKER_24_LINEAR_SRGB,
+    SyntheticTargetStockResult,
+    SyntheticTargetZoneMeasurement,
+    generate_synthetic_test_target,
+    run_synthetic_target_benchmark,
+    write_synthetic_target_tiff,
+)
+from src.pipeline import get_prepared_stock
 
 
 def benchmark_stock(
@@ -136,6 +145,7 @@ def benchmark_stocks(
 
 
 __all__ = [
+    "COLORCHECKER_24_LINEAR_SRGB",
     "BenchmarkPreset",
     "BenchmarkSuiteReport",
     "ColorPatchAudit",
@@ -148,10 +158,14 @@ __all__ = [
     "ReferenceSpecs",
     "SlantedEdgeMTFResult",
     "StockBenchmarkReport",
+    "SyntheticTargetStockResult",
+    "SyntheticTargetZoneMeasurement",
     "benchmark_stock",
     "benchmark_stocks",
     "circular_aperture_kernel",
+    "default_benchmarks_dir",
     "format_markdown_report",
+    "generate_synthetic_test_target",
     "load_reference_specs",
     "measure_colorimetry_audit",
     "measure_hd_curve",
@@ -159,5 +173,7 @@ __all__ = [
     "measure_slanted_edge_mtf",
     "render_hd_curves_svg",
     "render_mtf_curves_svg",
+    "run_synthetic_target_benchmark",
     "write_benchmark_artifacts",
+    "write_synthetic_target_tiff",
 ]

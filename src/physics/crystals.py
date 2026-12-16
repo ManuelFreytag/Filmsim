@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import mlx.core as mx
 import numpy as np
 
-from filmsim.stocks import FilmStock
+from src.utils.stocks import FilmStock
 
 _CRYSTAL_KERNEL_HEADER = """
 // Counter-based 4D PCG hash (Jarzynski & Olano 2020) — zero global state, deterministic per cell

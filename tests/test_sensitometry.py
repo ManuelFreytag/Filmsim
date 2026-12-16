@@ -8,20 +8,25 @@ from pathlib import Path
 
 import numpy as np
 
-from filmsim.benchmark import (
+from src.benchmark import (
     circular_aperture_kernel,
+    default_benchmarks_dir,
     load_reference_specs,
     measure_colorimetry_audit,
     measure_hd_curve,
     measure_iso10508_granularity,
     measure_slanted_edge_mtf,
 )
-from filmsim.cli import main as cli_main
-from filmsim.pipeline import get_prepared_stock
+from src.cli import main as cli_main
+from src.pipeline import get_prepared_stock
 
 
 def test_reference_specs_yaml_and_circular_aperture_invariants() -> None:
     """Verify declarative benchmark YAML loads cleanly and circular aperture is symmetric."""
+    bench_dir = default_benchmarks_dir()
+    assert bench_dir.is_dir()
+    assert (bench_dir / "reference_specs.yaml").is_file()
+
     specs = load_reference_specs()
     assert "provia_100f" in specs.datasheets
     assert "velvia_50" in specs.datasheets
@@ -201,3 +206,36 @@ def test_benchmark_cli_writes_json_markdown_and_svg_plots(tmp_path: Path) -> Non
         assert root.tag.endswith("svg")
         polylines = [el for el in root.iter() if el.tag.endswith("polyline")]
         assert len(polylines) >= 8  # 4 series x 2 stocks
+
+
+def test_benchmark_cli_with_target_writes_visual_artifacts_in_out_dir(tmp_path: Path) -> None:
+    """Verify `filmsim benchmark --fast --with-target` writes target and triptych into `--out`."""
+    rc = cli_main(
+        [
+            "benchmark",
+            "--stock",
+            "provia_100f",
+            "--out",
+            str(tmp_path),
+            "--seed",
+            "12345",
+            "--fast",
+            "--with-target",
+        ]
+    )
+    assert rc == 0
+
+    expected = (
+        "sensitometry_report.json",
+        "sensitometry_report.md",
+        "sensitometry_hd_curves.svg",
+        "sensitometry_mtf_curves.svg",
+        "synthetic_test_target.tif",
+        "synthetic_test_target_provia_100f.tif",
+        "synthetic_test_target_provia_100f.jpg",
+        "synthetic_test_target_provia_100f_microscope_triptych.png",
+    )
+    for name in expected:
+        artifact = tmp_path / name
+        assert artifact.is_file(), f"Missing benchmark artifact: {name}"
+        assert artifact.stat().st_size > 200

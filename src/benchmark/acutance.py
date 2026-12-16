@@ -8,14 +8,17 @@ import mlx.core as mx
 import numpy as np
 from scipy.signal.windows import tukey
 
-from filmsim.benchmark.sensitometry import invert_hd_density_to_exposure
-from filmsim.benchmark.specs import HDCharacteristicResult, SlantedEdgeMTFResult
-from filmsim.chemistry import solve_e6_first_developer_chemistry
-from filmsim.crystals_metal import CalibratedCrystalParams, simulate_crystals_and_dye_clouds
-from filmsim.optics import apply_emulsion_optics
-from filmsim.pipeline import apply_actinic_spectral_lut
-from filmsim.spectral import SpectralTables, build_spectral_densitometer
-from filmsim.stocks import FilmStock
+from src.benchmark.sensitometry import invert_hd_density_to_exposure
+from src.benchmark.specs import HDCharacteristicResult, SlantedEdgeMTFResult
+from src.physics.chemistry import solve_e6_first_developer_chemistry
+from src.physics.crystals import CalibratedCrystalParams, simulate_crystals_and_dye_clouds
+from src.physics.optics import apply_emulsion_optics
+from src.physics.spectral import (
+    SpectralTables,
+    apply_actinic_spectral_lut,
+    build_spectral_densitometer,
+)
+from src.utils.stocks import FilmStock
 
 
 def _compute_slanted_edge_mtf_1d(

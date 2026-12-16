@@ -1,5 +1,5 @@
 # Declarative Fujifilm datasheet targets, synthetic color probes, and benchmark presets.
-# Kept strictly separate from physical simulation code in src/filmsim/.
+# Kept strictly separate from physical simulation code in src/physics/.
 
 datasheets:
   provia_100f:

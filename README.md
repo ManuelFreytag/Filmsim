@@ -15,21 +15,21 @@ On real film, none of those qualities are separate—they are **side effects of 
 
 ## How a Photo Moves Through the Virtual Darkroom
 
-Each frame goes through the same physical journey as a real E-6 slide film (see [`src/filmsim/pipeline.py`](./src/filmsim/pipeline.py)):
+Each frame goes through the same physical journey as a real E-6 slide film (orchestrated in [`src/pipeline.py`](./src/pipeline.py), CLI entrypoint [`src/cli.py`](./src/cli.py)):
 
-1. **Turning digital pixels back into real light** ([`raw_loader.py`](./src/filmsim/raw_loader.py), [`spectral.py`](./src/filmsim/spectral.py))  
+1. **Turning digital pixels back into real light** ([`raw_loader.py`](./src/utils/raw_loader.py), [`spectral.py`](./src/physics/spectral.py))  
    Your linear RAW image is mapped onto a real physical frame size (e.g., 36 × 24 mm for 35mm). Each RGB pixel is upsampled back into a smooth spectrum of wavelengths so `filmsim` can measure how much light actually hits the film's red-, green-, and blue-sensitive layers—capturing how film "sees" color differently from a digital sensor.
 
-2. **Light scattering inside the emulsion** ([`optics.py`](./src/filmsim/optics.py))  
+2. **Light scattering inside the emulsion** ([`optics.py`](./src/physics/optics.py))  
    Real film is a stack of cloudy gelatin layers on a plastic base. Light scatters softly as it travels through the layers (natural micro-softness / MTF), and bright highlights punch through to the back of the film and bounce back into the red layer, creating subtle **halation**.
 
-3. **The chemical bath & edge micro-contrast** ([`chemistry.py`](./src/filmsim/chemistry.py))  
+3. **The chemical bath & edge micro-contrast** ([`chemistry.py`](./src/physics/chemistry.py))  
    In the E-6 First Developer tank, bright areas locally exhaust the developer. Fresh developer from adjacent dark areas spills across high-contrast edges, creating natural **adjacency micro-contrast** ("3D pop") without digital sharpening halos. At the same time, released iodide ions cross into neighboring color layers (**inter-image effects**), producing clean, deep color separation.
 
-4. **Billions of crystals turning into CMY dye clouds** ([`crystals_metal.py`](./src/filmsim/crystals_metal.py))  
+4. **Billions of crystals turning into CMY dye clouds** ([`crystals.py`](./src/physics/crystals.py))  
    `filmsim` procedurally simulates billions of microscopic silver-halide crystals across the frame, each with its own size and sensitivity. Because slide film is a reversal process, the *unexposed* crystals become overlapping **Cyan, Magenta, and Yellow dye clouds**. Tone curve, sharpness, and organic format-dependent grain all come directly from this step—and you can zoom in with `--microscope` to inspect individual sub-micron dye clouds.
 
-5. **Viewing the slide on a lightbox** ([`spectral.py`](./src/filmsim/spectral.py), [`pipeline.py`](./src/filmsim/pipeline.py))  
+5. **Viewing the slide on a lightbox** ([`spectral.py`](./src/physics/spectral.py), [`export.py`](./src/utils/export.py))  
    Finally, a standardized **D55 daylight lightbox** shines through the stacked CMY dye clouds using the physical Beer-Lambert law (including real dye side-absorptions), converting the finished transparency into a 16-bit TIFF and sRGB JPEG.
 
 ## Included Film Stocks
@@ -52,6 +52,9 @@ uv run filmsim stocks
 
 # Generate & develop the 14-stop synthetic sensitometric target + Grain Microscope crops
 uv run filmsim test-target --stock all
+
+# Run quantitative datasheet benchmarks (add --with-target to also render the visual target)
+uv run filmsim benchmark --stock all --with-target
 
 # Develop a single RAW file (writes 16-bit TIFF + sRGB JPEG into output/)
 uv run filmsim develop samples/DSCF0001.RAF --stock provia_100f

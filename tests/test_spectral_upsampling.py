@@ -9,13 +9,13 @@ import mlx.core as mx
 import numpy as np
 import pytest
 
-from filmsim.pipeline import apply_actinic_spectral_lut
-from filmsim.spectral import (
+from src.physics.spectral import (
     SRGB_TO_XYZ_D65,
     WAVELENGTHS_NM,
     _cie_cmfs_and_illuminant,
     _get_jakob2019_srgb_coefficients,
     _smooth_srgb_basis_spectra,
+    apply_actinic_spectral_lut,
     build_d_min_spectrum,
     build_dye_curve,
     build_sensitivity_curve,
@@ -24,7 +24,7 @@ from filmsim.spectral import (
     evaluate_actinic_lut_cpu,
     jakob_hanika_sigmoid_reflectance,
 )
-from filmsim.stocks import (
+from src.utils.stocks import (
     DEFAULT_SPECTRAL_WAVELENGTHS_NM,
     DyeProfile,
     SensitivityBand,

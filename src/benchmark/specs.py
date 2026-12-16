@@ -216,7 +216,7 @@ class BenchmarkSuiteReport:
 
 def default_benchmarks_dir() -> Path:
     """Locate the repository benchmarks directory containing declarative reference YAML files."""
-    repo_candidate = Path(__file__).resolve().parents[3] / "benchmarks"
+    repo_candidate = Path(__file__).resolve().parents[2] / "benchmarks"
     if repo_candidate.is_dir():
         return repo_candidate
     return Path.cwd() / "benchmarks"

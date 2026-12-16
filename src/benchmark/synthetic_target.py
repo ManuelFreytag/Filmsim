@@ -2,10 +2,21 @@
 
 from __future__ import annotations
 
+import gc
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import tifffile
+from PIL import Image
+
+from src.pipeline import (
+    DevelopConfig,
+    develop_file,
+    get_prepared_stock,
+    render_grain_microscope_patch,
+)
 
 # 24 classic Macbeth ColorChecker patches approximated in linear D65 sRGB reflectance
 COLORCHECKER_24_LINEAR_SRGB = np.array(
@@ -170,3 +181,134 @@ def write_synthetic_target_tiff(path: str | Path, width: int = 1800, height: int
     target = generate_synthetic_test_target(width=width, height=height)
     tifffile.imwrite(out_path, target, photometric="rgb")
     return out_path
+
+
+_SYNTHETIC_CHECK_ZONES: tuple[tuple[str, tuple[float, float]], ...] = (
+    ("white_90pct", (0.11, 0.70)),
+    ("midgray_18pct", (0.56, 0.70)),
+    ("shadow_3pct", (0.86, 0.70)),
+)
+
+
+@dataclass(frozen=True)
+class SyntheticTargetZoneMeasurement:
+    """Mean CMY optical density sampled at one sensitometric check zone on the target."""
+
+    label: str
+    xy: tuple[float, float]
+    cmy_density: tuple[float, float, float]
+
+
+@dataclass(frozen=True)
+class SyntheticTargetStockResult:
+    """Developed visual target outputs, timing, and zone density measurements for one stock."""
+
+    stock_key: str
+    stock_name: str
+    elapsed_seconds: float
+    estimated_crystals_frame: int
+    zones: tuple[SyntheticTargetZoneMeasurement, ...]
+    written_paths: tuple[Path, ...]
+
+
+def run_synthetic_target_benchmark(
+    stock_names: Sequence[str],
+    output_dir: str | Path,
+    *,
+    target_path: str | Path | None = None,
+    width: int = 1800,
+    height: int = 1200,
+    samples_per_pixel: int = 12,
+    seed: int = 20261215,
+) -> tuple[Path, list[SyntheticTargetStockResult]]:
+    """Generate the 14-stop HDR synthetic test target, develop each stock, and save triptychs.
+
+    Writes the linear float32 target TIFF to `target_path` (defaulting to
+    `output_dir / "synthetic_test_target.tif"`), develops it at 35mm pitch for every requested
+    stock, samples white/mid-gray/shadow CMY optical densities, and renders a 3-panel 0.12 um/px
+    Grain Microscope triptych PNG alongside the developed TIFF and JPEG outputs.
+    """
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    resolved_target = (
+        Path(target_path) if target_path is not None else out_dir / "synthetic_test_target.tif"
+    )
+    written_target = write_synthetic_target_tiff(resolved_target, width=width, height=height)
+
+    results: list[SyntheticTargetStockResult] = []
+    for stock_key in stock_names:
+        cfg = DevelopConfig(
+            stock_name=stock_key,
+            film_format="35mm",
+            samples_per_pixel=samples_per_pixel,
+            seed=seed,
+            render_microscope=False,
+        )
+        result, written = develop_file(written_target, output_dir=out_dir, config=cfg)
+
+        stock, tables, calibrated = get_prepared_stock(stock_key)
+        h, w, _ = result.cmy_optical_density.shape
+        zone_measurements: list[SyntheticTargetZoneMeasurement] = []
+        for label, (zx, zy) in _SYNTHETIC_CHECK_ZONES:
+            px = int(zx * w)
+            py = int(zy * h)
+            local_d = np.mean(
+                result.cmy_optical_density[
+                    max(0, py - 8) : min(h, py + 8),
+                    max(0, px - 8) : min(w, px + 8),
+                ],
+                axis=(0, 1),
+            )
+            zone_measurements.append(
+                SyntheticTargetZoneMeasurement(
+                    label=label,
+                    xy=(zx, zy),
+                    cmy_density=(float(local_d[0]), float(local_d[1]), float(local_d[2])),
+                )
+            )
+
+        elapsed = result.elapsed_seconds
+        crystals_frame = result.estimated_crystals_frame
+        del result
+        gc.collect()
+
+        micro_panels = []
+        for refl in (0.90, 0.18, 0.031):
+            exp_patch = np.full((64, 64, 3), refl, dtype=np.float32)
+            dev_patch = np.ones((64, 64), dtype=np.float32)
+            inh_patch = np.zeros((64, 64, 3), dtype=np.float32)
+            panel = render_grain_microscope_patch(
+                actinic_opt_np=exp_patch,
+                dev_np=dev_patch,
+                inh_np=inh_patch,
+                stock=stock,
+                tables=tables,
+                calibrated=calibrated,
+                image_pixel_pitch_um=5.0,
+                center_xy=(0.5, 0.5),
+                size_px=360,
+                microscope_pitch_um=0.12,
+                seed=seed,
+            )
+            micro_panels.append(panel)
+
+        divider = np.ones((360, 4, 3), dtype=np.float32) * 0.15
+        triptych = np.concatenate(
+            [micro_panels[0], divider, micro_panels[1], divider, micro_panels[2]], axis=1
+        )
+        triptych_path = out_dir / f"{written_target.stem}_{stock.key}_microscope_triptych.png"
+        triptych_u8 = np.round(np.clip(triptych, 0.0, 1.0) * 255.0).astype(np.uint8)
+        Image.fromarray(triptych_u8, mode="RGB").save(triptych_path)
+
+        results.append(
+            SyntheticTargetStockResult(
+                stock_key=stock.key,
+                stock_name=stock.name,
+                elapsed_seconds=elapsed,
+                estimated_crystals_frame=crystals_frame,
+                zones=tuple(zone_measurements),
+                written_paths=tuple([*written, triptych_path]),
+            )
+        )
+
+    return written_target, results

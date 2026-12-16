@@ -7,7 +7,7 @@ import math
 from html import escape
 from pathlib import Path
 
-from filmsim.benchmark.specs import (
+from src.benchmark.specs import (
     BenchmarkSuiteReport,
     ReferenceSpecs,
     load_reference_specs,

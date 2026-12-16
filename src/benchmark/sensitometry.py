@@ -8,16 +8,19 @@ import mlx.core as mx
 import numpy as np
 from scipy.signal import fftconvolve
 
-from filmsim.benchmark.specs import (
+from src.benchmark.specs import (
     FormatSelwynResult,
     GranularityResult,
     HDCharacteristicResult,
 )
-from filmsim.chemistry import solve_e6_first_developer_chemistry
-from filmsim.crystals_metal import CalibratedCrystalParams, simulate_crystals_and_dye_clouds
-from filmsim.pipeline import apply_actinic_spectral_lut
-from filmsim.spectral import SpectralTables, build_spectral_densitometer
-from filmsim.stocks import FILM_FORMATS_MM, FilmStock
+from src.physics.chemistry import solve_e6_first_developer_chemistry
+from src.physics.crystals import CalibratedCrystalParams, simulate_crystals_and_dye_clouds
+from src.physics.spectral import (
+    SpectralTables,
+    apply_actinic_spectral_lut,
+    build_spectral_densitometer,
+)
+from src.utils.stocks import FILM_FORMATS_MM, FilmStock
 
 # Reference 18% middle-gray linear scene exposure anchored to log10_h = 0.0 (0 EV)
 MIDGRAY_EXPOSURE = 0.18

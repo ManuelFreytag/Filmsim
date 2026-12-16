@@ -5,7 +5,7 @@ from __future__ import annotations
 import mlx.core as mx
 import numpy as np
 
-from filmsim.stocks import FilmStock
+from src.utils.stocks import FilmStock
 
 
 def _expected_first_dev_fraction(

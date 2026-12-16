@@ -1,4 +1,4 @@
-"""Command-line interface for developing Fujifilm X-S20 .RAF photos and synthetic test targets."""
+"""Command-line entrypoint for developing RAW photos and running sensitometry benchmarks."""
 
 from __future__ import annotations
 
@@ -7,25 +7,16 @@ import gc
 import sys
 from pathlib import Path
 
-import numpy as np
-from PIL import Image
-
-from filmsim.benchmark import benchmark_stocks, write_benchmark_artifacts
-from filmsim.pipeline import (
-    DevelopConfig,
-    develop_file,
-    develop_linear_rgb,
-    get_prepared_stock,
-    render_grain_microscope_patch,
-    save_developed_outputs,
+from src.benchmark import (
+    SyntheticTargetStockResult,
+    benchmark_stocks,
+    run_synthetic_target_benchmark,
+    write_benchmark_artifacts,
 )
-from filmsim.raw_loader import (
-    VALID_WB_MODES,
-    is_supported_input,
-    load_linear_scene,
-)
-from filmsim.stocks import FILM_FORMATS_MM, list_stock_names, load_stock
-from filmsim.synthetic_target import write_synthetic_target_tiff
+from src.pipeline import DevelopConfig, develop_linear_rgb
+from src.utils.export import save_developed_outputs
+from src.utils.raw_loader import VALID_WB_MODES, is_supported_input, load_linear_scene
+from src.utils.stocks import FILM_FORMATS_MM, list_stock_names, load_stock
 
 
 def _resolve_stock_selection(stock_arg: str) -> list[str]:
@@ -58,6 +49,31 @@ def _parse_xy(value: str) -> tuple[float, float]:
     if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
         raise argparse.ArgumentTypeError("Microscope coordinates must lie in [0.0, 1.0]")
     return x, y
+
+
+def _print_synthetic_target_results(
+    target_path: Path,
+    width: int,
+    height: int,
+    results: list[SyntheticTargetStockResult],
+) -> None:
+    """Print generated target dimensions, zone densities, and written visual artifacts."""
+    print(f"Generated linear HDR test target -> {target_path} ({width}x{height})")
+    for item in results:
+        for zone in item.zones:
+            zx, zy = zone.xy
+            c_od, m_od, y_od = zone.cmy_density
+            print(
+                f"  [{item.stock_key}] Zone ({zx:.2f},{zy:.2f}) mean CMY optical density: "
+                f"C={c_od:.2f}, M={m_od:.2f}, Y={y_od:.2f}"
+            )
+        crystals_b = item.estimated_crystals_frame / 1e9
+        print(
+            f"  Completed [{item.stock_name}] in {item.elapsed_seconds:.2f}s "
+            f"(~{crystals_b:.2f}B virtual crystals)"
+        )
+        for p in item.written_paths:
+            print(f"  -> {p}")
 
 
 def _cmd_stocks() -> int:
@@ -152,81 +168,16 @@ def _cmd_develop(args: argparse.Namespace) -> int:
 
 def _cmd_test_target(args: argparse.Namespace) -> int:
     """Generate the synthetic 14-stop HDR test target in samples/ and develop it."""
-    samples_dir = Path("samples")
-    target_path = write_synthetic_target_tiff(
-        samples_dir / "synthetic_test_target.tif",
+    stock_keys = _resolve_stock_selection(args.stock)
+    target_path, results = run_synthetic_target_benchmark(
+        stock_keys,
+        output_dir=Path(args.out),
+        target_path=Path("samples") / "synthetic_test_target.tif",
         width=args.width,
         height=args.height,
+        samples_per_pixel=args.samples,
     )
-    print(f"Generated linear HDR test target -> {target_path} ({args.width}x{args.height})")
-
-    stock_keys = _resolve_stock_selection(args.stock)
-    out_dir = Path(args.out)
-
-    for stock_key in stock_keys:
-        cfg = DevelopConfig(
-            stock_name=stock_key,
-            film_format="35mm",
-            samples_per_pixel=args.samples,
-            render_microscope=False,
-        )
-        print(f"Developing synthetic target -> [{stock_key}]...")
-        result, written = develop_file(target_path, output_dir=out_dir, config=cfg)
-
-        stock, tables, calibrated = get_prepared_stock(stock_key)
-        zones = [
-            ("white_90pct", (0.11, 0.70)),
-            ("midgray_18pct", (0.56, 0.70)),
-            ("shadow_3pct", (0.86, 0.70)),
-        ]
-        for _, (zx, zy) in zones:
-            h, w, _ = result.cmy_optical_density.shape
-            px = int(zx * w)
-            py = int(zy * h)
-            local_d = np.mean(
-                result.cmy_optical_density[py - 8 : py + 8, px - 8 : px + 8], axis=(0, 1)
-            )
-            print(
-                f"  Zone ({zx:.2f},{zy:.2f}) mean CMY optical density: "
-                f"C={local_d[0]:.2f}, M={local_d[1]:.2f}, Y={local_d[2]:.2f}"
-            )
-
-        elapsed = result.elapsed_seconds
-        crystals_b = result.estimated_crystals_frame / 1e9
-        del result
-        gc.collect()
-
-        micro_panels = []
-        for refl in (0.90, 0.18, 0.031):
-            exp_patch = np.full((64, 64, 3), refl, dtype=np.float32)
-            dev_patch = np.ones((64, 64), dtype=np.float32)
-            inh_patch = np.zeros((64, 64, 3), dtype=np.float32)
-            panel = render_grain_microscope_patch(
-                actinic_opt_np=exp_patch,
-                dev_np=dev_patch,
-                inh_np=inh_patch,
-                stock=stock,
-                tables=tables,
-                calibrated=calibrated,
-                image_pixel_pitch_um=5.0,
-                center_xy=(0.5, 0.5),
-                size_px=360,
-                microscope_pitch_um=0.12,
-            )
-            micro_panels.append(panel)
-
-        divider = np.ones((360, 4, 3), dtype=np.float32) * 0.15
-        triptych = np.concatenate(
-            [micro_panels[0], divider, micro_panels[1], divider, micro_panels[2]], axis=1
-        )
-        triptych_path = out_dir / f"synthetic_test_target_{stock.key}_microscope_triptych.png"
-        triptych_u8 = np.round(np.clip(triptych, 0.0, 1.0) * 255.0).astype(np.uint8)
-        Image.fromarray(triptych_u8, mode="RGB").save(triptych_path)
-
-        print(f"  Completed [{stock.name}] in {elapsed:.2f}s (~{crystals_b:.2f}B virtual crystals)")
-        for p in [*written, triptych_path]:
-            print(f"  -> {p}")
-
+    _print_synthetic_target_results(target_path, args.width, args.height, results)
     return 0
 
 
@@ -253,6 +204,19 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
         )
     for p in written:
         print(f"  -> {p}")
+
+    if args.with_target:
+        width, height, spp = (720, 480, 4) if args.fast else (1800, 1200, 12)
+        target_path, target_results = run_synthetic_target_benchmark(
+            stock_keys,
+            output_dir=out_dir,
+            width=width,
+            height=height,
+            samples_per_pixel=spp,
+            seed=args.seed,
+        )
+        _print_synthetic_target_results(target_path, width, height, target_results)
+
     return 0
 
 
@@ -352,6 +316,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--fast",
         action="store_true",
         help="Use smaller patches / fewer realizations for rapid iteration",
+    )
+    bm.add_argument(
+        "--with-target",
+        action="store_true",
+        help="Also render the 14-stop HDR synthetic test target and Grain Microscope triptych",
     )
 
     return parser

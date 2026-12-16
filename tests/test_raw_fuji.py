@@ -9,9 +9,9 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from filmsim.cli import build_parser
-from filmsim.exif_fuji import FUJI_MAKERNOTE_MAGIC, RAF_MAGIC, parse_fuji_raf_metadata
-from filmsim.raw_loader import DEFAULT_RAW_HEADROOM_GAIN, load_linear_scene, validate_wb_mode
+from src.cli import build_parser
+from src.utils.exif_fuji import FUJI_MAKERNOTE_MAGIC, RAF_MAGIC, parse_fuji_raf_metadata
+from src.utils.raw_loader import DEFAULT_RAW_HEADROOM_GAIN, load_linear_scene, validate_wb_mode
 
 
 def _build_fuji_makernote(tags: list[tuple[int, int, int, bytes]]) -> bytes:
@@ -147,7 +147,7 @@ def test_load_linear_scene_applies_fuji_dr_gain_and_honors_disable_flag(tmp_path
                 raw_exposure_bias_num_den=(bias_num, 100),
             )
         )
-        with patch("filmsim.raw_loader._decode_raw_with_rawpy", return_value=base_patch.copy()):
+        with patch("src.utils.raw_loader._decode_raw_with_rawpy", return_value=base_patch.copy()):
             scene = load_linear_scene(raf_path, honor_fuji_dr=True)
             assert scene.fuji_dr_ev_applied == pytest.approx(expected_ev)
             assert scene.applied_gain == pytest.approx(expected_gain)
@@ -179,7 +179,7 @@ def test_wb_modes_dispatch_correct_libraw_parameters(tmp_path: Path) -> None:
             captured_calls.append(kwargs)
             return np.full((8, 8, 3), 10000, dtype=np.uint16)
 
-    with patch("filmsim.raw_loader.rawpy.imread", return_value=_FakeRaw()):
+    with patch("src.utils.raw_loader.rawpy.imread", return_value=_FakeRaw()):
         s_as_shot = load_linear_scene(raf_path)
         s_daylight = load_linear_scene(raf_path, wb_mode="daylight")
         s_auto = load_linear_scene(raf_path, wb_mode="auto")

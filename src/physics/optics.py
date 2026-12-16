@@ -8,7 +8,7 @@ import mlx.core as mx
 import numpy as np
 from scipy.fft import next_fast_len
 
-from filmsim.stocks import OpticsSpec
+from src.utils.stocks import OpticsSpec
 
 _MAX_FFT_TILE_DIM = 2048
 

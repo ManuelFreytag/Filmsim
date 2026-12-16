@@ -7,22 +7,26 @@ from pathlib import Path
 import mlx.core as mx
 import numpy as np
 
-from filmsim.chemistry import solve_e6_first_developer_chemistry
-from filmsim.cli import main as cli_main
-from filmsim.optics import apply_emulsion_optics
-from filmsim.pipeline import (
+from src.benchmark.synthetic_target import write_synthetic_target_tiff
+from src.cli import main as cli_main
+from src.physics.chemistry import solve_e6_first_developer_chemistry
+from src.physics.optics import apply_emulsion_optics
+from src.physics.spectral import build_spectral_tables
+from src.pipeline import (
     DevelopConfig,
     develop_file,
     develop_linear_rgb,
     get_prepared_stock,
 )
-from filmsim.spectral import build_spectral_tables
-from filmsim.stocks import list_stock_names, load_stock
-from filmsim.synthetic_target import write_synthetic_target_tiff
+from src.utils.stocks import default_stocks_dir, list_stock_names, load_stock
 
 
 def test_stock_datasheets_load() -> None:
     """Ensure Provia 100F and Velvia 50 stock definitions load with expected E-6 metadata."""
+    stocks_dir = default_stocks_dir()
+    assert stocks_dir.is_dir()
+    assert (stocks_dir / "provia_100f.yaml").is_file()
+
     names = list_stock_names()
     assert "provia_100f" in names
     assert "velvia_50" in names

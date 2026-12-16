@@ -11,3 +11,6 @@ samples/
 
 # Virtual environments
 .venv
+
+# macOS Finder metadata
+.DS_Store
