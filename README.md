@@ -2,28 +2,108 @@
 
 Local desktop Proof of Concept inspired by [AaronFilm](https://www.aanalog.co/products/#aaronfilm), `spektrafilm`, `Filmulator`, and Newson et al. (2017). Instead of tone curves and digital grain overlays, `filmsim` simulates **14–15 billion procedural silver-halide ($\text{AgBrI}$) microcrystals** per 35mm frame on Apple Silicon GPUs via **Apple MLX + inline JIT Metal kernels (`mx.fast.metal_kernel`)**.
 
-Currently includes datasheet-calibrated **E-6 Color Reversal** emulsions for direct comparison against **Fujifilm X-S20** in-camera Film Simulations:
-- **`provia_100f`** — Fujichrome Provia 100F Professional (`RDP III`, AF3-036E, ISO 100, RMS 8, $D_{\max} = 3.55$)
-- **`velvia_50`** — Fujichrome Velvia 50 Professional (`RVP 50`, AF3-0221E2, ISO 50, RMS 9, $D_{\max} = 3.80$, steep contrast & strong First-Developer iodide inter-image saturation)
+## Why Physics Instead of a Lightroom Preset?
+
+Lightroom presets and in-camera film simulations are a look **painted on top** of a digital photo: a tone curve for contrast, HSL/LUT adjustments for color, and a uniform noise layer for grain. Each trait is faked independently, which often breaks down when you push exposure, shoot into bright highlights, or zoom in.
+
+On real film, none of those qualities are separate—they are **side effects of the same physical material**:
+- Grain isn't sprinkled on top of the image; the image *is* made of microscopic dye clouds.
+- Highlights don't roll off because of a curve; they roll off because all the silver crystals in that spot have been used up.
+- Velvia's punchy colors aren't a saturation slider; they happen because developer byproducts released in one color layer drift into neighboring layers and suppress them.
+
+`filmsim` treats your linear RAW file as light hitting a virtual strip of real film calibrated to Fujifilm datasheets and develops it in a virtual chemical tank—so grain size, highlight roll-off, color separation, and micro-contrast **emerge** naturally across exposures and film formats (35mm, medium format, etc.).
+
+## How a Photo Moves Through the Virtual Darkroom
+
+Each frame goes through the same physical journey as a real E-6 slide film (see [`src/filmsim/pipeline.py`](./src/filmsim/pipeline.py)):
+
+1. **Turning digital pixels back into real light** ([`raw_loader.py`](./src/filmsim/raw_loader.py), [`spectral.py`](./src/filmsim/spectral.py))  
+   Your linear RAW image is mapped onto a real physical frame size (e.g., 36 × 24 mm for 35mm). Each RGB pixel is upsampled back into a smooth spectrum of wavelengths so `filmsim` can measure how much light actually hits the film's red-, green-, and blue-sensitive layers—capturing how film "sees" color differently from a digital sensor.
+
+2. **Light scattering inside the emulsion** ([`optics.py`](./src/filmsim/optics.py))  
+   Real film is a stack of cloudy gelatin layers on a plastic base. Light scatters softly as it travels through the layers (natural micro-softness / MTF), and bright highlights punch through to the back of the film and bounce back into the red layer, creating subtle **halation**.
+
+3. **The chemical bath & edge micro-contrast** ([`chemistry.py`](./src/filmsim/chemistry.py))  
+   In the E-6 First Developer tank, bright areas locally exhaust the developer. Fresh developer from adjacent dark areas spills across high-contrast edges, creating natural **adjacency micro-contrast** ("3D pop") without digital sharpening halos. At the same time, released iodide ions cross into neighboring color layers (**inter-image effects**), producing clean, deep color separation.
+
+4. **Billions of crystals turning into CMY dye clouds** ([`crystals_metal.py`](./src/filmsim/crystals_metal.py))  
+   `filmsim` procedurally simulates billions of microscopic silver-halide crystals across the frame, each with its own size and sensitivity. Because slide film is a reversal process, the *unexposed* crystals become overlapping **Cyan, Magenta, and Yellow dye clouds**. Tone curve, sharpness, and organic format-dependent grain all come directly from this step—and you can zoom in with `--microscope` to inspect individual sub-micron dye clouds.
+
+5. **Viewing the slide on a lightbox** ([`spectral.py`](./src/filmsim/spectral.py), [`pipeline.py`](./src/filmsim/pipeline.py))  
+   Finally, a standardized **D55 daylight lightbox** shines through the stacked CMY dye clouds using the physical Beer-Lambert law (including real dye side-absorptions), converting the finished transparency into a 16-bit TIFF and sRGB JPEG.
+
+## Included Film Stocks
+
+Currently includes two datasheet-calibrated **E-6 Color Reversal (slide)** emulsions for direct comparison against **Fujifilm X-S20** in-camera Film Simulations:
+
+### `provia_100f` — Fujichrome Provia 100F (`RDP III`, ISO 100, RMS 8, $D_{\max} = 3.55$)
+Best all-rounder for everyday photography, travel, street scenes, architecture, and portraits where accurate, believable color matters. Its balanced neutral-to-crisp palette keeps skin tones natural and highlights clean, while still delivering classic slide-film depth, ultra-fine grain, and rich blacks. It handles bright daylight, overcast skies, and mixed contrast more forgivingly than Velvia, giving you noticeably more breathing room in highlights and shadows. Reach for Provia when you want a refined, true-to-life look that elevates a scene without overpowering it.
+
+### `velvia_50` — Fujichrome Velvia 50 (`RVP 50`, ISO 50, RMS 9, $D_{\max} = 3.80$)
+Built for dramatic landscapes, nature, autumn foliage, sunrises, sunsets, and bold color studies—generally avoid it for portraits, as its strong red/magenta response can make skin tones overly warm. Expect jewel-like color separation with deep cobalt skies, lush emerald greens, glowing golden reds, crisp edge pop, and velvety, ink-deep shadows. It shines brightest in soft, directional light—golden hour, blue hour, or overcast forest light—where its steep contrast turns subtle scenes vivid without blowing out highlights. Because Velvia has tight slide-film exposure latitude, harsh midday sun can crush shadows or clip bright clouds, so fine-tuning `--ev` in ±0.3 stop increments makes a big difference.
 
 ## Quick Start
 
-Drop your Fujifilm X-S20 `.RAF` files into [`samples/`](./samples/) (or run the built-in 14-stop HDR synthetic test target):
+Drop your Fujifilm X-S20 `.RAF` (or `.DNG`/RAW) files into [`samples/`](./samples/) or run the built-in 14-stop HDR synthetic test target:
 
 ```bash
 # List available physical stock datasheets
 uv run filmsim stocks
 
-# Generate & develop the 14-stop synthetic sensitometric target + 0.12 µm/px Grain Microscope crops
+# Generate & develop the 14-stop synthetic sensitometric target + Grain Microscope crops
 uv run filmsim test-target --stock all
 
-# Develop an X-S20 .RAF file (writes 16-bit TIFF + comparison sRGB JPEG + optional microscope crop)
-uv run filmsim develop samples/DSCF0001.RAF --stock provia_100f --microscope
-uv run filmsim develop samples/DSCF0001.RAF --stock velvia_50 --ev +0.3
+# Develop a single RAW file (writes 16-bit TIFF + sRGB JPEG into output/)
+uv run filmsim develop samples/DSCF0001.RAF --stock provia_100f
 
-# Batch-develop every RAW in samples/ across all stocks into output/
+# Batch-develop every RAW in samples/ across all stocks
 uv run filmsim develop samples/ --stock all
 ```
+
+## Practical CLI Recipes & Settings
+
+Because `filmsim` simulates real physical parameters, a few flags let you steer the darkroom just like shooting real film:
+
+```bash
+# 1. Fast test strip: compare both stocks quickly as ~2000px JPEGs before full-res export
+uv run filmsim develop samples/DSCF0001.RAF --stock all --max-dim 2000 --no-tiff
+
+# 2. Authentic golden hour, blue hour, or night-street mood (locks film to fixed 5500K daylight balance)
+uv run filmsim develop samples/sunset.RAF --stock velvia_50 --wb daylight
+
+# 3. Medium-format vs. small-format grain & texture (645 = finer grain, apsc = coarser grain)
+uv run filmsim develop samples/landscape.RAF --stock velvia_50 --format 645
+uv run filmsim develop samples/street.RAF --stock provia_100f --format apsc
+
+# 4. Protect bright slide highlights or lift moody shadows in small exposure steps
+uv run filmsim develop samples/bright_sky.RAF --stock velvia_50 --ev -0.3
+uv run filmsim develop samples/overcast.RAF --stock provia_100f --ev +0.3
+
+# 5. Auto-meter tricky or dark RAWs to middle gray
+uv run filmsim develop samples/underexposed.RAF --stock provia_100f --auto-exposure
+
+# 6. Archival 16-bit print master (higher crystal sampling, TIFF only)
+uv run filmsim develop samples/hero.RAF --stock velvia_50 --format 645 --samples 24 --no-jpg
+
+# 7. Inspect individual CMY dye clouds at a specific spot in your photo (normalized x,y in 0..1)
+uv run filmsim develop samples/DSCF0001.RAF --stock provia_100f --microscope --microscope-xy 0.5,0.4
+```
+
+### `filmsim develop` Options
+
+| Flag | Default | What it does for your photo |
+| :--- | :--- | :--- |
+| `--stock` | `provia_100f` | Stock to develop (`provia_100f`, `velvia_50`, comma-separated list, or `all`). |
+| `--format` | `35mm` | Physical film gate size (`apsc`, `35mm`, `645`). Larger formats shrink crystal/grain size relative to the frame and increase perceived micro-detail. |
+| `--ev` | `0.0` | Exposure compensation in stops (e.g., `-0.3`, `+0.5`). Essential on slide film to protect highlights or open shadows. |
+| `--wb` | `as-shot` | White balance mode: `as-shot` (uses camera WB), `daylight` (fixed 5500K emulsion balance that preserves natural warm sunset/tungsten or cool shade casts), or `auto` (grey-world). |
+| `--auto-exposure` | off | Auto-meters the frame's geometric mean to middle gray—handy when batch-developing unevenly exposed RAWs. |
+| `--no-fuji-dr` | off | By default, Fujifilm `DR200`/`DR400` `.RAF` underexposure is automatically restored (+1/+2 EV); pass this flag to keep raw sensor brightness as-is. |
+| `--max-dim` | full res | Caps the long edge in pixels (e.g., `2000`) for quick preview renders before committing to a full-resolution run. |
+| `--samples` | `12` | Sub-pixel Monte Carlo rays per pixel in the Metal crystal kernel. Use `4`–`6` for fast drafts or `24`+ for ultra-clean print masters. |
+| `--microscope` / `--microscope-xy` | off / `0.5,0.5` | Also saves a 0.14 µm/px Grain Microscope PNG centered at normalized `x,y` coordinates in `0..1`. |
+| `--no-tiff` / `--no-jpg` | both on | Skip 16-bit TIFF (faster & smaller during previews) or skip JPEG (when exporting print/edit masters only). |
+| `--out` | `output` | Output directory for developed files. |
 
 ## Documentation & Multi-Agent Roadmap
 

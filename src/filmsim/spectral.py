@@ -1,4 +1,4 @@
-"""36-band (380-730 nm) spectral sensitization, Beer-Lambert CMY dye LUTs, and colorimetry."""
+"""36-band (380-730 nm) spectral upsampling, Beer-Lambert CMY dye LUTs, and colorimetry."""
 
 from __future__ import annotations
 
@@ -26,6 +26,10 @@ SRGB_TO_XYZ_D65 = np.array(
 )
 XYZ_D65_TO_SRGB = np.linalg.inv(SRGB_TO_XYZ_D65)
 
+# Process-wide cache of stock-independent Jakob & Hanika (2019) sRGB-D65 polynomial coefficients
+# keyed by 3D LUT resolution (e.g. 64 -> shape (64, 64, 64, 3) float64).
+_JAKOB2019_COEFFS_CACHE: dict[int, np.ndarray] = {}
+
 
 @dataclass(frozen=True)
 class SpectralTables:
@@ -38,6 +42,7 @@ class SpectralTables:
     rgb_to_actinic_matrix: np.ndarray
     cmy_density_lut: np.ndarray
     cmy_lut_max_density: float
+    rgb_to_actinic_lut: np.ndarray
 
 
 def _asymmetric_gaussian(
@@ -94,30 +99,251 @@ def _bradford_cat_matrix(src_white_xyz: np.ndarray, dst_white_xyz: np.ndarray) -
 def _smooth_srgb_basis_spectra(wl: np.ndarray, d65_spd: np.ndarray, cmfs: np.ndarray) -> np.ndarray:
     """Build 3 smooth reflectance basis spectra matching sRGB primary XYZ under D65.
 
-    Any linear sRGB triplet `(r, g, b)` lifts to `L(lambda) = d65(lambda) * (r*B_r + g*B_g + b*B_b)`
-    such that `(1, 1, 1)` reconstructs an exact flat 100% D65 diffuse white spectrum while saturated
-    primaries map to smooth physical reflectance lobes rather than spiky display LEDs.
+    Retained as the linear 3x3 reference projection (`rgb_to_actinic_matrix`), while Stage 1
+    execution uses the full 64^3 non-negative Jakob & Hanika (2019) sigmoid reflectance LUT.
     """
     raw_lobes = np.stack(
         [
-            1.0 / (1.0 + np.exp(-(wl - 592.0) / 14.0)),  # Long-wave red reflectance step
-            np.exp(-0.5 * ((wl - 535.0) / 36.0) ** 2),  # Mid-wave green reflectance dome
-            1.0 / (1.0 + np.exp((wl - 492.0) / 14.0)),  # Short-wave blue reflectance step
+            1.0 / (1.0 + np.exp(-(wl - 592.0) / 14.0)),
+            np.exp(-0.5 * ((wl - 535.0) / 36.0) ** 2),
+            1.0 / (1.0 + np.exp((wl - 492.0) / 14.0)),
         ],
         axis=0,
     )
-    # Solve 3x3 mixing matrix A so that (A @ raw_lobes) has exact sRGB primary XYZ under D65
-    # AND sums closely to flat unit reflectance for neutral gray (1, 1, 1).
     y_norm = float(np.sum(d65_spd * cmfs[:, 1]))
-    lobe_xyz = (raw_lobes * d65_spd[None, :]) @ cmfs / y_norm  # shape (3, 3): [lobe, X/Y/Z]
-    target_xyz = SRGB_TO_XYZ_D65.T  # shape (3, 3): [primary_R/G/B, X/Y/Z]
+    lobe_xyz = (raw_lobes * d65_spd[None, :]) @ cmfs / y_norm
+    target_xyz = SRGB_TO_XYZ_D65.T
     mix = target_xyz @ np.linalg.inv(lobe_xyz)
-    basis_reflectance = mix @ raw_lobes  # shape (3, 36)
+    basis_reflectance = mix @ raw_lobes
 
-    # Enforce exact neutral invariant: r=g=b=1 -> exact flat 1.0 reflectance across all wavelengths.
     sum_reflectance = np.sum(basis_reflectance, axis=0, keepdims=True)
     residual = (1.0 - sum_reflectance) / 3.0
     return basis_reflectance + residual
+
+
+def _normalized_wavelength_basis(wl: np.ndarray = WAVELENGTHS_NM) -> np.ndarray:
+    """Return centered quadratic polynomial basis `[t^2, t, 1]` on `[-1, 1]` across 380-730 nm."""
+    t_norm = (wl - 555.0) / 175.0
+    return np.stack([t_norm * t_norm, t_norm, np.ones_like(t_norm)], axis=0)
+
+
+def jakob_hanika_sigmoid_reflectance(
+    coeffs: np.ndarray, wl: np.ndarray = WAVELENGTHS_NM
+) -> np.ndarray:
+    """Evaluate Jakob & Hanika (2019) sigmoid reflectance `0.5 + 0.5 * p / sqrt(1 + p^2)`."""
+    basis = _normalized_wavelength_basis(wl)
+    poly = np.asarray(coeffs, dtype=np.float64) @ basis
+    return 0.5 + 0.5 * poly / np.sqrt(1.0 + poly * poly)
+
+
+def _upsample_3d_volume_linear(vol: np.ndarray, target_size: int) -> np.ndarray:
+    """Separably trilinear-upsample a `(N, N, N, C)` volume to `(target_size, ..., C)`."""
+    src_size = vol.shape[0]
+    if src_size == target_size:
+        return vol.copy()
+    pos = np.linspace(0.0, src_size - 1.0, target_size, dtype=np.float64)
+    i0 = np.floor(pos).astype(np.int32)
+    i1 = np.minimum(i0 + 1, src_size - 1)
+    w = pos - i0
+    vx = (1.0 - w)[:, None, None, None] * vol[i0] + w[:, None, None, None] * vol[i1]
+    vy = (1.0 - w)[None, :, None, None] * vx[:, i0] + w[None, :, None, None] * vx[:, i1]
+    return (1.0 - w)[None, None, :, None] * vy[:, :, i0] + w[None, None, :, None] * vy[:, :, i1]
+
+
+def _refine_jakob2019_active_nodes(
+    target_xyz: np.ndarray,
+    coeffs: np.ndarray,
+    basis: np.ndarray,
+    observer_weights: np.ndarray,
+    max_iters: int,
+    tol: float,
+) -> np.ndarray:
+    """Run batched Levenberg-Marquardt Newton steps on unconverged Jakob-Hanika grid nodes."""
+    eye3 = np.eye(3, dtype=np.float64)[None, :, :]
+    reg = np.diag([1e-8, 1e-8, 0.0])[None, :, :]
+    active = np.arange(target_xyz.shape[0])
+
+    for it in range(max_iters):
+        if active.size == 0:
+            break
+        ca = coeffs[active]
+        ta = target_xyz[active]
+        poly = ca @ basis
+        inv_s = 1.0 / np.sqrt(1.0 + poly * poly)
+        refl = 0.5 + 0.5 * poly * inv_s
+        err = (refl @ observer_weights) - ta
+
+        still = np.max(np.abs(err), axis=1) > tol
+        if not np.any(still):
+            break
+
+        active = active[still]
+        ca = ca[still]
+        err = err[still]
+        f_prime = 0.5 * (inv_s[still] ** 3)
+
+        jac = np.einsum("la,nl,bl->nab", observer_weights, f_prime, basis)
+        lam = 1e-7 if it < 10 else 1e-5
+        hess = np.swapaxes(jac, 1, 2) @ jac + lam * eye3 + reg
+        rhs = np.einsum("nab,na->nb", jac, err)
+        dc = np.linalg.solve(hess, rhs[..., None])[..., 0]
+        step_norm = np.linalg.norm(dc, axis=1, keepdims=True)
+        scale = np.minimum(1.0, 3.0 / np.maximum(step_norm, 1e-12))
+        coeffs[active] = ca - scale * dc
+
+    return coeffs
+
+
+def _get_jakob2019_srgb_coefficients(
+    lut_size: int, d65_spd: np.ndarray, cmfs: np.ndarray
+) -> np.ndarray:
+    """Solve and cache `(lut_size, lut_size, lut_size, 3)` Jakob & Hanika (2019) sRGB coefficients.
+
+    Uses a 3-step homotopy continuation from analytical flat neutral gray on a `17^3` coarse lattice
+    followed by separable 3D warm-start interpolation and active-set Newton refinement at `64^3`.
+    """
+    if lut_size in _JAKOB2019_COEFFS_CACHE:
+        return _JAKOB2019_COEFFS_CACHE[lut_size]
+
+    basis = _normalized_wavelength_basis(WAVELENGTHS_NM)
+    y_norm = float(np.sum(d65_spd * cmfs[:, 1]))
+    observer_w = (d65_spd[:, None] * cmfs) / y_norm
+
+    coarse_n = min(lut_size, 17)
+    g_coarse = np.linspace(0.0, 1.0, coarse_n, dtype=np.float64)
+    rgb_coarse = np.stack(
+        np.meshgrid(g_coarse, g_coarse, g_coarse, indexing="ij"), axis=-1
+    ).reshape(-1, 3)
+    rgb_c_clamped = np.clip(rgb_coarse, 1e-4, 1.0 - 1e-4)
+    xyz_coarse = rgb_c_clamped @ SRGB_TO_XYZ_D65.T
+
+    y_init = np.clip(xyz_coarse[:, 1], 1e-4, 1.0 - 1e-4)
+    u_init = 2.0 * y_init - 1.0
+    c_coarse = np.zeros_like(rgb_coarse)
+    c_coarse[:, 2] = u_init / np.sqrt(1.0 - u_init * u_init)
+
+    white_xyz = np.sum(observer_w, axis=0, keepdims=True)
+    neutral_xyz = y_init[:, None] * white_xyz
+    for alpha in (0.33, 0.67, 1.0):
+        goal_xyz = (1.0 - alpha) * neutral_xyz + alpha * xyz_coarse
+        c_coarse = _refine_jakob2019_active_nodes(
+            goal_xyz, c_coarse, basis, observer_w, max_iters=10, tol=2e-5
+        )
+    c_coarse = _refine_jakob2019_active_nodes(
+        xyz_coarse, c_coarse, basis, observer_w, max_iters=14, tol=1e-6
+    ).reshape((coarse_n, coarse_n, coarse_n, 3))
+
+    if coarse_n == lut_size:
+        _JAKOB2019_COEFFS_CACHE[lut_size] = c_coarse
+        return c_coarse
+
+    g_fine = np.linspace(0.0, 1.0, lut_size, dtype=np.float64)
+    rgb_fine = np.stack(np.meshgrid(g_fine, g_fine, g_fine, indexing="ij"), axis=-1).reshape(-1, 3)
+    xyz_fine = np.clip(rgb_fine, 1e-4, 1.0 - 1e-4) @ SRGB_TO_XYZ_D65.T
+    c_fine = _upsample_3d_volume_linear(c_coarse, lut_size).reshape(-1, 3)
+    c_fine = _refine_jakob2019_active_nodes(
+        xyz_fine, c_fine, basis, observer_w, max_iters=8, tol=2e-5
+    ).reshape((lut_size, lut_size, lut_size, 3))
+
+    _JAKOB2019_COEFFS_CACHE[lut_size] = c_fine
+    return c_fine
+
+
+def build_jakob2019_actinic_lut(
+    sens_rgb: np.ndarray,
+    d65_spd: np.ndarray,
+    cmfs: np.ndarray,
+    lut_size: int = 64,
+) -> np.ndarray:
+    """Bake the `(lut_size, lut_size, lut_size, 3)` Jakob & Hanika (2019) spectral exposure 3D LUT.
+
+    Maps normalized linear D65 sRGB `[0, 1]^3` -> smooth bounded 36-band sigmoid reflectance
+    spectrum `R_JH(lambda) in [0, 1]` -> D65 radiance `R_JH(lambda) * I_D65(lambda)` -> integrated
+    actinic layer exposure `E_R, E_G, E_B`. Enforces exact flat reflectance on the neutral
+    diagonal `R == G == B = g` so grays remain strictly achromatic (`E_R == E_G == E_B == g`).
+    """
+    coeffs = _get_jakob2019_srgb_coefficients(lut_size, d65_spd, cmfs).reshape(-1, 3)
+    basis = _normalized_wavelength_basis(WAVELENGTHS_NM)
+
+    # Factory daylight normalization: flat 100% D65 diffuse white produces (1.0, 1.0, 1.0) exposure.
+    sens_d65 = sens_rgb * d65_spd[None, :]
+    sens_d65_norm = sens_d65 / np.sum(sens_d65, axis=1, keepdims=True)  # (3, 36)
+
+    n_total = coeffs.shape[0]
+    actinic_flat = np.empty((n_total, 3), dtype=np.float32)
+    chunk = 16384
+    for start in range(0, n_total, chunk):
+        end = min(start + chunk, n_total)
+        poly = coeffs[start:end] @ basis
+        refl = 0.5 + 0.5 * poly / np.sqrt(1.0 + poly * poly)
+        actinic_flat[start:end] = (refl @ sens_d65_norm.T).astype(np.float32)
+
+    actinic_lut = actinic_flat.reshape((lut_size, lut_size, lut_size, 3))
+    diag = np.arange(lut_size)
+    grid_vals = np.linspace(0.0, 1.0, lut_size, dtype=np.float32)
+    actinic_lut[diag, diag, diag, :] = grid_vals[:, None]
+    return actinic_lut
+
+
+def evaluate_actinic_lut_cpu(linear_srgb: np.ndarray, actinic_lut: np.ndarray) -> np.ndarray:
+    """Evaluate the 64^3 spectral exposure LUT on CPU via unbounded HDR tetrahedral interpolation.
+
+    Decomposes unbounded scene radiance `rgb >= 0` into `hdr_scale = max(1.0, max(R, G, B))` and
+    normalized reflectance `rgb / hdr_scale in [0, 1]^3`, then applies 6-simplex tetrahedral
+    interpolation (4 vertices per sample, sharing the `(0,0,0)->(1,1,1)` main diagonal) so neutral
+    grays preserve `E_R == E_G == E_B` to float32 precision while HDR highlights never clip.
+    """
+    rgb = np.maximum(np.asarray(linear_srgb, dtype=np.float32), 0.0)
+    orig_shape = rgb.shape
+    flat = rgb.reshape(-1, 3)
+
+    lut_size = actinic_lut.shape[0]
+    scale = float(lut_size - 1)
+    hdr_scale = np.maximum(1.0, np.max(flat, axis=1, keepdims=True))
+    norm_rgb = np.clip(flat / hdr_scale, 0.0, 1.0) * scale
+
+    i0 = np.minimum(np.floor(norm_rgb).astype(np.int32), lut_size - 2)
+    i1 = i0 + 1
+    d = norm_rgb - i0.astype(np.float32)
+
+    r0, g0, b0 = i0[:, 0], i0[:, 1], i0[:, 2]
+    r1, g1, b1 = i1[:, 0], i1[:, 1], i1[:, 2]
+    dr, dg, db = d[:, 0:1], d[:, 1:2], d[:, 2:3]
+
+    c000 = actinic_lut[r0, g0, b0]
+    c111 = actinic_lut[r1, g1, b1]
+    c100 = actinic_lut[r1, g0, b0]
+    c010 = actinic_lut[r0, g1, b0]
+    c001 = actinic_lut[r0, g0, b1]
+    c110 = actinic_lut[r1, g1, b0]
+    c101 = actinic_lut[r1, g0, b1]
+    c011 = actinic_lut[r0, g1, b1]
+
+    v1 = (1.0 - dr) * c000 + (dr - dg) * c100 + (dg - db) * c110 + db * c111
+    v2 = (1.0 - dr) * c000 + (dr - db) * c100 + (db - dg) * c101 + dg * c111
+    v3 = (1.0 - dg) * c000 + (dg - dr) * c010 + (dr - db) * c110 + db * c111
+    v4 = (1.0 - dg) * c000 + (dg - db) * c010 + (db - dr) * c011 + dr * c111
+    v5 = (1.0 - db) * c000 + (db - dr) * c001 + (dr - dg) * c101 + dg * c111
+    v6 = (1.0 - db) * c000 + (db - dg) * c001 + (dg - dr) * c011 + dr * c111
+
+    rg = dr >= dg
+    gb = dg >= db
+    rb = dr >= db
+
+    out = np.where(
+        rg & gb,
+        v1,
+        np.where(
+            rg & ~gb & rb,
+            v2,
+            np.where(
+                ~rg & rb,
+                v3,
+                np.where(~rg & gb & ~rb, v4, np.where(rg & ~rb, v5, v6)),
+            ),
+        ),
+    )
+    return np.maximum(out * hdr_scale, 0.0).astype(np.float32).reshape(orig_shape)
 
 
 def _calibrate_neutral_dye_weights(
@@ -133,10 +359,9 @@ def _calibrate_neutral_dye_weights(
     produces a visually neutral achromatic gray at reference optical density D=1.0 above D_min.
     """
     white_xyz = np.sum(d55_spd[:, None] * cmfs, axis=0)
-    target_gray_xyz = white_xyz * (10.0 ** (-1.0))  # Exact neutral D=1.0 transmittance = 0.10
+    target_gray_xyz = white_xyz * (10.0 ** (-1.0))
 
     weights = np.ones(3, dtype=np.float64)
-    # Gauss-Newton refinement (converges to <1e-12 in ~8 iterations)
     for _ in range(15):
         optical_density = weights @ dye_extinction_cmy
         trans = 10.0 ** (-optical_density)
@@ -145,7 +370,6 @@ def _calibrate_neutral_dye_weights(
         if float(np.max(np.abs(err))) < 1e-11:
             break
 
-        # Jacobian d(XYZ)/d(weights_k) = -ln(10) * sum_lambda d55 * trans * eps_k * cmfs
         jac = np.zeros((3, 3), dtype=np.float64)
         ln10 = np.log(10.0)
         for k in range(3):
@@ -153,16 +377,17 @@ def _calibrate_neutral_dye_weights(
             jac[:, k] = np.sum((d55_spd * d_trans)[:, None] * cmfs, axis=0)
         weights = weights - np.linalg.solve(jac, err)
 
-    # Scale so max normalized unit dye [0..1] spans up to (target_max_density - D_min_mean)
     return weights * float(target_max_density)
 
 
 def build_spectral_tables(stock: FilmStock, lut_size: int = 64) -> SpectralTables:
-    """Precompute 36-band spectral exposure matrix and 64^3 Beer-Lambert CMY->sRGB 3D LUT.
+    """Precompute 64^3 Jakob & Hanika (2019) exposure LUT and 64^3 Beer-Lambert CMY->sRGB 3D LUT.
 
-    Collapses 36-wavelength integrals into an exact 3x3 spectral sensitization projection at input
-    and a hardware-interpolated 64^3 3D LUT for Beer-Lambert CMY transmission + side-absorptions +
-    D55 lightbox viewing at output.
+    Collapses 36-wavelength integrals into two prebaked `64x64x64` 3D LUTs:
+    - Input (`rgb_to_actinic_lut`): non-negative Jakob & Hanika (2019) sigmoid reflectance recovery
+      under D65 integrated against layer spectral sensitivities `S_l(lambda)`.
+    - Output (`cmy_density_lut`): Beer-Lambert CMY transmission + unwanted coupler side-absorptions
+      + D55 lightbox viewing adapted to D65 sRGB.
     """
     wl = WAVELENGTHS_NM
     cmfs, illum_spd, d65_spd = _cie_cmfs_and_illuminant(stock.illuminant)
@@ -170,13 +395,15 @@ def build_spectral_tables(stock: FilmStock, lut_size: int = 64) -> SpectralTable
     sens_rgb = np.stack([build_sensitivity_curve(b, wl) for b in stock.sensitivity_rgb], axis=0)
     dyes_cmy = np.stack([build_dye_curve(d, wl) for d in stock.dyes_cmy], axis=0)
 
-    # 1. Spectral Exposure Matrix: linear sRGB (D65) -> 36-band radiance -> layer actinic exposure.
-    basis_refl = _smooth_srgb_basis_spectra(wl, d65_spd, cmfs)  # (3, 36)
-    basis_radiance = basis_refl * d65_spd[None, :]  # (3, 36)
-    raw_matrix = sens_rgb @ basis_radiance.T  # (3_layer, 3_srgb)
-    # Factory daylight calibration: neutral gray (r=g=b=1) receives unit actinic exposure (1, 1, 1).
+    # 1a. Linear 3x3 reference exposure matrix (kept for fast diagnostics & backwards compatibility)
+    basis_refl = _smooth_srgb_basis_spectra(wl, d65_spd, cmfs)
+    basis_radiance = basis_refl * d65_spd[None, :]
+    raw_matrix = sens_rgb @ basis_radiance.T
     row_sums = np.sum(raw_matrix, axis=1, keepdims=True)
     rgb_to_actinic = (raw_matrix / row_sums).astype(np.float32)
+
+    # 1b. Full 64^3 Jakob & Hanika (2019) sigmoid spectral upsampling 3D LUT
+    actinic_lut_3d = build_jakob2019_actinic_lut(sens_rgb, d65_spd, cmfs, lut_size=lut_size)
 
     # 2. Base + fog minimum density spectrum D_min(lambda) across Red/Green/Blue regions.
     d_min_r, d_min_g, d_min_b = stock.d_min_rgb
@@ -189,12 +416,9 @@ def build_spectral_tables(stock: FilmStock, lut_size: int = 64) -> SpectralTable
     #    while preserving full non-linear Beer-Lambert spectral side-absorptions for chromatic hues.
     net_dmax = max(stock.d_max_target - float(np.mean(stock.d_min_rgb)), 1.5)
     coupler_weights = _calibrate_neutral_dye_weights(dyes_cmy, illum_spd, cmfs, net_dmax)
-    weighted_dyes = coupler_weights[:, None] * dyes_cmy  # (3, 36), u in [0, 1] -> [0, net_dmax]
+    weighted_dyes = coupler_weights[:, None] * dyes_cmy
 
     # 4. Bake 64x64x64 Beer-Lambert Lightbox 3D LUT for normalized dye amounts u in [0, 1.25]
-    #    -> T(lambda) = 10^-(D_min + sum u_k * weighted_dye_k) -> CIE XYZ -> D65 sRGB.
-    #    Like mounting a slide on a lightbox or scanner, white balance references clear unexposed
-    #    slide base (75% scanner base compensation, 25% natural slide base warmth).
     t_clear = 10.0 ** (-0.75 * d_min_spectrum)
     clear_white_xyz = np.sum((illum_spd * t_clear)[:, None] * cmfs, axis=0)
     clear_white_xyz = clear_white_xyz / clear_white_xyz[1]
@@ -205,21 +429,20 @@ def build_spectral_tables(stock: FilmStock, lut_size: int = 64) -> SpectralTable
     u_max = 1.25
     grid = np.linspace(0.0, u_max, lut_size, dtype=np.float64)
     uc, um, uy = np.meshgrid(grid, grid, grid, indexing="ij")
-    flat_u = np.stack([uc.ravel(), um.ravel(), uy.ravel()], axis=1)  # (N, 3)
+    flat_u = np.stack([uc.ravel(), um.ravel(), uy.ravel()], axis=1)
 
-    # Evaluate in chunks to keep temporary memory tiny (<25 MB)
     n_total = flat_u.shape[0]
     out_rgb = np.empty((n_total, 3), dtype=np.float32)
     chunk = 8192
-    illum_cmfs = (illum_spd[:, None] * cmfs) * xyz_norm_scale  # (36, 3)
-    xyz_to_d65_srgb = (XYZ_D65_TO_SRGB @ cat_to_d65).T  # (3, 3) for right-multiply
+    illum_cmfs = (illum_spd[:, None] * cmfs) * xyz_norm_scale
+    xyz_to_d65_srgb = (XYZ_D65_TO_SRGB @ cat_to_d65).T
 
     for start in range(0, n_total, chunk):
         end = min(start + chunk, n_total)
-        u_batch = flat_u[start:end]  # (B, 3)
-        d_spec = d_min_spectrum[None, :] + u_batch @ weighted_dyes  # (B, 36)
+        u_batch = flat_u[start:end]
+        d_spec = d_min_spectrum[None, :] + u_batch @ weighted_dyes
         trans = np.power(10.0, -d_spec) + stock.viewing_flare
-        xyz = trans @ illum_cmfs  # (B, 3)
+        xyz = trans @ illum_cmfs
         srgb_lin = xyz @ xyz_to_d65_srgb
         out_rgb[start:end] = np.clip(srgb_lin, 0.0, 1.5).astype(np.float32)
 
@@ -233,4 +456,5 @@ def build_spectral_tables(stock: FilmStock, lut_size: int = 64) -> SpectralTable
         rgb_to_actinic_matrix=rgb_to_actinic,
         cmy_density_lut=lut_3d,
         cmy_lut_max_density=float(u_max * net_dmax),
+        rgb_to_actinic_lut=actinic_lut_3d,
     )

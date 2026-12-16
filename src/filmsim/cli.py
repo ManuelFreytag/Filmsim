@@ -18,7 +18,11 @@ from filmsim.pipeline import (
     render_grain_microscope_patch,
     save_developed_outputs,
 )
-from filmsim.raw_loader import is_supported_input, load_linear_scene
+from filmsim.raw_loader import (
+    VALID_WB_MODES,
+    is_supported_input,
+    load_linear_scene,
+)
 from filmsim.stocks import FILM_FORMATS_MM, list_stock_names, load_stock
 from filmsim.synthetic_target import write_synthetic_target_tiff
 
@@ -83,21 +87,33 @@ def _cmd_develop(args: argparse.Namespace) -> int:
     stock_keys = _resolve_stock_selection(args.stock)
     out_dir = Path(args.out)
 
+    wb_mode = args.wb
+    honor_fuji_dr = not args.no_fuji_dr
+
     for file_path in files:
         scene = load_linear_scene(
             file_path,
             ev_compensation=args.ev,
-            use_camera_wb=not args.auto_wb,
+            wb_mode=wb_mode,
             auto_exposure=args.auto_exposure,
             max_dimension=args.max_dim,
+            honor_fuji_dr=honor_fuji_dr,
         )
+        dr_note = ""
+        if scene.fuji_metadata and scene.fuji_metadata.is_fujifilm:
+            dr_pct = scene.fuji_metadata.effective_dr_percent
+            if scene.fuji_dr_ev_applied > 0.0:
+                dr_note = f", DR{dr_pct} +{scene.fuji_dr_ev_applied:.1f} EV"
+            else:
+                dr_note = f", DR{dr_pct}"
         for stock_key in stock_keys:
             cfg = DevelopConfig(
                 stock_name=stock_key,
                 film_format=args.format,
                 ev_compensation=args.ev,
                 auto_exposure=args.auto_exposure,
-                use_camera_wb=not args.auto_wb,
+                wb_mode=wb_mode,
+                honor_fuji_dr=honor_fuji_dr,
                 samples_per_pixel=args.samples,
                 max_dimension=args.max_dim,
                 render_microscope=args.microscope,
@@ -105,7 +121,7 @@ def _cmd_develop(args: argparse.Namespace) -> int:
             )
             print(
                 f"Developing {file_path.name} -> [{stock_key}] "
-                f"({args.format}, {args.samples} spp)..."
+                f"({args.format}, wb={wb_mode}{dr_note}, {args.samples} spp)..."
             )
             result = develop_linear_rgb(scene.linear_srgb, config=cfg)
             written = save_developed_outputs(
@@ -241,12 +257,21 @@ def build_parser() -> argparse.ArgumentParser:
     dev.add_argument(
         "--auto-exposure",
         action="store_true",
-        help="Auto-meter geometric mean to middle gray (useful for DR200/DR400 RAWs)",
+        help="Auto-meter geometric mean to middle gray (useful for unevenly exposed or dark RAWs)",
     )
     dev.add_argument(
-        "--auto-wb",
+        "--wb",
+        choices=VALID_WB_MODES,
+        default="as-shot",
+        help=(
+            "RAW white balance: 'as-shot' (camera WB, default), 'daylight' (fixed 5500K slide "
+            "emulsion balance preserving golden-hour/tungsten casts), or 'auto' (grey-world)"
+        ),
+    )
+    dev.add_argument(
+        "--no-fuji-dr",
         action="store_true",
-        help="Use auto grey-world white balance instead of as-shot camera WB",
+        help="Disable automatic +1/+2 EV restoration for Fujifilm DR200/DR400 .RAF files",
     )
     dev.add_argument(
         "--samples",

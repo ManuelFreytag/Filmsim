@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import rawpy
 import tifffile
 from PIL import Image
+
+from filmsim.exif_fuji import FujiMetadata, parse_fuji_raf_metadata
+
+WhiteBalanceMode = Literal["as-shot", "daylight", "auto"]
+VALID_WB_MODES: tuple[WhiteBalanceMode, ...] = ("as-shot", "daylight", "auto")
 
 RAW_EXTENSIONS = {".raf", ".dng", ".cr2", ".cr3", ".arw", ".nef", ".rw2", ".orf", ".pef"}
 IMAGE_EXTENSIONS = {".tif", ".tiff", ".png", ".jpg", ".jpeg"}
@@ -30,11 +37,35 @@ class LoadedScene:
     source_path: Path
     is_camera_raw: bool
     applied_gain: float
+    wb_mode: WhiteBalanceMode = "as-shot"
+    fuji_metadata: FujiMetadata | None = None
+    fuji_dr_ev_applied: float = 0.0
 
 
 def is_supported_input(path: Path) -> bool:
     """Return True if `path` has a supported RAW or image file extension."""
     return path.suffix.lower() in (RAW_EXTENSIONS | IMAGE_EXTENSIONS)
+
+
+def validate_wb_mode(wb_mode: WhiteBalanceMode | str) -> WhiteBalanceMode:
+    """Validate a white-balance mode string against `VALID_WB_MODES`."""
+    if wb_mode not in VALID_WB_MODES:
+        valid = ", ".join(VALID_WB_MODES)
+        raise ValueError(f"Unknown wb_mode '{wb_mode}'. Choose from: {valid}")
+    return wb_mode  # type: ignore[return-value]
+
+
+def _normalize_daylight_wb(daylight_wb: Sequence[float]) -> list[float]:
+    """Normalize LibRaw 4-channel daylight multipliers `[R, G1, B, G2]` to unit green gain."""
+    if len(daylight_wb) < 3:
+        return [1.0, 1.0, 1.0, 1.0]
+    r_mul, g1_mul, b_mul = float(daylight_wb[0]), float(daylight_wb[1]), float(daylight_wb[2])
+    if r_mul <= 0.0 or b_mul <= 0.0:
+        return [1.0, 1.0, 1.0, 1.0]
+    g_ref = g1_mul if g1_mul > 0.0 else 1.0
+    g2_raw = float(daylight_wb[3]) if len(daylight_wb) >= 4 else 0.0
+    g2_norm = (g2_raw / g_ref) if g2_raw > 0.0 else 1.0
+    return [r_mul / g_ref, 1.0, b_mul / g_ref, g2_norm]
 
 
 def _srgb_to_linear(encoded: np.ndarray) -> np.ndarray:
@@ -47,9 +78,15 @@ def _srgb_to_linear(encoded: np.ndarray) -> np.ndarray:
     ).astype(np.float32)
 
 
-def _decode_raw_with_rawpy(path: Path, use_camera_wb: bool) -> np.ndarray:
+def _decode_raw_with_rawpy(path: Path, wb_mode: WhiteBalanceMode = "as-shot") -> np.ndarray:
     """Decode Bayer or Fujifilm 6x6 X-Trans RAW linearly in D65 sRGB via LibRaw."""
     with rawpy.imread(str(path)) as raw:
+        use_cam = wb_mode == "as-shot"
+        use_auto = wb_mode == "auto"
+        user_wb = (
+            _normalize_daylight_wb(raw.daylight_whitebalance) if wb_mode == "daylight" else None
+        )
+
         # Leave demosaic_algorithm=None so LibRaw automatically uses 3-pass Markesteijn
         # for Fujifilm X-Trans CMOS 4 (.RAF) and high-quality AHD/DCB for Bayer sensors.
         rgb16 = raw.postprocess(
@@ -57,8 +94,9 @@ def _decode_raw_with_rawpy(path: Path, use_camera_wb: bool) -> np.ndarray:
             no_auto_bright=True,
             output_bps=16,
             output_color=rawpy.ColorSpace.sRGB,
-            use_camera_wb=use_camera_wb,
-            use_auto_wb=not use_camera_wb,
+            use_camera_wb=use_cam,
+            use_auto_wb=use_auto,
+            user_wb=user_wb,
             half_size=False,
         )
     return (rgb16.astype(np.float32) / 65535.0) * DEFAULT_RAW_HEADROOM_GAIN
@@ -104,26 +142,42 @@ def _compute_auto_exposure_gain(linear_srgb: np.ndarray, target_midgray: float =
 def load_linear_scene(
     path: str | Path,
     ev_compensation: float = 0.0,
-    use_camera_wb: bool = True,
+    wb_mode: WhiteBalanceMode | str = "as-shot",
     auto_exposure: bool = False,
     max_dimension: int | None = None,
+    *,
+    honor_fuji_dr: bool = True,
 ) -> LoadedScene:
     """Load a camera RAW (.RAF/.DNG/etc.) or linear TIFF/image into linear D65 sRGB float32.
 
-    Float32/float64 TIFF files (such as our synthetic HDR test target) are read directly as
-    linear scene radiance (`0.18` = 18% gray, values `>1.0` preserved for specular highlights).
-    Standard 8-bit PNG/JPEG files are linearized via the inverse sRGB transfer function.
+    When `honor_fuji_dr=True` (default), inspects Fujifilm `.RAF` MakerNote/container tags and
+    automatically restores `+1.0 EV` (`DR200`) or `+2.0 EV` (`DR400`) sensor underexposure so
+    highlight-protected `.RAF` files match metered exposure while keeping all extra highlight
+    headroom intact for silver-halide shoulder roll-off.
+
+    White-balance modes (`wb_mode`):
+    - `"as-shot"` (default): applies camera white-balance multipliers recorded at capture.
+    - `"daylight"`: locks RAW sensor balance to fixed ~5500K daylight multipliers, preserving
+      golden-hour warmth, tungsten amber casts, and cool open-shade blues like real daylight E-6
+      slide film without an 80A/81B optical filter.
+    - `"auto"`: applies LibRaw grey-world automatic white balance.
     """
     file_path = Path(path)
     if not file_path.is_file():
         raise FileNotFoundError(f"Input image not found: {file_path}")
 
+    effective_wb = validate_wb_mode(wb_mode)
     suffix = file_path.suffix.lower()
     is_raw = suffix in RAW_EXTENSIONS
+    fuji_meta: FujiMetadata | None = None
+    fuji_dr_ev = 0.0
 
     if is_raw:
+        fuji_meta = parse_fuji_raf_metadata(file_path)
         try:
-            linear = _decode_raw_with_rawpy(file_path, use_camera_wb=use_camera_wb)
+            linear = _decode_raw_with_rawpy(file_path, wb_mode=effective_wb)
+            if honor_fuji_dr and fuji_meta.is_fujifilm:
+                fuji_dr_ev = fuji_meta.dr_ev_compensation
         except Exception:
             linear = _decode_raw_with_macos_sips(file_path)
     elif suffix in {".tif", ".tiff"}:
@@ -153,9 +207,10 @@ def load_linear_scene(
         ]
         linear = np.stack([np.asarray(ch, dtype=np.float32) for ch in pil_channels], axis=-1)
 
-    gain = float(2.0**ev_compensation)
+    dr_scale = float(2.0**fuji_dr_ev)
+    gain = float(2.0**ev_compensation) * dr_scale
     if auto_exposure:
-        gain *= _compute_auto_exposure_gain(linear)
+        gain *= _compute_auto_exposure_gain(linear * dr_scale)
 
     scaled = np.maximum(linear * gain, 0.0).astype(np.float32)
     return LoadedScene(
@@ -163,4 +218,7 @@ def load_linear_scene(
         source_path=file_path,
         is_camera_raw=is_raw,
         applied_gain=gain,
+        wb_mode=effective_wb,
+        fuji_metadata=fuji_meta,
+        fuji_dr_ev_applied=fuji_dr_ev,
     )

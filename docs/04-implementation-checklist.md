@@ -79,19 +79,19 @@ flowchart TD
 ### Workstream 1 — Fujifilm X-S20 `.RAF` Fidelity, DR Modes & Daylight WB
 *Goal: Eliminate exposure/color discrepancies when comparing physics-developed X-S20 `.RAF` files directly against out-of-camera X-S20 Film Simulation `.JPG`s.*
 
-- [ ] **WS1.1 — Parse Fujifilm `DR100` / `DR200` / `DR400` & `RawExposureBias` Metadata**
+- [x] **WS1.1 — Parse Fujifilm `DR100` / `DR200` / `DR400` & `RawExposureBias` Metadata**
   - **Files:** `src/filmsim/exif_fuji.py` *(new)*, `src/filmsim/raw_loader.py`, `tests/test_raw_fuji.py` *(new)*.
   - **Context:** When the X-S20 shoots in `DR200` or `DR400` (often triggered automatically by `DR Auto`), the camera underexposes the raw sensor by `-1.0 EV` (`DR200`) or `-2.0 EV` (`DR400`) to protect highlights and records the offset in Fujifilm MakerNotes (`DevelopmentDynamicRange` / `RawExposureBias`). Without reading this tag, `DR400` `.RAF`s develop 1–2 stops too dark unless `--auto-exposure` is passed.
   - **Implementation:** Inspect `.RAF` header / TIFF IFD / MakerNote bytes (or `rawpy` metadata / lightweight binary tag parser—no external `exiftool` binary dependency required) to detect Fujifilm exposure bias and apply exact $+1.0$ or $+2.0$ EV linear restoration automatically when `honor_fuji_dr=True` (default).
   - **Acceptance Criteria:** Unit test with synthetic/mocked `.RAF` MakerNote headers verifies `DR100 -> 0.0 EV`, `DR200 -> +1.0 EV`, `DR400 -> +2.0 EV` gain adjustment.
 
-- [ ] **WS1.2 — Fixed Daylight (5500K) Slide White-Balance Option (`--wb as-shot | daylight | auto`)**
+- [x] **WS1.2 — Fixed Daylight (5500K) Slide White-Balance Option (`--wb as-shot | daylight | auto`)**
   - **Files:** `src/filmsim/raw_loader.py`, `src/filmsim/cli.py`, `tests/test_raw_fuji.py`.
   - **Context:** Real Provia 100F and Velvia 50 are *daylight-balanced* (5500K) emulsions: shooting under warm golden-hour sun or tungsten lamps without an 80A cooling filter produces iconic warm amber casts, whereas `use_camera_wb=True` neutralizes the illuminant if the X-S20 was set to Auto WB.
   - **Implementation:** Support `wb_mode: Literal["as-shot", "daylight", "auto"] = "as-shot"`. In `"daylight"` mode, decode `rawpy` using camera daylight multipliers (`use_camera_wb=False, use_auto_wb=False, user_wb=...` derived from `raw.daylight_whitebalance`).
   - **Acceptance Criteria:** CLI accepts `--wb {as-shot,daylight,auto}`; tests verify `"as-shot"` remains default and `"daylight"` preserves scene color-temperature shifts.
 
-- [ ] **WS1.3 — Full $64^3$ Jakob & Hanika (2019) Spectral Upsampling Input LUT**
+- [x] **WS1.3 — Full $64^3$ Jakob & Hanika (2019) Spectral Upsampling Input LUT**
   - **Files:** `src/filmsim/spectral.py`, `tests/test_spectral_upsampling.py` *(new)*.
   - **Context:** Currently Stage 1 uses a smooth 3-lobe reflectance basis ($3 \times 3$ linear actinic projection). Upgrading Stage 1 to a prebaked $64^3$ 3D LUT using `colour-science` reflectance recovery (`Meng 2015` or `Jakob & Hanika 2019` sigmoid spectra) improves metamerism accuracy for extreme saturated narrowband colors (neon signs, tail lights, deep violet flowers) while keeping neutral grays exact.
   - **Acceptance Criteria:** Neutral axis `R == G == B` maps to `E_R == E_G == E_B` within `1e-4`; GPU trilinear LUT execution adds `< 3 ms` on a 26 MP frame.
