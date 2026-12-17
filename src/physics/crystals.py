@@ -32,23 +32,70 @@ inline float fast_norm_inv(float u) {
                ((((3.130829f * r - 21.06224f) * r + 23.08337f) * r - 8.473511f) * r + 1.0f);
 }
 
-// Exact 4-photon quantum latent-image probability: P(N >= 4) for N ~ Poisson(mu)
-inline float latent_prob_4photon(float mu) {
+// Exact T-photon quantum latent-image probability: P(N >= T) for N ~ Poisson(mu)
+inline float latent_prob_poisson(float mu, uint threshold) {
     if (mu <= 1e-5f) return 0.0f;
-    if (mu >= 18.0f) return 1.0f;
-    float m2 = mu * mu;
-    float poly = 1.0f + mu + 0.5f * m2 + (1.0f / 6.0f) * (m2 * mu);
+    if (threshold <= 1u) return saturate(1.0f - exp(-mu));
+    if (threshold == 4u) {
+        if (mu >= 18.0f) return 1.0f;
+        float m2 = mu * mu;
+        float poly = 1.0f + mu + 0.5f * m2 + (1.0f / 6.0f) * (m2 * mu);
+        return saturate(1.0f - exp(-mu) * poly);
+    }
+    float mu_cap = max(18.0f, float(threshold) + 6.0f * sqrt(float(threshold)) + 6.0f);
+    if (mu >= mu_cap) return 1.0f;
+    float term = 1.0f;
+    float poly = 1.0f;
+    for (uint j = 1u; j < threshold; ++j) {
+        term *= mu / float(j);
+        poly += term;
+    }
     return saturate(1.0f - exp(-mu) * poly);
+}
+
+// O(1) exact deterministic Poisson(lambda) count draw via 7-step binary search over 128-bin CDF
+inline uint sample_poisson_cdf(
+    uint ch,
+    uint4 seed,
+    uint k_offset,
+    const threadgroup float* poisson_cdf
+) {
+    float4 r = rand4(seed);
+    float u = clamp(r.x, 0.0f, 0.99999994f);
+    uint cdf_base = ch * 128u;
+    uint lo = 0u;
+    uint hi = 127u;
+    for (uint bit = 0u; bit < 7u; ++bit) {
+        uint mid = (lo + hi) >> 1u;
+        if (u > poisson_cdf[cdf_base + mid]) {
+            lo = mid + 1u;
+        } else {
+            hi = mid;
+        }
+    }
+    return min(k_offset + lo, 1023u);
 }
 """
 
 _CRYSTAL_KERNEL_BODY = """
+// Load 384-float Poisson CDF table (3 channels x 128 bins) into fast on-chip threadgroup SRAM
+// before any bounds early-return so partial edge threadgroups never deadlock on the barrier.
+threadgroup float tg_pcdf[384];
+uint tg_size = threads_per_threadgroup.x * threads_per_threadgroup.y;
+for (uint idx = thread_index_in_threadgroup; idx < 384u; idx += tg_size) {
+    tg_pcdf[idx] = poisson_cdf[idx];
+}
+threadgroup_barrier(mem_flags::mem_threadgroup);
+
 uint px = thread_position_in_grid.x;
 uint py = thread_position_in_grid.y;
 uint W = uint(int_params[0]);
 uint H = uint(int_params[1]);
 uint n_samples = uint(int_params[2]);
 uint frame_seed = uint(int_params[3]);
+uint photon_threshold = max(1u, uint(int_params[4]));
+uint tile_x0 = uint(int_params[5]);
+uint tile_y0 = uint(int_params[6]);
 if (px >= W || py >= H) return;
 
 uint pix_idx = py * W + px;
@@ -64,10 +111,24 @@ float3 E_rgb = float3(exposure[idx3], exposure[idx3 + 1u], exposure[idx3 + 2u]);
 float dev_act = dev_map[pix_idx];
 float3 inh_rgb = float3(inh_map[idx3], inh_map[idx3 + 1u], inh_map[idx3 + 2u]);
 
-// Prepack layer parameters outside inner cell loops:
-// layer_params[ch * 4 + {0: n_crystals, 1: mean_r_um, 2: lognorm_sigma, 3: dye_weight}]
-// tier_params[ch * 6 + {0..2: radius_factors(S,M,F), 3..5: effective_sensitivities(S,M,F)}]
-// sublayer_cdf[0]: slow cutoff, sublayer_cdf[1]: slow+medium cutoff
+// Hoist constant per-channel crystal parameters into registers once per thread
+uint k_off_ch[3];
+float mean_r_ch[3];
+float ln_sig_ch[3];
+float dye_w_ch[3];
+float max_r_scale_ch[3];
+float chem_mod_ch[3];
+for (uint c = 0u; c < 3u; ++c) {
+    uint lp_base = c * 4u;
+    k_off_ch[c] = uint(layer_params[lp_base + 0u]);
+    mean_r_ch[c] = layer_params[lp_base + 1u];
+    ln_sig_ch[c] = layer_params[lp_base + 2u];
+    dye_w_ch[c] = layer_params[lp_base + 3u];
+    max_r_scale_ch[c] = exp(2.4f * ln_sig_ch[c]);
+    chem_mod_ch[c] = dev_act / (1.0f + inh_rgb[c]);
+}
+float sub_cdf0 = sublayer_cdf[0];
+float sub_cdf1 = sublayer_cdf[1];
 
 // Analytical Gaussian sub-aperture pre-filtering (Newson et al. 2017):
 // Each stratified sub-pixel sample integrates over sub-aperture width (px_size_um / sqrt(N_s)).
@@ -78,10 +139,12 @@ float sub_pitch_um = px_size_um / sqrt(float(n_samples));
 float sigma_sub = min(0.45f * sub_pitch_um, 0.58f * cell_um);
 float var_sub = sigma_sub * sigma_sub;
 
+uint global_px = px + tile_x0;
+uint global_py = py + tile_y0;
 float3 accum_transmittance = float3(0.0f);
 
 for (uint s = 0u; s < n_samples; ++s) {
-    float4 jitter = rand4(uint4(px, py, s, frame_seed ^ 0x9E3779B9u));
+    float4 jitter = rand4(uint4(global_px, global_py, s, frame_seed ^ 0x9E3779B9u));
     uint gx_idx = s % grid_side;
     uint gy_idx = (s / grid_side) % grid_side;
     float u_px = (s < grid_side * grid_side)
@@ -109,34 +172,49 @@ for (uint s = 0u; s < n_samples; ++s) {
             float cell_origin_x = float(cx_i) * cell_um;
 
             for (uint ch = 0u; ch < 3u; ++ch) {
-                uint lp_base = ch * 4u;
-                uint n_cryst = uint(layer_params[lp_base + 0u]);
-                float mean_r = layer_params[lp_base + 1u];
-                float ln_sig = layer_params[lp_base + 2u];
-                float dye_w  = layer_params[lp_base + 3u];
+                uint k_offset = k_off_ch[ch];
+                float mean_r = mean_r_ch[ch];
+                float ln_sig = ln_sig_ch[ch];
+                float dye_w  = dye_w_ch[ch];
+                float max_r_scale = max_r_scale_ch[ch];
 
                 uint tp_base = ch * 6u;
                 float E_ch = E_rgb[ch];
-                float chem_mod = dev_act / (1.0f + inh_rgb[ch]);
+                float chem_mod = chem_mod_ch[ch];
+
+                // Deterministic spatial Poisson cell count N ~ Poisson(lambda_cryst)
+                uint cell_count_tag = 0x80000000u | (ch << 16u);
+                uint n_cryst = sample_poisson_cdf(
+                    ch,
+                    uint4(cx_u, cy_u, cell_count_tag, frame_seed ^ 0x6A09E667u),
+                    k_offset,
+                    tg_pcdf
+                );
 
                 for (uint k = 0u; k < n_cryst; ++k) {
                     uint crystal_tag = (ch << 10u) | k;
-                    float4 u = rand4(uint4(cx_u, cy_u, crystal_tag, frame_seed));
+                    uint4 h = pcg4d(uint4(cx_u, cy_u, crystal_tag, frame_seed));
+                    float ux = float(h.x & 0xFFFFu) * (1.0f / 65536.0f);
+                    float uy = float(h.x >> 16u) * (1.0f / 65536.0f);
+                    float u_tier = float(h.y) * (1.0f / 4294967296.0f);
+                    float uz = float(h.z) * (1.0f / 4294967296.0f);
+                    float uw = float(h.w) * (1.0f / 4294967296.0f);
 
-                    float gx = cell_origin_x + u.x * cell_um;
-                    float gy = cell_origin_y + u.y * cell_um;
+                    float gx = cell_origin_x + ux * cell_um;
+                    float gy = cell_origin_y + uy * cell_um;
                     float dist2 = (sx - gx) * (sx - gx) + (sy - gy) * (sy - gy);
 
-                    // Assign crystal deterministically to Slow / Medium / Fast speed tier
-                    float tier_sel = float((k + ((cx_u * 7u + cy_u * 13u) % 3u)) % n_cryst)
-                                     / float(n_cryst);
-                    uint tier = (tier_sel < sublayer_cdf[0]) ? 0u
-                              : ((tier_sel < sublayer_cdf[1]) ? 1u : 2u);
+                    // Independent speed-tier draw (Poisson coloring -> independent sub-layers)
+                    uint tier = (u_tier < sub_cdf0) ? 0u
+                              : ((u_tier < sub_cdf1) ? 1u : 2u);
 
                     float r_factor = tier_params[tp_base + tier];
+                    float max_sigma = dye_mult * mean_r * r_factor * max_r_scale;
+                    if (dist2 > 8.0f * (max_sigma * max_sigma + var_sub)) continue;
+
                     float eff_sens = tier_params[tp_base + 3u + tier];
 
-                    float z_norm = clamp(fast_norm_inv(u.z), -2.4f, 2.4f);
+                    float z_norm = clamp(fast_norm_inv(uz), -2.4f, 2.4f);
                     float r_um = mean_r * r_factor * exp(ln_sig * z_norm);
                     float sigma_dye = dye_mult * r_um;
                     float var_dye = sigma_dye * sigma_dye;
@@ -148,12 +226,12 @@ for (uint s = 0u; s < n_samples; ++s) {
                     // specular highlights still clear cleanly to D_min instead of capping gray.
                     float area_um2 = 3.14159265f * r_um * r_um;
                     float mu = eff_sens * area_um2 * E_ch * chem_mod;
-                    float p_first_dev = latent_prob_4photon(mu);
+                    float p_first_dev = latent_prob_poisson(mu, photon_threshold);
 
                     // E-6 Reversal Physics: crystals REDUCED in First Developer are bleached out;
-                    // crystals SURVIVING First Developer (u.w >= p_first_dev) are chemically
+                    // crystals SURVIVING First Developer (uw >= p_first_dev) are chemically
                     // reversed and form translucent CMY dye clouds in Color Developer (CD-3)!
-                    if (u.w >= p_first_dev) {
+                    if (uw >= p_first_dev) {
                         float area_norm = var_dye / var_eff;
                         float cloud = area_norm * exp(-dist2 / (2.0f * var_eff));
                         // Larger crystals oxidize proportionally more CD-3 developer (~r_factor)
@@ -175,6 +253,7 @@ out_cmy[idx3 + 1u] = eff_density.y; // Magenta optical density (Green-sensitive 
 out_cmy[idx3 + 2u] = eff_density.z; // Yellow optical density (Blue-sensitive layer)
 """
 
+_POISSON_CDF_BINS = 128
 _COMPILED_CRYSTAL_KERNEL = None
 
 
@@ -192,6 +271,7 @@ def _get_crystal_kernel():
                 "layer_params",
                 "tier_params",
                 "sublayer_cdf",
+                "poisson_cdf",
                 "int_params",
             ],
             output_names=["out_cmy"],
@@ -210,14 +290,42 @@ class CalibratedCrystalParams:
     layer_params_mx: mx.array
     tier_params_mx: mx.array
     sublayer_cdf_mx: mx.array
+    poisson_cdf_mx: mx.array
     estimated_crystals_35mm: int
+
+
+def _build_poisson_cdf_tables(
+    lambdas: tuple[float, float, float],
+) -> tuple[tuple[int, int, int], mx.array]:
+    """Precompute exact float32 Poisson CDF lookup tables (128 bins/channel) for O(1) GPU draws."""
+    offsets: list[int] = []
+    cdfs = np.ones((3, _POISSON_CDF_BINS), dtype=np.float32)
+
+    for ch, lam in enumerate(lambdas):
+        if lam <= 0.0:
+            offsets.append(0)
+            cdfs[ch, :] = 1.0
+            continue
+        k_offset = max(0, int(math.floor(lam - 6.0 * math.sqrt(lam) - 4.0)))
+        offsets.append(k_offset)
+        log_lam = math.log(lam)
+        running = 0.0
+        for k in range(k_offset):
+            running += math.exp(k * log_lam - lam - math.lgamma(k + 1.0))
+        for idx in range(_POISSON_CDF_BINS - 1):
+            k = k_offset + idx
+            running += math.exp(k * log_lam - lam - math.lgamma(k + 1.0))
+            cdfs[ch, idx] = np.float32(min(running, 1.0))
+        cdfs[ch, _POISSON_CDF_BINS - 1] = np.float32(1.0)
+
+    return (offsets[0], offsets[1], offsets[2]), mx.array(cdfs.reshape(-1))
 
 
 def _pack_kernel_tables(
     stock: FilmStock,
     dye_weights: tuple[float, float, float],
     base_sens: tuple[float, float, float],
-) -> tuple[mx.array, mx.array, mx.array]:
+) -> tuple[mx.array, mx.array, mx.array, mx.array]:
     """Pack stock crystal parameters into flat float32 arrays for Metal constant registers."""
     cryst = stock.crystals
     layer_list: list[float] = []
@@ -226,11 +334,18 @@ def _pack_kernel_tables(
     r_factors = [sub.radius_factor for sub in cryst.sublayers]
     s_factors = [sub.sensitivity_factor for sub in cryst.sublayers]
 
+    lambdas = (
+        float(cryst.layers_rgb[0].crystals_per_cell),
+        float(cryst.layers_rgb[1].crystals_per_cell),
+        float(cryst.layers_rgb[2].crystals_per_cell),
+    )
+    k_offsets, poisson_cdf_mx = _build_poisson_cdf_tables(lambdas)
+
     for ch in range(3):
         layer = cryst.layers_rgb[ch]
         layer_list.extend(
             [
-                float(layer.crystals_per_cell),
+                float(k_offsets[ch]),
                 float(layer.mean_radius_um),
                 float(layer.lognormal_sigma),
                 float(dye_weights[ch]),
@@ -246,6 +361,7 @@ def _pack_kernel_tables(
         mx.array(np.array(layer_list, dtype=np.float32)),
         mx.array(np.array(tier_list, dtype=np.float32)),
         cdf,
+        poisson_cdf_mx,
     )
 
 
@@ -255,9 +371,9 @@ def _eval_patch_density(
     dye_weights: tuple[float, float, float],
     base_sens: tuple[float, float, float],
 ) -> np.ndarray:
-    """Evaluate mean CMY optical density on a 48x48 calibration patch via the Metal kernel."""
+    """Evaluate mean CMY optical density on a 64x64 calibration patch via the Metal kernel."""
     kernel = _get_crystal_kernel()
-    patch_sz = 48
+    patch_sz = 64
     exp_arr = mx.full((patch_sz, patch_sz, 3), float(exposure_value), dtype=mx.float32)
     dev_arr = mx.ones((patch_sz, patch_sz), dtype=mx.float32)
     inh_arr = mx.zeros((patch_sz, patch_sz, 3), dtype=mx.float32)
@@ -274,8 +390,13 @@ def _eval_patch_density(
             dtype=np.float32,
         )
     )
-    lp, tp, cdf = _pack_kernel_tables(stock, dye_weights, base_sens)
-    ip = mx.array(np.array([patch_sz, patch_sz, 4, 424242], dtype=np.int32))
+    lp, tp, cdf, pcdf = _pack_kernel_tables(stock, dye_weights, base_sens)
+    ip = mx.array(
+        np.array(
+            [patch_sz, patch_sz, 4, 424242, max(1, stock.crystals.photon_threshold), 0, 0],
+            dtype=np.int32,
+        )
+    )
 
     (out_flat,) = kernel(
         inputs=[
@@ -286,6 +407,7 @@ def _eval_patch_density(
             lp,
             tp,
             cdf,
+            pcdf,
             ip,
         ],
         grid=(patch_sz, patch_sz, 1),
@@ -325,29 +447,64 @@ def calibrate_stock_crystals(stock: FilmStock) -> CalibratedCrystalParams:
         for ch in range(3):
             dye_w[ch] *= float(net_dmax / max(measured_dmax[ch], 1e-3))
 
-    # Bisection calibration of quantum sensitivity eta_0 at 18% middle gray (E = 0.18)
+    # Log-space bisection of quantum sensitivity eta_0 at 18% middle gray (E = 0.18) with
+    # dynamic bracketing so any photon_threshold or crystal radius converges accurately.
     target_mid = cryst.midgray_density_target
-    low = np.array([0.2, 0.2, 0.2], dtype=np.float64)
-    high = np.array([400.0, 400.0, 400.0], dtype=np.float64)
+    mean_areas = np.array(
+        [math.pi * (layer.mean_radius_um**2) for layer in cryst.layers_rgb], dtype=np.float64
+    )
+    eta_guess = np.maximum(
+        float(cryst.photon_threshold) / (0.18 * np.maximum(mean_areas, 1e-4)), 1.0
+    )
+    low = eta_guess * 0.05
+    high = eta_guess * 20.0
 
-    for _ in range(12):
-        mid = 0.5 * (low + high)
+    for _ in range(4):
+        d_low = _eval_patch_density(
+            stock,
+            0.18,
+            tuple(dye_w),  # type: ignore[arg-type]
+            (float(low[0]), float(low[1]), float(low[2])),
+        )
+        d_high = _eval_patch_density(
+            stock,
+            0.18,
+            tuple(dye_w),  # type: ignore[arg-type]
+            (float(high[0]), float(high[1]), float(high[2])),
+        )
+        need_expand = False
+        for ch in range(3):
+            if d_low[ch] <= target_mid:
+                low[ch] *= 0.25
+                need_expand = True
+            if d_high[ch] >= target_mid:
+                high[ch] *= 4.0
+                need_expand = True
+        if not need_expand:
+            break
+
+    log_low = np.log(np.maximum(low, 1e-6))
+    log_high = np.log(np.maximum(high, 1e-6))
+    for _ in range(14):
+        log_mid = 0.5 * (log_low + log_high)
+        mid = np.exp(log_mid)
         sens_tuple = (float(mid[0]), float(mid[1]), float(mid[2]))
         d_mid = _eval_patch_density(stock, 0.18, tuple(dye_w), sens_tuple)  # type: ignore[arg-type]
         # In E-6 reversal, higher sensitivity -> more First-Dev reduction -> lower surviving dye.
         for ch in range(3):
             if d_mid[ch] > target_mid:
-                low[ch] = mid[ch]
+                log_low[ch] = log_mid[ch]
             else:
-                high[ch] = mid[ch]
+                log_high[ch] = log_mid[ch]
 
+    final_mid = np.exp(0.5 * (log_low + log_high))
     final_sens = (
-        float(0.5 * (low[0] + high[0])),
-        float(0.5 * (low[1] + high[1])),
-        float(0.5 * (low[2] + high[2])),
+        float(final_mid[0]),
+        float(final_mid[1]),
+        float(final_mid[2]),
     )
     final_dye_w = (float(dye_w[0]), float(dye_w[1]), float(dye_w[2]))
-    lp, tp, cdf = _pack_kernel_tables(stock, final_dye_w, final_sens)
+    lp, tp, cdf, pcdf = _pack_kernel_tables(stock, final_dye_w, final_sens)
 
     area_35mm_um2 = 36_000.0 * 24_000.0
     crystals_per_cell_sum = sum(layer.crystals_per_cell for layer in cryst.layers_rgb)
@@ -359,6 +516,7 @@ def calibrate_stock_crystals(stock: FilmStock) -> CalibratedCrystalParams:
         layer_params_mx=lp,
         tier_params_mx=tp,
         sublayer_cdf_mx=cdf,
+        poisson_cdf_mx=pcdf,
         estimated_crystals_35mm=total_crystals,
     )
 
@@ -391,15 +549,22 @@ def simulate_crystals_and_dye_clouds(
         effective_samples = min(64, max(samples_per_pixel, round(samples_per_pixel * area_ratio)))
     else:
         effective_samples = max(1, samples_per_pixel)
+
+    # Keep every Metal command buffer under ~450k crystal rays (~50-100 ms on M2 Pro) so macOS
+    # WindowServer interactivity watchdogs never abort long dispatches.
+    max_rays_per_dispatch = 450_000.0
+    effective_tile_size = max(
+        64, min(tile_size, int(math.sqrt(max_rays_per_dispatch / float(effective_samples))))
+    )
     out_tiles_y: list[mx.array] = []
 
-    for y0 in range(0, h, tile_size):
-        y1 = min(y0 + tile_size, h)
+    for y0 in range(0, h, effective_tile_size):
+        y1 = min(y0 + effective_tile_size, h)
         th = y1 - y0
         row_tiles: list[mx.array] = []
 
-        for x0 in range(0, w, tile_size):
-            x1 = min(x0 + tile_size, w)
+        for x0 in range(0, w, effective_tile_size):
+            x1 = min(x0 + effective_tile_size, w)
             tw = x1 - x0
 
             exp_tile = mx.contiguous(actinic_exposure[y0:y1, x0:x1, :])
@@ -418,7 +583,20 @@ def simulate_crystals_and_dye_clouds(
                     dtype=np.float32,
                 )
             )
-            ip = mx.array(np.array([tw, th, effective_samples, seed], dtype=np.int32))
+            ip = mx.array(
+                np.array(
+                    [
+                        tw,
+                        th,
+                        effective_samples,
+                        seed,
+                        max(1, stock.crystals.photon_threshold),
+                        x0,
+                        y0,
+                    ],
+                    dtype=np.int32,
+                )
+            )
 
             (tile_flat,) = kernel(
                 inputs=[
@@ -429,6 +607,7 @@ def simulate_crystals_and_dye_clouds(
                     calibrated.layer_params_mx,
                     calibrated.tier_params_mx,
                     calibrated.sublayer_cdf_mx,
+                    calibrated.poisson_cdf_mx,
                     ip,
                 ],
                 grid=(tw, th, 1),

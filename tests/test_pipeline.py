@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import mlx.core as mx
@@ -10,6 +11,7 @@ import numpy as np
 from src.benchmark.synthetic_target import write_synthetic_target_tiff
 from src.cli import main as cli_main
 from src.physics.chemistry import solve_e6_first_developer_chemistry
+from src.physics.crystals import calibrate_stock_crystals, simulate_crystals_and_dye_clouds
 from src.physics.optics import apply_emulsion_optics
 from src.physics.spectral import build_spectral_tables
 from src.pipeline import (
@@ -254,3 +256,72 @@ def test_sequential_multi_stock_microscope_releases_metal_cache(tmp_path: Path) 
     # 2 input frames x 2 stocks x 3 artifacts (.tif, .jpg, _microscope.png) = 12 files
     assert len(list(out_dir.iterdir())) == 12
     assert mx.get_cache_memory() == 0
+
+
+def test_photon_threshold_wires_through_crystals_and_chemistry() -> None:
+    """Verify stock.crystals.photon_threshold controls both Metal crystals and chemistry."""
+    base = load_stock("provia_100f")
+    low_t = replace(base, crystals=replace(base.crystals, photon_threshold=2))
+    high_t = replace(base, crystals=replace(base.crystals, photon_threshold=7))
+
+    cal_low = calibrate_stock_crystals(low_t)
+    cal_high = calibrate_stock_crystals(high_t)
+
+    # Both thresholds must keep Stage 4 uniform 18% mid-gray chemistry at exact unity
+    mid_exp = mx.full((24, 24, 3), 0.18, dtype=mx.float32)
+    for stock_var, cal_var in ((low_t, cal_low), (high_t, cal_high)):
+        dev_mid, inh_mid = solve_e6_first_developer_chemistry(
+            mid_exp, stock_var, cal_var.base_sensitivities_rgb, pixel_pitch_um=6.0
+        )
+        np.testing.assert_allclose(np.asarray(dev_mid), 1.0, atol=1e-3)
+        assert float(np.max(np.abs(np.asarray(inh_mid)))) < 1e-4
+
+    # Higher photon threshold produces a steeper Poisson latent-image transition (-1 EV to +1 EV)
+    def _midscale_density_drop(stock_var, cal_var) -> float:
+        strip = np.empty((48, 96, 3), dtype=np.float32)
+        strip[:, :48, :] = 0.09  # -1 EV
+        strip[:, 48:, :] = 0.36  # +1 EV
+        cmy = simulate_crystals_and_dye_clouds(
+            actinic_exposure=mx.array(strip),
+            dev_activity=mx.ones((48, 96), dtype=mx.float32),
+            iodide_inhibition=mx.zeros((48, 96, 3), dtype=mx.float32),
+            stock=stock_var,
+            calibrated=cal_var,
+            origin_x_um=3000.0,
+            origin_y_um=3000.0,
+            pixel_pitch_um=5.76,
+            samples_per_pixel=8,
+            seed=999,
+        )
+        cmy_np = np.asarray(cmy)
+        return float(np.mean(cmy_np[8:40, 8:40]) - np.mean(cmy_np[8:40, 56:88]))
+
+    drop_low = _midscale_density_drop(low_t, cal_low)
+    drop_high = _midscale_density_drop(high_t, cal_high)
+    assert drop_high > drop_low + 0.08
+
+
+def test_poisson_cell_counts_preserve_shadow_grain_variance() -> None:
+    """Verify true spatial Poisson counts retain authentic macro-scale grain variance at E=0."""
+    stock, _, calibrated = get_prepared_stock("provia_100f")
+    # At E=0 (100% crystal survival), fixed-count cells would eliminate cell-to-cell count noise,
+    # whereas Poisson(lambda) counts produce measurable block-averaged density variance.
+    zeros = mx.zeros((192, 192, 3), dtype=mx.float32)
+    cmy = np.asarray(
+        simulate_crystals_and_dye_clouds(
+            actinic_exposure=zeros,
+            dev_activity=mx.ones((192, 192), dtype=mx.float32),
+            iodide_inhibition=mx.zeros((192, 192, 3), dtype=mx.float32),
+            stock=stock,
+            calibrated=calibrated,
+            origin_x_um=2000.0,
+            origin_y_um=2000.0,
+            pixel_pitch_um=1.0,
+            samples_per_pixel=4,
+            seed=2026,
+        )
+    )
+    # Average over 16x16 um blocks (~140 cells each) to isolate Poisson count variance
+    blocks = cmy.reshape(12, 16, 12, 16, 3).mean(axis=(1, 3))
+    block_std = float(np.mean(np.std(blocks, axis=(0, 1))))
+    assert 0.025 < block_std < 0.25

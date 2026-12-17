@@ -139,8 +139,9 @@ chemistry:
 
 # Silver halide (AgBrI) procedural crystal architecture (4-photon latent-image threshold)
 # 3 speed sub-populations (Slow / Medium / Fast) shape the emergent H&D toe, gamma, and shoulder.
+# Micro-Fine-Grain packing calibrated against ISO 10508 diffuse RMS granularity (AF3-036E: RMS = 8).
 crystals:
-  cell_size_um: 1.65
+  cell_size_um: 1.30
   photon_threshold: 4
   dye_cloud_sigma_multiplier: 1.70
   midgray_density_target: 0.72         # 18% reflectance -> T ~= 0.18 (sRGB ~118/255 middle gray)
@@ -149,9 +150,9 @@ crystals:
     - { name: "medium", weight: 0.46, radius_factor: 1.00, sensitivity_factor: 1.00 }
     - { name: "fast",   weight: 0.22, radius_factor: 1.30, sensitivity_factor: 2.20 }
   layers:
-    red:   { crystals_per_cell: 15, mean_radius_um: 0.33, lognormal_sigma: 0.23 }
-    green: { crystals_per_cell: 16, mean_radius_um: 0.30, lognormal_sigma: 0.22 }
-    blue:  { crystals_per_cell: 14, mean_radius_um: 0.35, lognormal_sigma: 0.24 }
+    red:   { crystals_per_cell: 15, mean_radius_um: 0.26, lognormal_sigma: 0.23 }
+    green: { crystals_per_cell: 16, mean_radius_um: 0.24, lognormal_sigma: 0.22 }
+    blue:  { crystals_per_cell: 14, mean_radius_um: 0.28, lognormal_sigma: 0.24 }
 
 # Direct-positive lightbox / slide scanner readout
 lightbox:

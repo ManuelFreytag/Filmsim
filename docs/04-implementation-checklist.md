@@ -101,7 +101,7 @@ flowchart TD
     2. Replace hard `[0, 1]` sRGB clipping in `pipeline.py` with smooth, hue-preserving chromaticity compression into sRGB for JPEG/standard TIFF, and add an optional `--color-space p3` flag for wide-gamut Display-P3 16-bit TIFF export.
   - **Acceptance Criteria:** Wide-gamut synthetic primaries outside sRGB (e.g., deep emerald/cyan/crimson) no longer clip prior to exposure or twist hue on output; neutral gray invariants remain exact; `WS-M` gamut-clipping audit improves measurably.
 
-- [ ] **WS-E3 — True Spatial Poisson Crystal Counts & `photon_threshold` Wiring**
+- [x] **WS-E3 — True Spatial Poisson Crystal Counts & `photon_threshold` Wiring**
   - **Files:** `src/physics/crystals.py`, `src/physics/chemistry.py`, `stocks/provia_100f.yaml`, `stocks/velvia_50.yaml`, `tests/test_pipeline.py`, `tests/test_sensitometry.py`.
   - **Why Biggest Bang:** Fixes the remaining core statistical approximation in the crystal engine:
     1. **True Poisson cell counts:** Replace deterministic fixed `n_cryst` per cell with a deterministic per-cell `Poisson(lambda)` count draw in Metal (restoring authentic low-frequency grain variance, shadow grain structure, and Newson et al. 2017 Poisson statistics), and calibrate Velvia/Provia crystal packing density against ISO 10508 RMS targets.

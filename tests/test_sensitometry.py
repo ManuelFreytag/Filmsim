@@ -103,6 +103,23 @@ def test_iso10508_rms_granularity_and_selwyn_scaling() -> None:
     assert len(gran.selwyn_formats) == 3
     assert all(sf.selwyn_g_od_um > 0.0 for sf in gran.selwyn_formats)
 
+    # Velvia 50 (RMS 9) must be strictly grainier than Provia 100F (RMS 8) and close to datasheet
+    v_stock, v_tables, v_cal = get_prepared_stock("velvia_50")
+    v_hd = measure_hd_curve(v_stock, v_tables, v_cal, patch_px=32, samples_per_pixel=4, seed=101)
+    v_gran = measure_iso10508_granularity(
+        v_stock,
+        v_tables,
+        v_cal,
+        exposure_at_net_d1=v_hd.exposure_at_net_d1,
+        patch_size_px=768,
+        selwyn_patch_px=128,
+        selwyn_samples=8,
+        seed=101,
+    )
+    assert 6.5 <= gran.rms_visual <= 9.5
+    assert 7.5 <= v_gran.rms_visual <= 10.8
+    assert v_gran.rms_visual > gran.rms_visual
+
 
 def test_slanted_edge_mtf_mackie_boost_and_layer_hierarchy() -> None:
     """Verify slanted-edge MTF detects Mackie-line adjacency overshoot and optical roll-off."""

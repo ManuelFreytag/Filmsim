@@ -67,7 +67,7 @@ class CrystalSublayer:
 class LayerCrystalSpec:
     """Per-color-layer microcrystal packing density and log-normal size distribution."""
 
-    crystals_per_cell: int
+    crystals_per_cell: float
     mean_radius_um: float
     lognormal_sigma: float
 
@@ -302,12 +302,19 @@ def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> Film
 
     layers_rgb = tuple(
         LayerCrystalSpec(
-            crystals_per_cell=int(cryst["layers"][channel]["crystals_per_cell"]),
+            crystals_per_cell=float(cryst["layers"][channel]["crystals_per_cell"]),
             mean_radius_um=float(cryst["layers"][channel]["mean_radius_um"]),
             lognormal_sigma=float(cryst["layers"][channel]["lognormal_sigma"]),
         )
         for channel in ("red", "green", "blue")
     )
+    for layer in layers_rgb:
+        if layer.crystals_per_cell <= 0.0:
+            raise ValueError(f"crystals_per_cell must be positive, got {layer.crystals_per_cell}")
+
+    photon_threshold = int(cryst["photon_threshold"])
+    if photon_threshold < 1:
+        raise ValueError(f"photon_threshold must be >= 1, got {photon_threshold}")
 
     sens_wl = sens.get("wavelengths_nm")
     dyes_wl = dyes.get("wavelengths_nm")
@@ -366,7 +373,7 @@ def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> Film
         ),
         crystals=CrystalSpec(
             cell_size_um=float(cryst["cell_size_um"]),
-            photon_threshold=int(cryst["photon_threshold"]),
+            photon_threshold=photon_threshold,
             dye_cloud_sigma_multiplier=float(cryst["dye_cloud_sigma_multiplier"]),
             midgray_density_target=float(cryst["midgray_density_target"]),
             sublayers=sublayers,

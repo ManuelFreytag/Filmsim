@@ -2,10 +2,48 @@
 
 from __future__ import annotations
 
+import math
+
 import mlx.core as mx
 import numpy as np
 
 from src.utils.stocks import FilmStock
+
+
+def _poisson_tail_cutoff(threshold: int) -> float:
+    """Compute saturation cutoff mu above which P(N >= threshold) == 1 in float32."""
+    t = max(1, int(threshold))
+    return max(18.0, float(t) + 6.0 * math.sqrt(float(t)) + 6.0)
+
+
+def _poisson_tail_mx(mu: mx.array, threshold: int) -> mx.array:
+    """Evaluate exact T-photon latent-image probability P(N >= threshold) on MLX arrays."""
+    t = max(1, int(threshold))
+    mu_pos = mx.maximum(mu, 0.0)
+    mu_cap = _poisson_tail_cutoff(t)
+    mu_safe = mx.minimum(mu_pos, mu_cap)
+    term = mx.ones_like(mu_safe)
+    poly = mx.ones_like(mu_safe)
+    for j in range(1, t):
+        term = term * (mu_safe / float(j))
+        poly = poly + term
+    prob = mx.clip(1.0 - mx.exp(-mu_safe) * poly, 0.0, 1.0)
+    return mx.where(mu_pos >= mu_cap, 1.0, prob)
+
+
+def _poisson_tail_np(mu: np.ndarray, threshold: int) -> np.ndarray:
+    """Evaluate exact T-photon latent-image probability P(N >= threshold) on NumPy arrays."""
+    t = max(1, int(threshold))
+    mu_pos = np.maximum(mu, 0.0)
+    mu_cap = _poisson_tail_cutoff(t)
+    mu_safe = np.minimum(mu_pos, mu_cap)
+    term = np.ones_like(mu_safe, dtype=np.float64)
+    poly = np.ones_like(mu_safe, dtype=np.float64)
+    for j in range(1, t):
+        term = term * (mu_safe / float(j))
+        poly = poly + term
+    prob = np.clip(1.0 - np.exp(-mu_safe) * poly, 0.0, 1.0)
+    return np.where(mu_pos >= mu_cap, 1.0, prob)
 
 
 def _expected_first_dev_fraction(
@@ -15,8 +53,8 @@ def _expected_first_dev_fraction(
 ) -> mx.array:
     """Compute smooth analytical expected crystal reduction fraction in E-6 First Developer.
 
-    Evaluates the 4-photon Poisson latent-image threshold `1 - exp(-mu)*(1 + mu + mu^2/2 + mu^3/6)`
-    across the 3 speed sub-layers (Slow, Medium, Fast) using each sub-layer's median crystal area.
+    Evaluates the T-photon Poisson latent-image threshold `P(N >= photon_threshold)` across the
+    3 speed sub-layers (Slow, Medium, Fast) using each sub-layer's median crystal area.
     """
     sens_vec = mx.array(np.array(base_sensitivities_rgb, dtype=np.float32))[None, None, :]
     mean_areas = np.array(
@@ -24,6 +62,7 @@ def _expected_first_dev_fraction(
         dtype=np.float32,
     )
     area_vec = mx.array(mean_areas)[None, None, :]
+    threshold = stock.crystals.photon_threshold
 
     total_fraction = mx.zeros_like(actinic_exposure)
     for sub in stock.crystals.sublayers:
@@ -32,9 +71,7 @@ def _expected_first_dev_fraction(
             actinic_exposure * sens_vec * sub_area * float(sub.sensitivity_factor),
             0.0,
         )
-        mu2 = mu * mu
-        poly = 1.0 + mu + 0.5 * mu2 + (1.0 / 6.0) * (mu2 * mu)
-        p_sub = mx.clip(1.0 - mx.exp(-mu) * poly, 0.0, 1.0)
+        p_sub = _poisson_tail_mx(mu, threshold)
         total_fraction = total_fraction + float(sub.weight) * p_sub
 
     return total_fraction
@@ -119,6 +156,7 @@ def _uniform_midgray_equilibrium(
         dtype=np.float64,
     )
     sens_vec = np.array(base_sensitivities_rgb, dtype=np.float64)
+    threshold = stock.crystals.photon_threshold
     demand = np.zeros(3, dtype=np.float64)
     for sub in stock.crystals.sublayers:
         mu = np.maximum(
@@ -128,8 +166,7 @@ def _uniform_midgray_equilibrium(
             * float(sub.sensitivity_factor),
             0.0,
         )
-        poly = 1.0 + mu + 0.5 * (mu * mu) + (1.0 / 6.0) * (mu * mu * mu)
-        demand += float(sub.weight) * np.clip(1.0 - np.exp(-mu) * poly, 0.0, 1.0)
+        demand += float(sub.weight) * _poisson_tail_np(mu, threshold)
 
     dt = 1.0 / float(chem.diffusion_steps)
     exhaustion = float(chem.exhaustion_strength)
