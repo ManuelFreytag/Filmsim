@@ -7,10 +7,16 @@ from pathlib import Path
 
 import mlx.core as mx
 import numpy as np
+import pytest
+import yaml
 
 from src.benchmark.synthetic_target import write_synthetic_target_tiff
+from src.cli import build_parser
 from src.cli import main as cli_main
-from src.physics.chemistry import solve_e6_first_developer_chemistry
+from src.physics.chemistry import (
+    VALID_AGITATION_MODES,
+    solve_e6_first_developer_chemistry,
+)
 from src.physics.crystals import calibrate_stock_crystals, simulate_crystals_and_dye_clouds
 from src.physics.optics import apply_emulsion_optics
 from src.physics.spectral import build_spectral_tables
@@ -325,3 +331,49 @@ def test_poisson_cell_counts_preserve_shadow_grain_variance() -> None:
     blocks = cmy.reshape(12, 16, 12, 16, 3).mean(axis=(1, 3))
     block_std = float(np.mean(np.std(blocks, axis=(0, 1))))
     assert 0.025 < block_std < 0.25
+
+
+def test_e6_darkroom_controls_cli_validation_and_yaml_cleanup() -> None:
+    """Verify --push/--agitation validation, mid-gray invariance, and dead YAML key removal."""
+    parser = build_parser()
+    parsed = parser.parse_args(
+        ["develop", "samples/", "--push", "+1.0", "--agitation", "stand", "--stock", "provia_100f"]
+    )
+    assert parsed.push == 1.0
+    assert parsed.agitation == "stand"
+
+    with pytest.raises(SystemExit):
+        parser.parse_args(["develop", "samples/", "--push", "3.0"])
+    with pytest.raises(SystemExit):
+        parser.parse_args(["develop", "samples/", "--push", "-1.5"])
+
+    # Every agitation mode must keep uniform 18% neutral gray anchored at dev_activity == 1.0
+    stock, _, calibrated = get_prepared_stock("provia_100f")
+    mid_exp = mx.full((24, 24, 3), 0.18, dtype=mx.float32)
+    for mode in VALID_AGITATION_MODES:
+        dev_mid, inh_mid = solve_e6_first_developer_chemistry(
+            mid_exp,
+            stock,
+            calibrated.base_sensitivities_rgb,
+            pixel_pitch_um=6.0,
+            agitation=mode,
+        )
+        np.testing.assert_allclose(np.asarray(dev_mid), 1.0, atol=1e-3)
+        assert float(np.max(np.abs(np.asarray(inh_mid)))) < 1e-4
+
+    # +1 stop push must restore a -1 EV (0.09) neutral gray patch back to nominal mid-gray density
+    underexposed = np.full((48, 48, 3), 0.09, dtype=np.float32)
+    pushed = develop_linear_rgb(
+        underexposed,
+        DevelopConfig(stock_name="provia_100f", push_stops=1.0, samples_per_pixel=8),
+    )
+    mid_cmy = np.mean(pushed.cmy_optical_density[12:36, 12:36, :], axis=(0, 1))
+    assert abs(float(np.mean(mid_cmy)) - 0.72) < 0.05
+    mid_srgb = np.mean(pushed.srgb_encoded[12:36, 12:36, :], axis=(0, 1))
+    assert float(np.max(mid_srgb) - np.min(mid_srgb)) < 0.025
+
+    # Dead display_gamma_adaptation key must no longer exist in stock YAML files
+    stocks_dir = default_stocks_dir()
+    for stock_key in ("provia_100f", "velvia_50"):
+        raw = yaml.safe_load((stocks_dir / f"{stock_key}.yaml").read_text(encoding="utf-8"))
+        assert "display_gamma_adaptation" not in raw.get("lightbox", {})

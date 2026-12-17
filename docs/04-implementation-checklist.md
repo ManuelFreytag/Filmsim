@@ -108,7 +108,7 @@ flowchart TD
     2. **Wire `photon_threshold`:** Consume `stock.crystals.photon_threshold` from YAML in both `crystals.py` (Metal kernel) and `chemistry.py` instead of hardcoding `4`.
   - **Acceptance Criteria:** `WS-M` confirms Provia 100F lands near datasheet `RMS ≈ 8` (`D_max ≈ 3.55`) and Velvia 50 near `RMS ≈ 9` (`D_max ≈ 3.80`, strictly above Provia 100F), with Selwyn format scaling and neutral invariants preserved.
 
-- [ ] **WS-E4 — E-6 Darkroom Controls (`--push`, `--agitation`) & Schema Cleanup**
+- [x] **WS-E4 — E-6 Darkroom Controls (`--push`, `--agitation`) & Schema Cleanup**
   - **Files:** `src/physics/chemistry.py`, `src/pipeline.py`, `src/cli.py`, `stocks/provia_100f.yaml`, `stocks/velvia_50.yaml`, `tests/test_pipeline.py`, `tests/test_sensitometry.py`.
   - **Implementation:**
     1. Expose existing 2D PDE parameters as physical darkroom CLI controls: `--push` (`-1.0` to `+2.0` stops modulating First-Dev time/exhaustion) and `--agitation` (`rotary` / `intermittent` / `stand` modulating `agitation_rate` for subtle vs. pronounced Mackie-line micro-contrast).

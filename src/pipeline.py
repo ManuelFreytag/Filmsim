@@ -9,7 +9,12 @@ from pathlib import Path
 import mlx.core as mx
 import numpy as np
 
-from src.physics.chemistry import solve_e6_first_developer_chemistry
+from src.physics.chemistry import (
+    AgitationMode,
+    solve_e6_first_developer_chemistry,
+    validate_agitation_mode,
+    validate_push_stops,
+)
 from src.physics.crystals import (
     CalibratedCrystalParams,
     calibrate_stock_crystals,
@@ -51,6 +56,8 @@ class DevelopConfig:
     microscope_size_px: int = 512
     microscope_pitch_um: float = 0.14
     color_space: OutputColorSpace = "srgb"
+    push_stops: float = 0.0
+    agitation: AgitationMode = "rotary"
 
 
 @dataclass(frozen=True)
@@ -189,6 +196,8 @@ def develop_linear_rgb(
     """
     t0 = time.perf_counter()
     output_space = validate_output_color_space(config.color_space)
+    push_stops = validate_push_stops(config.push_stops)
+    agitation = validate_agitation_mode(config.agitation)
     stock, tables, calibrated = get_prepared_stock(config.stock_name)
 
     if config.film_format not in FILM_FORMATS_MM:
@@ -215,6 +224,8 @@ def develop_linear_rgb(
         stock=stock,
         base_sensitivities_rgb=calibrated.base_sensitivities_rgb,
         pixel_pitch_um=pixel_pitch_um,
+        push_stops=push_stops,
+        agitation=agitation,
     )
     mx.eval(dev_act, iodide_inh)
     mx.clear_cache()

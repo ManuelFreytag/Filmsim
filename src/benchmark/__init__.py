@@ -47,6 +47,7 @@ from src.benchmark.synthetic_target import (
     run_synthetic_target_benchmark,
     write_synthetic_target_tiff,
 )
+from src.physics.chemistry import AgitationMode
 from src.pipeline import get_prepared_stock
 
 
@@ -55,6 +56,8 @@ def benchmark_stock(
     seed: int = 20261215,
     fast: bool = False,
     specs: ReferenceSpecs | None = None,
+    push_stops: float = 0.0,
+    agitation: AgitationMode = "rotary",
 ) -> StockBenchmarkReport:
     """Run the full 4-part quantitative datasheet benchmark suite for a single film stock."""
     t0 = time.perf_counter()
@@ -72,6 +75,8 @@ def benchmark_stock(
         patch_px=preset.hd_patch_px,
         samples_per_pixel=preset.hd_samples_per_pixel,
         seed=seed,
+        push_stops=push_stops,
+        agitation=agitation,
     )
     granularity = measure_iso10508_granularity(
         stock,
@@ -85,6 +90,8 @@ def benchmark_stock(
         selwyn_ref_long_px=preset.selwyn_ref_long_px,
         selwyn_samples=preset.selwyn_samples_per_pixel,
         seed=seed,
+        push_stops=push_stops,
+        agitation=agitation,
     )
     mtf = measure_slanted_edge_mtf(
         stock,
@@ -98,6 +105,8 @@ def benchmark_stock(
         samples_per_pixel=preset.mtf_samples_per_pixel,
         crystal_realizations=preset.mtf_crystal_realizations,
         seed=seed,
+        push_stops=push_stops,
+        agitation=agitation,
     )
     colorimetry = measure_colorimetry_audit(
         stock,
@@ -107,6 +116,8 @@ def benchmark_stock(
         patch_px=preset.color_patch_px,
         samples_per_pixel=preset.color_samples_per_pixel,
         seed=seed,
+        push_stops=push_stops,
+        agitation=agitation,
     )
 
     return StockBenchmarkReport(
@@ -130,11 +141,21 @@ def benchmark_stocks(
     seed: int = 20261215,
     fast: bool = False,
     specs: ReferenceSpecs | None = None,
+    push_stops: float = 0.0,
+    agitation: AgitationMode = "rotary",
 ) -> BenchmarkSuiteReport:
     """Run the quantitative benchmark suite across one or more film stocks."""
     ref_specs = specs if specs is not None else load_reference_specs()
     reports = tuple(
-        benchmark_stock(name, seed=seed, fast=fast, specs=ref_specs) for name in stock_names
+        benchmark_stock(
+            name,
+            seed=seed,
+            fast=fast,
+            specs=ref_specs,
+            push_stops=push_stops,
+            agitation=agitation,
+        )
+        for name in stock_names
     )
     return BenchmarkSuiteReport(
         generated_utc=datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),

@@ -3,11 +3,43 @@
 from __future__ import annotations
 
 import math
+from typing import Literal
 
 import mlx.core as mx
 import numpy as np
 
 from src.utils.stocks import FilmStock
+
+AgitationMode = Literal["rotary", "intermittent", "stand"]
+VALID_AGITATION_MODES: tuple[AgitationMode, ...] = ("rotary", "intermittent", "stand")
+MIN_PUSH_STOPS = -1.0
+MAX_PUSH_STOPS = 2.0
+
+# Physical E-6 First-Developer agitation regime multipliers:
+# (agitation_rate_scale, exhaustion_strength_scale, diffusion_radius_scale)
+_AGITATION_PROFILES: dict[AgitationMode, tuple[float, float, float]] = {
+    "rotary": (1.00, 1.00, 1.00),
+    "intermittent": (0.45, 1.35, 1.10),
+    "stand": (0.06, 2.15, 1.25),
+}
+
+
+def validate_agitation_mode(agitation: str) -> AgitationMode:
+    """Validate and return a canonical E-6 First-Developer agitation mode."""
+    if agitation not in _AGITATION_PROFILES:
+        valid = ", ".join(VALID_AGITATION_MODES)
+        raise ValueError(f"Unknown agitation mode '{agitation}'. Choose from: {valid}")
+    return agitation  # type: ignore[return-value]
+
+
+def validate_push_stops(push_stops: float) -> float:
+    """Validate E-6 First-Developer push/pull stops within [-1.0, +2.0]."""
+    val = float(push_stops)
+    if not math.isfinite(val) or val < MIN_PUSH_STOPS or val > MAX_PUSH_STOPS:
+        raise ValueError(
+            f"push_stops must lie in [{MIN_PUSH_STOPS:+.1f}, {MAX_PUSH_STOPS:+.1f}], got {val}"
+        )
+    return val
 
 
 def _poisson_tail_cutoff(threshold: int) -> float:
@@ -140,17 +172,19 @@ def _uniform_midgray_equilibrium(
     stock: FilmStock,
     base_sensitivities_rgb: tuple[float, float, float],
     midgray_exposure: float = 0.18,
-) -> tuple[float, np.ndarray]:
+    *,
+    dev_time_factor: float = 1.0,
+    exhaustion_scale: float = 1.0,
+    agitation_scale: float = 1.0,
+) -> tuple[float, np.ndarray, float]:
     """Integrate the 0D First-Developer ODE at uniform 18% gray for finite-time normalization.
 
-    Matches the exact `diffusion_steps` horizon (`t = 1.0`) of the 2D PDE so a spatially uniform
-    18% neutral gray patch produces `dev_activity == 1.0` and zero net inter-image inhibition,
-    preserving crystal mid-gray density calibration and achromatic neutrality.
+    Matches the exact `diffusion_steps` and First-Dev bath horizon (`dev_time_factor`) of the 2D
+    PDE so a spatially uniform 18% neutral gray patch (at pushed mid-gray) produces
+    `dev_normalized == 1.0` and zero net inter-image inhibition, preserving crystal calibration
+    and achromatic neutrality across all agitation and push/pull regimes.
     """
     chem = stock.chemistry
-    if chem.diffusion_steps <= 0:
-        return 1.0, np.zeros(3, dtype=np.float64)
-
     mean_areas = np.array(
         [np.pi * (layer.mean_radius_um**2) for layer in stock.crystals.layers_rgb],
         dtype=np.float64,
@@ -168,9 +202,13 @@ def _uniform_midgray_equilibrium(
         )
         demand += float(sub.weight) * _poisson_tail_np(mu, threshold)
 
-    dt = 1.0 / float(chem.diffusion_steps)
-    exhaustion = float(chem.exhaustion_strength)
-    agitation = float(chem.agitation_rate)
+    mean_demand_mid = float(np.mean(demand))
+    if chem.diffusion_steps <= 0:
+        return 1.0, np.zeros(3, dtype=np.float64), mean_demand_mid
+
+    dt = float(dev_time_factor) / float(chem.diffusion_steps)
+    exhaustion = float(chem.exhaustion_strength) * float(exhaustion_scale)
+    agitation = float(chem.agitation_rate) * float(agitation_scale)
     iie_mat = np.array(chem.inter_image_matrix, dtype=np.float64).T
 
     dev = 1.0
@@ -188,7 +226,7 @@ def _uniform_midgray_equilibrium(
         cross_release = active_rate @ iie_mat
         inh = np.maximum(inh + dt * (cross_release - 0.55 * inh), 0.0)
 
-    return max(dev, 0.35), inh
+    return max(dev, 0.35), inh, mean_demand_mid
 
 
 def solve_e6_first_developer_chemistry(
@@ -196,43 +234,58 @@ def solve_e6_first_developer_chemistry(
     stock: FilmStock,
     base_sensitivities_rgb: tuple[float, float, float],
     pixel_pitch_um: float,
+    push_stops: float = 0.0,
+    agitation: AgitationMode = "rotary",
 ) -> tuple[mx.array, mx.array]:
     """Solve 2D E-6 First-Developer exhaustion and inter-layer iodide inhibition fields.
 
-    Returns `(dev_activity, iodide_inhibition)` at full `(H, W)` resolution:
-    - `dev_activity`: scalar `[H, W]` multiplier around `1.0` producing Mackie-line border acutance
-      and subtle highlight shoulder protection where First Developer is locally depleted.
-    - `iodide_inhibition`: `[H, W, 3]` cross-layer First-Developer inhibitor released when adjacent
-      color layers reduce silver halide. In E-6 reversal, inhibiting First-Dev in an unexposed
-      complementary layer preserves *more* silver halide for Color Development, boosting CMY dye
-      purity and saturation (especially strong in Velvia 50).
+    Supports physical E-6 darkroom controls:
+    - `push_stops` in `[-1.0, +2.0]`: modulates First-Developer immersion time, effective speed
+      (`2**push_stops`), exhaustion horizon, and induction-period contrast steepening.
+    - `agitation` in `{"rotary", "intermittent", "stand"}`: modulates bulk developer replenishment
+      and boundary-layer exhaustion for subtle vs. pronounced Mackie-line border acutance while
+      keeping uniform 18% neutral gray anchored at unity.
+
+    Returns `(dev_activity, iodide_inhibition)` at full `(H, W)` resolution.
     """
+    push = validate_push_stops(push_stops)
+    agitation_mode = validate_agitation_mode(agitation)
+    agitation_scale, exhaustion_scale, diffusion_scale = _AGITATION_PROFILES[agitation_mode]
+
+    speed_mult = float(2.0**push)
+    dev_time_factor = 1.0 + 0.38 * push
+
     h, w, _ = actinic_exposure.shape
     chem = stock.chemistry
     if chem.diffusion_steps <= 0:
-        return mx.ones((h, w), dtype=mx.float32), mx.zeros((h, w, 3), dtype=mx.float32)
+        return (
+            mx.full((h, w), speed_mult, dtype=mx.float32),
+            mx.zeros((h, w, 3), dtype=mx.float32),
+        )
 
     coarse_exp = _downsample_2x(actinic_exposure)
     ch_h, ch_w, _ = coarse_exp.shape
     coarse_pitch_um = pixel_pitch_um * (float(w) / float(ch_w))
 
-    demand_rgb = _expected_first_dev_fraction(coarse_exp, stock, base_sensitivities_rgb)
+    effective_exp = coarse_exp * speed_mult if push != 0.0 else coarse_exp
+    demand_rgb = _expected_first_dev_fraction(effective_exp, stock, base_sensitivities_rgb)
     mx.eval(demand_rgb)
-    del coarse_exp
+    del coarse_exp, effective_exp
 
     # Dimensionless explicit diffusion coefficient (clamped <= 0.20 for strict 2D CFL stability)
-    total_var_um2 = chem.developer_diffusion_um**2
+    eff_diffusion_um = chem.developer_diffusion_um * diffusion_scale * math.sqrt(dev_time_factor)
+    total_var_um2 = eff_diffusion_um**2
     kappa_per_step = min(
         0.20, total_var_um2 / max(chem.diffusion_steps * (coarse_pitch_um**2), 1.0)
     )
-    dt = 1.0 / float(chem.diffusion_steps)
+    dt = dev_time_factor / float(chem.diffusion_steps)
 
     dev = mx.ones((ch_h, ch_w), dtype=mx.float32)
     inh = mx.zeros((ch_h, ch_w, 3), dtype=mx.float32)
     iie_mat = mx.array(np.array(chem.inter_image_matrix, dtype=np.float32).T)  # (3_src, 3_dst)
 
-    exhaustion = float(chem.exhaustion_strength)
-    agitation = float(chem.agitation_rate)
+    exhaustion = float(chem.exhaustion_strength) * exhaustion_scale
+    agitation_rate = float(chem.agitation_rate) * agitation_scale
 
     for step in range(chem.diffusion_steps):
         # Active silver reduction rate in First Developer
@@ -243,7 +296,7 @@ def solve_e6_first_developer_chemistry(
         dev = (
             dev
             + kappa_per_step * lap_dev
-            + dt * (-exhaustion * mean_rate + agitation * (1.0 - dev))
+            + dt * (-exhaustion * mean_rate + agitation_rate * (1.0 - dev))
         )
         dev = mx.clip(dev, 0.35, 1.15)
 
@@ -257,8 +310,23 @@ def solve_e6_first_developer_chemistry(
 
     # Normalize developer activity against the exact finite-time 18% mid-gray ODE equilibrium so
     # calibrated mid-gray density stays invariant while preserving local Mackie-line contrast.
-    mid_eq, inh_eq = _uniform_midgray_equilibrium(stock, base_sensitivities_rgb)
-    dev_normalized = mx.clip(dev / mid_eq, 0.55, 1.25)
+    mid_eq, inh_eq, mean_demand_mid = _uniform_midgray_equilibrium(
+        stock,
+        base_sensitivities_rgb,
+        dev_time_factor=dev_time_factor,
+        exhaustion_scale=exhaustion_scale,
+        agitation_scale=agitation_scale,
+    )
+    dev_normalized = mx.clip(dev / mid_eq, 0.45, 1.35)
+
+    # Push/pull First-Developer speed and induction-period contrast steepening (anchored at unity
+    # at pushed 18% mid-gray so neutral gray speed tracks exact push_stops with zero color cast).
+    if push != 0.0:
+        mean_demand = mx.mean(demand_rgb, axis=-1)
+        kinetics_gain = mx.exp((0.45 * push) * (mean_demand - mean_demand_mid))
+        dev_out = dev_normalized * speed_mult * kinetics_gain
+    else:
+        dev_out = dev_normalized
 
     # Subtract neutral-balanced inter-image inhibition weighted by the 0D mid-gray inhibitor
     # profile so achromatic grays experience zero net color cast while saturated colors trigger IIE.
@@ -269,11 +337,11 @@ def solve_e6_first_developer_chemistry(
         neutral_profile = mx.ones((1, 1, 3), dtype=mx.float32)
     mean_inh = mx.mean(inh, axis=-1, keepdims=True)
     differential_inh = mx.maximum(inh - mean_inh * neutral_profile, 0.0)
-    mx.eval(dev_normalized, differential_inh)
-    del demand_rgb, dev, inh
+    mx.eval(dev_out, differential_inh)
+    del demand_rgb, dev, inh, dev_normalized
 
-    full_dev = _upsample_bilinear(dev_normalized, h, w)
-    del dev_normalized
+    full_dev = _upsample_bilinear(dev_out, h, w)
+    del dev_out
     full_inh = _upsample_bilinear(differential_inh, h, w)
     del differential_inh
     return full_dev, full_inh

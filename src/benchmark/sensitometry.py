@@ -13,7 +13,7 @@ from src.benchmark.specs import (
     GranularityResult,
     HDCharacteristicResult,
 )
-from src.physics.chemistry import solve_e6_first_developer_chemistry
+from src.physics.chemistry import AgitationMode, solve_e6_first_developer_chemistry
 from src.physics.crystals import CalibratedCrystalParams, simulate_crystals_and_dye_clouds
 from src.physics.spectral import (
     SpectralTables,
@@ -32,6 +32,8 @@ def solve_uniform_chemistry(
     stock: FilmStock,
     base_sensitivities_rgb: tuple[float, float, float],
     pixel_pitch_um: float = 6.0,
+    push_stops: float = 0.0,
+    agitation: AgitationMode = "rotary",
 ) -> tuple[float, np.ndarray]:
     """Evaluate Stage 4 uniform-field chemistry through the real PDE solver on an 8x8 patch."""
     patch = mx.array(np.broadcast_to(np.asarray(actinic_rgb, dtype=np.float32), (8, 8, 3)).copy())
@@ -40,6 +42,8 @@ def solve_uniform_chemistry(
         stock=stock,
         base_sensitivities_rgb=base_sensitivities_rgb,
         pixel_pitch_um=pixel_pitch_um,
+        push_stops=push_stops,
+        agitation=agitation,
     )
     mx.eval(dev_map, inh_map)
     dev_val = float(np.mean(np.asarray(dev_map)))
@@ -81,6 +85,8 @@ def measure_hd_curve(
     patch_px: int = 48,
     samples_per_pixel: int = 8,
     seed: int = 20261215,
+    push_stops: float = 0.0,
+    agitation: AgitationMode = "rotary",
 ) -> HDCharacteristicResult:
     """Expose a 41-step virtual sensitometer wedge and measure per-channel and visual H&D curves.
 
@@ -102,7 +108,12 @@ def measure_hd_curve(
 
     for idx in range(n_steps):
         dev_val, inh_val = solve_uniform_chemistry(
-            actinic_steps[idx], stock, calibrated.base_sensitivities_rgb, pixel_pitch_um=5.76
+            actinic_steps[idx],
+            stock,
+            calibrated.base_sensitivities_rgb,
+            pixel_pitch_um=5.76,
+            push_stops=push_stops,
+            agitation=agitation,
         )
         x0, x1 = idx * patch_px, (idx + 1) * patch_px
         exp_strip[:, x0:x1, :] = actinic_steps[idx]
@@ -217,6 +228,8 @@ def measure_iso10508_granularity(
     selwyn_ref_long_px: int = 6000,
     selwyn_samples: int = 16,
     seed: int = 20261215,
+    push_stops: float = 0.0,
+    agitation: AgitationMode = "rotary",
 ) -> GranularityResult:
     """Measure ISO 10508 diffuse RMS granularity (48.0 um circular aperture) and Selwyn scaling.
 
@@ -231,7 +244,12 @@ def measure_iso10508_granularity(
     for _ in range(4):
         actinic_vec = np.array([exp_d1, exp_d1, exp_d1], dtype=np.float32)
         dev_val, inh_val = solve_uniform_chemistry(
-            actinic_vec, stock, calibrated.base_sensitivities_rgb, pixel_pitch_um=6.0
+            actinic_vec,
+            stock,
+            calibrated.base_sensitivities_rgb,
+            pixel_pitch_um=6.0,
+            push_stops=push_stops,
+            agitation=agitation,
         )
         probe_cmy = simulate_crystals_and_dye_clouds(
             actinic_exposure=mx.full((probe_px, probe_px, 3), exp_d1, dtype=mx.float32),
@@ -255,7 +273,12 @@ def measure_iso10508_granularity(
 
     actinic_vec = np.array([exp_d1, exp_d1, exp_d1], dtype=np.float32)
     dev_val, inh_val = solve_uniform_chemistry(
-        actinic_vec, stock, calibrated.base_sensitivities_rgb, pixel_pitch_um=6.0
+        actinic_vec,
+        stock,
+        calibrated.base_sensitivities_rgb,
+        pixel_pitch_um=6.0,
+        push_stops=push_stops,
+        agitation=agitation,
     )
 
     cmy_hires_mx = simulate_crystals_and_dye_clouds(

@@ -157,4 +157,3 @@ crystals:
 lightbox:
   illuminant: "D55"
   viewing_flare: 0.0028                # Deep velvety slide blacks
-  display_gamma_adaptation: 1.0

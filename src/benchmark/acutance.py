@@ -10,7 +10,7 @@ from scipy.signal.windows import tukey
 
 from src.benchmark.sensitometry import invert_hd_density_to_exposure
 from src.benchmark.specs import HDCharacteristicResult, SlantedEdgeMTFResult
-from src.physics.chemistry import solve_e6_first_developer_chemistry
+from src.physics.chemistry import AgitationMode, solve_e6_first_developer_chemistry
 from src.physics.crystals import CalibratedCrystalParams, simulate_crystals_and_dye_clouds
 from src.physics.optics import apply_emulsion_optics
 from src.physics.spectral import (
@@ -132,6 +132,8 @@ def measure_slanted_edge_mtf(
     samples_per_pixel: int = 12,
     crystal_realizations: int = 4,
     seed: int = 20261215,
+    push_stops: float = 0.0,
+    agitation: AgitationMode = "rotary",
 ) -> SlantedEdgeMTFResult:
     """Measure ISO 12233 slanted-edge MTF (1-120 cy/mm) and optics energy conservation.
 
@@ -154,7 +156,12 @@ def measure_slanted_edge_mtf(
         indexing="ij",
     )
     edge_x = 0.5 * width_px + slope * (yy - 0.5 * height_px)
-    edge_rgb = np.repeat(np.where(xx >= edge_x, 0.36, 0.09).astype(np.float32)[:, :, None], 3, 2)
+    edge_scale = float(2.0 ** (-push_stops))
+    edge_rgb = np.repeat(
+        np.where(xx >= edge_x, 0.36 * edge_scale, 0.09 * edge_scale).astype(np.float32)[:, :, None],
+        3,
+        2,
+    )
 
     actinic_0 = apply_actinic_spectral_lut(edge_rgb, tables)
     actinic_opt = apply_emulsion_optics(actinic_0, stock.optics, pixel_pitch_um=pixel_pitch_um)
@@ -163,6 +170,8 @@ def measure_slanted_edge_mtf(
         stock=stock,
         base_sensitivities_rgb=calibrated.base_sensitivities_rgb,
         pixel_pitch_um=pixel_pitch_um,
+        push_stops=push_stops,
+        agitation=agitation,
     )
     mx.eval(actinic_opt, dev_act, iodide_inh)
     del actinic_0

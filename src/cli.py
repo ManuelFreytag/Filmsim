@@ -13,6 +13,12 @@ from src.benchmark import (
     run_synthetic_target_benchmark,
     write_benchmark_artifacts,
 )
+from src.physics.chemistry import (
+    MAX_PUSH_STOPS,
+    MIN_PUSH_STOPS,
+    VALID_AGITATION_MODES,
+    validate_push_stops,
+)
 from src.physics.spectral import VALID_OUTPUT_COLOR_SPACES
 from src.pipeline import DevelopConfig, develop_linear_rgb
 from src.utils.export import save_developed_outputs
@@ -39,6 +45,14 @@ def _collect_input_files(target: Path) -> list[Path]:
     if target.is_dir():
         return sorted(p for p in target.iterdir() if p.is_file() and is_supported_input(p))
     raise FileNotFoundError(f"Input path does not exist: {target}")
+
+
+def _parse_push_stops(value: str) -> float:
+    """Parse and validate `--push` stops within the supported E-6 range [-1.0, +2.0]."""
+    try:
+        return validate_push_stops(float(value))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def _parse_xy(value: str) -> tuple[float, float]:
@@ -137,10 +151,15 @@ def _cmd_develop(args: argparse.Namespace) -> int:
                 render_microscope=args.microscope,
                 microscope_center_xy=args.microscope_xy,
                 color_space=args.color_space,
+                push_stops=args.push,
+                agitation=args.agitation,
             )
+            push_note = f", push={args.push:+.1f}EV" if args.push != 0.0 else ""
+            agit_note = f", agit={args.agitation}" if args.agitation != "rotary" else ""
             print(
                 f"Developing {file_path.name} -> [{stock_key}] "
-                f"({args.format}, {args.color_space}, wb={wb_mode}{dr_note}, {args.samples} spp)..."
+                f"({args.format}, {args.color_space}, wb={wb_mode}{dr_note}"
+                f"{push_note}{agit_note}, {args.samples} spp)..."
             )
             result = develop_linear_rgb(
                 scene.linear_rec2020, config=cfg, input_color_space="rec2020"
@@ -192,8 +211,19 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
 
     mode_label = "fast" if args.fast else "full"
     joined = ", ".join(stock_keys)
-    print(f"Running sensitometry benchmark ({mode_label}, seed={args.seed}) on: {joined}")
-    suite = benchmark_stocks(stock_keys, seed=args.seed, fast=args.fast)
+    chem_note = ""
+    if args.push != 0.0 or args.agitation != "rotary":
+        chem_note = f", push={args.push:+.1f}EV, agitation={args.agitation}"
+    print(
+        f"Running sensitometry benchmark ({mode_label}, seed={args.seed}{chem_note}) on: {joined}"
+    )
+    suite = benchmark_stocks(
+        stock_keys,
+        seed=args.seed,
+        fast=args.fast,
+        push_stops=args.push,
+        agitation=args.agitation,
+    )
     written = write_benchmark_artifacts(suite, output_dir=out_dir)
 
     for r in suite.stocks:
@@ -300,6 +330,24 @@ def build_parser() -> argparse.ArgumentParser:
             "hue-preserving compression) or 'p3' (wide-gamut Display-P3 16-bit TIFF/JPEG)"
         ),
     )
+    dev.add_argument(
+        "--push",
+        type=_parse_push_stops,
+        default=0.0,
+        help=(
+            f"E-6 First-Dev push/pull stops [{MIN_PUSH_STOPS:+.1f}, {MAX_PUSH_STOPS:+.1f}] "
+            "(default: 0.0)"
+        ),
+    )
+    dev.add_argument(
+        "--agitation",
+        choices=VALID_AGITATION_MODES,
+        default="rotary",
+        help=(
+            "E-6 First-Developer agitation regime modulating Mackie-line border acutance: "
+            "'rotary' (default, continuous lab agitation), 'intermittent', or 'stand'"
+        ),
+    )
     dev.add_argument("--no-tiff", action="store_true", help="Skip 16-bit TIFF export")
     dev.add_argument("--no-jpg", action="store_true", help="Skip sRGB JPEG export")
 
@@ -329,6 +377,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--fast",
         action="store_true",
         help="Use smaller patches / fewer realizations for rapid iteration",
+    )
+    bm.add_argument(
+        "--push",
+        type=_parse_push_stops,
+        default=0.0,
+        help=(
+            f"E-6 First-Dev push/pull stops [{MIN_PUSH_STOPS:+.1f}, {MAX_PUSH_STOPS:+.1f}] "
+            "(default: 0.0)"
+        ),
+    )
+    bm.add_argument(
+        "--agitation",
+        choices=VALID_AGITATION_MODES,
+        default="rotary",
+        help="E-6 First-Developer agitation regime ('rotary', 'intermittent', or 'stand')",
     )
     bm.add_argument(
         "--with-target",

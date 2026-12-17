@@ -20,6 +20,7 @@ from src.benchmark.specs import (
     load_reference_specs,
 )
 from src.benchmark.synthetic_target import COLORCHECKER_24_LINEAR_SRGB
+from src.physics.chemistry import AgitationMode
 from src.physics.crystals import CalibratedCrystalParams, simulate_crystals_and_dye_clouds
 from src.physics.spectral import (
     D65_WHITE_XYZ,
@@ -68,6 +69,8 @@ def measure_colorimetry_audit(
     patch_px: int = 48,
     samples_per_pixel: int = 12,
     seed: int = 20261215,
+    push_stops: float = 0.0,
+    agitation: AgitationMode = "rotary",
 ) -> ColorimetryAuditResult:
     """Audit neutral-axis achromaticity, 24-patch ColorChecker response, and gamut clipping.
 
@@ -112,7 +115,12 @@ def measure_colorimetry_audit(
 
     for idx in range(n_patches):
         dev_val, inh_val = solve_uniform_chemistry(
-            actinic_patches[idx], stock, calibrated.base_sensitivities_rgb, pixel_pitch_um=5.76
+            actinic_patches[idx],
+            stock,
+            calibrated.base_sensitivities_rgb,
+            pixel_pitch_um=5.76,
+            push_stops=push_stops,
+            agitation=agitation,
         )
         x0, x1 = idx * patch_px, (idx + 1) * patch_px
         exp_strip[:, x0:x1, :] = actinic_patches[idx]

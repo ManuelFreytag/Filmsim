@@ -158,4 +158,3 @@ crystals:
 lightbox:
   illuminant: "D55"
   viewing_flare: 0.0030                # 0.30% optical viewing flare lifts Dmax=3.55 naturally
-  display_gamma_adaptation: 1.0

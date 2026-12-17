@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -259,3 +260,94 @@ def test_benchmark_cli_with_target_writes_visual_artifacts_in_out_dir(tmp_path: 
         artifact = tmp_path / name
         assert artifact.is_file(), f"Missing benchmark artifact: {name}"
         assert artifact.stat().st_size > 200
+
+
+def test_push_processing_increases_speed_and_contrast_in_sensitometry() -> None:
+    """Verify --push +1 increases effective speed (~+1 EV) and contrast while -1 softens both."""
+    stock, tables, calibrated = get_prepared_stock("provia_100f")
+    hd_pull = measure_hd_curve(
+        stock, tables, calibrated, patch_px=32, samples_per_pixel=4, seed=404, push_stops=-1.0
+    )
+    hd_nom = measure_hd_curve(
+        stock, tables, calibrated, patch_px=32, samples_per_pixel=4, seed=404, push_stops=0.0
+    )
+    hd_push = measure_hd_curve(
+        stock, tables, calibrated, patch_px=32, samples_per_pixel=4, seed=404, push_stops=1.0
+    )
+
+    # Effective speed (lower exposure required for net D=1.00) shifts by ~1 stop per push stop
+    assert hd_push.exposure_at_net_d1 < hd_nom.exposure_at_net_d1 < hd_pull.exposure_at_net_d1
+    speed_gain_ev = math.log2(hd_nom.exposure_at_net_d1 / hd_push.exposure_at_net_d1)
+    assert 0.75 <= speed_gain_ev <= 1.25
+
+    # Push +1 steepens mid-scale gamma; pull -1 softens it
+    assert hd_pull.gamma_midscale < hd_nom.gamma_midscale < hd_push.gamma_midscale
+    assert hd_push.gamma_midscale > hd_nom.gamma_midscale + 0.08
+    assert hd_push.max_channel_mismatch_od < 0.25
+
+
+def test_stand_agitation_boosts_mackie_mtf_without_shifting_midgray() -> None:
+    """Verify stand agitation increases 5-15 cy/mm Mackie MTF overshoot with invariant mid-gray."""
+    stock, tables, calibrated = get_prepared_stock("provia_100f")
+    hd_rot = measure_hd_curve(
+        stock, tables, calibrated, patch_px=32, samples_per_pixel=4, seed=505, agitation="rotary"
+    )
+    hd_inter = measure_hd_curve(
+        stock,
+        tables,
+        calibrated,
+        patch_px=32,
+        samples_per_pixel=4,
+        seed=505,
+        agitation="intermittent",
+    )
+    hd_stand = measure_hd_curve(
+        stock, tables, calibrated, patch_px=32, samples_per_pixel=4, seed=505, agitation="stand"
+    )
+
+    # Uniform 18% mid-gray density stays invariant across all agitation regimes
+    assert abs(hd_stand.midgray_density_visual - hd_rot.midgray_density_visual) < 0.015
+    assert abs(hd_inter.midgray_density_visual - hd_rot.midgray_density_visual) < 0.015
+
+    mtf_rot = measure_slanted_edge_mtf(
+        stock,
+        tables,
+        calibrated,
+        hd=hd_rot,
+        height_px=256,
+        samples_per_pixel=8,
+        crystal_realizations=2,
+        seed=505,
+        agitation="rotary",
+    )
+    mtf_inter = measure_slanted_edge_mtf(
+        stock,
+        tables,
+        calibrated,
+        hd=hd_inter,
+        height_px=256,
+        samples_per_pixel=8,
+        crystal_realizations=2,
+        seed=505,
+        agitation="intermittent",
+    )
+    mtf_stand = measure_slanted_edge_mtf(
+        stock,
+        tables,
+        calibrated,
+        hd=hd_stand,
+        height_px=256,
+        samples_per_pixel=8,
+        crystal_realizations=2,
+        seed=505,
+        agitation="stand",
+    )
+
+    # Lower agitation strengthens boundary-layer lateral diffusion and 5-15 cy/mm Mackie overshoot
+    assert mtf_stand.mackie_peak_5_15_cymm > 1.02
+    assert mtf_stand.mackie_peak_5_15_cymm > mtf_rot.mackie_peak_5_15_cymm + 0.025
+    assert (
+        mtf_stand.mackie_boost_over_optics_5_15
+        > mtf_inter.mackie_boost_over_optics_5_15
+        > mtf_rot.mackie_boost_over_optics_5_15
+    )
