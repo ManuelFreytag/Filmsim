@@ -17,10 +17,14 @@ from src.physics.crystals import (
 )
 from src.physics.optics import apply_emulsion_optics
 from src.physics.spectral import (
+    InputColorSpace,
+    OutputColorSpace,
     SpectralTables,
     apply_actinic_spectral_lut,
     apply_cmy_spectral_lut,
     build_spectral_tables,
+    gamut_map_linear_rgb,
+    validate_output_color_space,
 )
 from src.utils.export import linear_to_srgb, save_developed_outputs
 from src.utils.raw_loader import WhiteBalanceMode, load_linear_scene
@@ -46,6 +50,7 @@ class DevelopConfig:
     microscope_center_xy: tuple[float, float] = (0.5, 0.5)
     microscope_size_px: int = 512
     microscope_pitch_um: float = 0.14
+    color_space: OutputColorSpace = "srgb"
 
 
 @dataclass(frozen=True)
@@ -60,6 +65,7 @@ class DevelopResult:
     pixel_pitch_um: float
     estimated_crystals_frame: int
     elapsed_seconds: float
+    color_space: OutputColorSpace = "srgb"
 
 
 def get_prepared_stock(
@@ -127,6 +133,7 @@ def render_grain_microscope_patch(
     size_px: int = 512,
     microscope_pitch_um: float = 0.14,
     seed: int = 20261215,
+    color_space: OutputColorSpace = "srgb",
 ) -> np.ndarray:
     """Render a sub-micron optical Grain Microscope crop resolving individual CMY dye clouds."""
     h, w, _ = actinic_opt_np.shape
@@ -160,29 +167,41 @@ def render_grain_microscope_patch(
         samples_per_pixel=4,
         seed=seed,
     )
-    lin_rgb = apply_cmy_spectral_lut(cmy_micro, tables)
+    unclipped_rgb = apply_cmy_spectral_lut(cmy_micro, tables)
+    lin_rgb = gamut_map_linear_rgb(unclipped_rgb, color_space=color_space)
     lin_rgb_np = np.array(lin_rgb, dtype=np.float32, copy=True)
-    del exp_sub, dev_sub, inh_sub, cmy_micro, lin_rgb
+    del exp_sub, dev_sub, inh_sub, cmy_micro, unclipped_rgb, lin_rgb
     mx.clear_cache()
     return linear_to_srgb(lin_rgb_np)
 
 
-def develop_linear_rgb(linear_srgb: np.ndarray, config: DevelopConfig) -> DevelopResult:
-    """Run the 6-stage physical E-6 silver-halide emulsion pipeline on a linear sRGB image."""
+def develop_linear_rgb(
+    linear_rgb: np.ndarray,
+    config: DevelopConfig,
+    *,
+    input_color_space: InputColorSpace = "srgb",
+) -> DevelopResult:
+    """Run the 6-stage physical E-6 silver-halide emulsion pipeline on a linear scene RGB image.
+
+    Accepts linear D65 `srgb` (default for direct array callers) or wide-gamut `rec2020` (used by
+    `develop_file` and camera RAW ingest), upsampling through the 64^3 Rec.2020 Jakob-Hanika LUT
+    and applying smooth hue-preserving CIE Lab gamut compression into `config.color_space`.
+    """
     t0 = time.perf_counter()
+    output_space = validate_output_color_space(config.color_space)
     stock, tables, calibrated = get_prepared_stock(config.stock_name)
 
     if config.film_format not in FILM_FORMATS_MM:
         valid = ", ".join(FILM_FORMATS_MM)
         raise ValueError(f"Unknown film_format '{config.film_format}'. Choose from: {valid}")
 
-    h, w, _ = linear_srgb.shape
+    h, w, _ = linear_rgb.shape
     film_long_mm, _ = FILM_FORMATS_MM[config.film_format]
     long_px = max(h, w)
     pixel_pitch_um = (film_long_mm * 1000.0) / float(long_px)
 
-    # Stage 1: Spectral sensitization (linear D65 sRGB -> 64^3 Jakob & Hanika 2019 36-band LUT)
-    actinic_0 = apply_actinic_spectral_lut(linear_srgb, tables)
+    # Stage 1: Spectral sensitization (wide-gamut Rec.2020 64^3 Jakob & Hanika 2019 36-band LUT)
+    actinic_0 = apply_actinic_spectral_lut(linear_rgb, tables, input_color_space=input_color_space)
 
     # Stage 2: Intra-emulsion Mie turbidity MTF & film-base halation via tiled 2D GPU FFT
     actinic_opt = apply_emulsion_optics(actinic_0, stock.optics, pixel_pitch_um=pixel_pitch_um)
@@ -214,6 +233,7 @@ def develop_linear_rgb(linear_srgb: np.ndarray, config: DevelopConfig) -> Develo
             size_px=config.microscope_size_px,
             microscope_pitch_um=config.microscope_pitch_um,
             seed=config.seed,
+            color_space=output_space,
         )
 
     # Stage 3 & 5: Procedural cellular Poisson AgBrI crystals + E-6 Gaussian CMY dye clouds
@@ -232,8 +252,10 @@ def develop_linear_rgb(linear_srgb: np.ndarray, config: DevelopConfig) -> Develo
     del actinic_opt, dev_act, iodide_inh
     mx.clear_cache()
 
-    # Stage 6: 36-band Beer-Lambert CMY + side-absorptions + D55 lightbox readout
-    lin_display = apply_cmy_spectral_lut(cmy_density, tables)
+    # Stage 6: Unclipped 36-band Beer-Lambert D55 lightbox + smooth hue-preserving gamut mapping
+    unclipped_srgb = apply_cmy_spectral_lut(cmy_density, tables)
+    lin_display = gamut_map_linear_rgb(unclipped_srgb, color_space=output_space)
+    del unclipped_srgb
     lin_np = np.array(lin_display, dtype=np.float32, copy=True)
     del lin_display
     cmy_np = np.array(cmy_density, dtype=np.float32, copy=True)
@@ -256,6 +278,7 @@ def develop_linear_rgb(linear_srgb: np.ndarray, config: DevelopConfig) -> Develo
         pixel_pitch_um=pixel_pitch_um,
         estimated_crystals_frame=crystals_frame,
         elapsed_seconds=time.perf_counter() - t0,
+        color_space=output_space,
     )
 
 
@@ -275,7 +298,7 @@ def develop_file(
         max_dimension=config.max_dimension,
         honor_fuji_dr=config.honor_fuji_dr,
     )
-    result = develop_linear_rgb(scene.linear_srgb, config=config)
+    result = develop_linear_rgb(scene.linear_rec2020, config=config, input_color_space="rec2020")
     saved = save_developed_outputs(
         result,
         output_dir=Path(output_dir),

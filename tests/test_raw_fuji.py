@@ -8,8 +8,10 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
+import rawpy
 
 from src.cli import build_parser
+from src.physics.spectral import REC2020_TO_SRGB, validate_output_color_space
 from src.utils.exif_fuji import FUJI_MAKERNOTE_MAGIC, RAF_MAGIC, parse_fuji_raf_metadata
 from src.utils.raw_loader import DEFAULT_RAW_HEADROOM_GAIN, load_linear_scene, validate_wb_mode
 
@@ -151,12 +153,12 @@ def test_load_linear_scene_applies_fuji_dr_gain_and_honors_disable_flag(tmp_path
             scene = load_linear_scene(raf_path, honor_fuji_dr=True)
             assert scene.fuji_dr_ev_applied == pytest.approx(expected_ev)
             assert scene.applied_gain == pytest.approx(expected_gain)
-            np.testing.assert_allclose(scene.linear_srgb, base_patch * expected_gain, rtol=1e-6)
+            np.testing.assert_allclose(scene.linear_rec2020, base_patch * expected_gain, rtol=1e-6)
 
             scene_off = load_linear_scene(raf_path, honor_fuji_dr=False)
             assert scene_off.fuji_dr_ev_applied == 0.0
             assert scene_off.applied_gain == pytest.approx(1.0)
-            np.testing.assert_allclose(scene_off.linear_srgb, base_patch, rtol=1e-6)
+            np.testing.assert_allclose(scene_off.linear_rec2020, base_patch, rtol=1e-6)
 
 
 def test_wb_modes_dispatch_correct_libraw_parameters(tmp_path: Path) -> None:
@@ -185,11 +187,13 @@ def test_wb_modes_dispatch_correct_libraw_parameters(tmp_path: Path) -> None:
         s_auto = load_linear_scene(raf_path, wb_mode="auto")
 
     assert s_as_shot.wb_mode == "as-shot"
+    assert captured_calls[0]["output_color"] == rawpy.ColorSpace.Rec2020
     assert captured_calls[0]["use_camera_wb"] is True
     assert captured_calls[0]["use_auto_wb"] is False
     assert captured_calls[0]["user_wb"] is None
 
     assert s_daylight.wb_mode == "daylight"
+    assert captured_calls[1]["output_color"] == rawpy.ColorSpace.Rec2020
     assert captured_calls[1]["use_camera_wb"] is False
     assert captured_calls[1]["use_auto_wb"] is False
     user_wb = captured_calls[1]["user_wb"]
@@ -200,24 +204,59 @@ def test_wb_modes_dispatch_correct_libraw_parameters(tmp_path: Path) -> None:
     assert user_wb[3] == pytest.approx(1.0)
 
     assert s_auto.wb_mode == "auto"
+    assert captured_calls[2]["output_color"] == rawpy.ColorSpace.Rec2020
     assert captured_calls[2]["use_camera_wb"] is False
     assert captured_calls[2]["use_auto_wb"] is True
     assert captured_calls[2]["user_wb"] is None
 
     expected_val = (10000.0 / 65535.0) * DEFAULT_RAW_HEADROOM_GAIN
-    np.testing.assert_allclose(s_daylight.linear_srgb, expected_val, rtol=1e-5)
+    np.testing.assert_allclose(s_daylight.linear_rec2020, expected_val, rtol=1e-5)
 
 
-def test_cli_wb_and_fuji_dr_flags_parse_with_as_shot_default() -> None:
-    """Verify CLI `develop` accepts `--wb {as-shot,daylight,auto}` and rejects removed flags."""
+def test_raw_ingest_preserves_out_of_srgb_rec2020_colors(tmp_path: Path) -> None:
+    """Verify wide-gamut Rec.2020 RAW colors outside sRGB survive ingest unclipped."""
+    raf_path = tmp_path / "wide_gamut.RAF"
+    raf_path.write_bytes(_build_synthetic_raf())
+
+    # Deep emerald/cyan in Rec.2020 (valid non-negative Rec.2020, strictly negative R in sRGB)
+    rec2020_emerald_u16 = np.array([[[500, 42000, 20000]]], dtype=np.uint16)
+
+    class _WideGamutFakeRaw:
+        daylight_whitebalance = [1.0, 1.0, 1.0, 1.0]
+
+        def __enter__(self) -> _WideGamutFakeRaw:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def postprocess(self, **kwargs: object) -> np.ndarray:
+            assert kwargs["output_color"] == rawpy.ColorSpace.Rec2020
+            return np.broadcast_to(rec2020_emerald_u16, (8, 8, 3)).copy()
+
+    with patch("src.utils.raw_loader.rawpy.imread", return_value=_WideGamutFakeRaw()):
+        scene = load_linear_scene(raf_path)
+
+    pix_2020 = scene.linear_rec2020[0, 0]
+    expected = (rec2020_emerald_u16[0, 0].astype(np.float32) / 65535.0) * DEFAULT_RAW_HEADROOM_GAIN
+    np.testing.assert_allclose(pix_2020, expected, rtol=1e-5)
+    # Confirm this pixel truly lies outside sRGB (negative R when projected to sRGB)
+    pix_srgb = pix_2020.astype(np.float64) @ REC2020_TO_SRGB.T
+    assert float(pix_srgb[0]) < -0.10
+
+
+def test_cli_wb_fuji_dr_and_color_space_flags() -> None:
+    """Verify CLI `develop` parses `--wb`, `--no-fuji-dr`, and `--color-space {srgb,p3}`."""
     parser = build_parser()
 
     default_args = parser.parse_args(["develop", "samples/"])
     assert default_args.wb == "as-shot"
     assert default_args.no_fuji_dr is False
+    assert default_args.color_space == "srgb"
 
-    day_args = parser.parse_args(["develop", "samples/", "--wb", "daylight"])
+    day_args = parser.parse_args(["develop", "samples/", "--wb", "daylight", "--color-space", "p3"])
     assert day_args.wb == "daylight"
+    assert day_args.color_space == "p3"
 
     auto_args = parser.parse_args(["develop", "samples/", "--wb", "auto", "--no-fuji-dr"])
     assert auto_args.wb == "auto"
@@ -226,8 +265,14 @@ def test_cli_wb_and_fuji_dr_flags_parse_with_as_shot_default() -> None:
     with pytest.raises(SystemExit):
         parser.parse_args(["develop", "samples/", "--auto-wb"])
 
+    with pytest.raises(SystemExit):
+        parser.parse_args(["develop", "samples/", "--color-space", "prophoto"])
+
     with pytest.raises(ValueError, match="Unknown wb_mode"):
         validate_wb_mode("tungsten")
+
+    with pytest.raises(ValueError, match="Unknown color_space"):
+        validate_output_color_space("adobe")
 
 
 def test_real_xs20_raf_samples_dr_and_daylight_wb_shift_if_present() -> None:
@@ -251,9 +296,9 @@ def test_real_xs20_raf_samples_dr_and_daylight_wb_shift_if_present() -> None:
     as_shot = load_linear_scene(dr100_sample, wb_mode="as-shot", max_dimension=320)
     daylight = load_linear_scene(dr100_sample, wb_mode="daylight", max_dimension=320)
     rb_as_shot = float(
-        np.mean(as_shot.linear_srgb[:, :, 0]) / np.mean(as_shot.linear_srgb[:, :, 2])
+        np.mean(as_shot.linear_rec2020[:, :, 0]) / np.mean(as_shot.linear_rec2020[:, :, 2])
     )
     rb_daylight = float(
-        np.mean(daylight.linear_srgb[:, :, 0]) / np.mean(daylight.linear_srgb[:, :, 2])
+        np.mean(daylight.linear_rec2020[:, :, 0]) / np.mean(daylight.linear_rec2020[:, :, 2])
     )
     assert abs(rb_as_shot - rb_daylight) > 0.15

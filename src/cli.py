@@ -13,6 +13,7 @@ from src.benchmark import (
     run_synthetic_target_benchmark,
     write_benchmark_artifacts,
 )
+from src.physics.spectral import VALID_OUTPUT_COLOR_SPACES
 from src.pipeline import DevelopConfig, develop_linear_rgb
 from src.utils.export import save_developed_outputs
 from src.utils.raw_loader import VALID_WB_MODES, is_supported_input, load_linear_scene
@@ -135,12 +136,15 @@ def _cmd_develop(args: argparse.Namespace) -> int:
                 max_dimension=args.max_dim,
                 render_microscope=args.microscope,
                 microscope_center_xy=args.microscope_xy,
+                color_space=args.color_space,
             )
             print(
                 f"Developing {file_path.name} -> [{stock_key}] "
-                f"({args.format}, wb={wb_mode}{dr_note}, {args.samples} spp)..."
+                f"({args.format}, {args.color_space}, wb={wb_mode}{dr_note}, {args.samples} spp)..."
             )
-            result = develop_linear_rgb(scene.linear_srgb, config=cfg)
+            result = develop_linear_rgb(
+                scene.linear_rec2020, config=cfg, input_color_space="rec2020"
+            )
             written = save_developed_outputs(
                 result,
                 output_dir=out_dir,
@@ -286,6 +290,15 @@ def build_parser() -> argparse.ArgumentParser:
         type=_parse_xy,
         default=(0.5, 0.5),
         help="Normalized 'x,y' center [0..1] for the Grain Microscope crop (default: 0.5,0.5)",
+    )
+    dev.add_argument(
+        "--color-space",
+        choices=VALID_OUTPUT_COLOR_SPACES,
+        default="srgb",
+        help=(
+            "Output display gamut with embedded ICC profile: 'srgb' (default, smooth "
+            "hue-preserving compression) or 'p3' (wide-gamut Display-P3 16-bit TIFF/JPEG)"
+        ),
     )
     dev.add_argument("--no-tiff", action="store_true", help="Skip 16-bit TIFF export")
     dev.add_argument("--no-jpg", action="store_true", help="Skip sRGB JPEG export")

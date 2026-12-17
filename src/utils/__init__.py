@@ -1,7 +1,7 @@
 """Supporting utilities for stock datasheets, RAW/EXIF ingestion, and image export."""
 
 from src.utils.exif_fuji import FujiMetadata, parse_fuji_raf_metadata
-from src.utils.export import linear_to_srgb, save_developed_outputs
+from src.utils.export import get_icc_profile_bytes, linear_to_srgb, save_developed_outputs
 from src.utils.raw_loader import (
     VALID_WB_MODES,
     LoadedScene,
@@ -19,6 +19,7 @@ __all__ = [
     "FujiMetadata",
     "LoadedScene",
     "WhiteBalanceMode",
+    "get_icc_profile_bytes",
     "is_supported_input",
     "linear_to_srgb",
     "list_stock_names",

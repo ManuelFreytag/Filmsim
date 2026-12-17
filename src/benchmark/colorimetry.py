@@ -28,6 +28,7 @@ from src.physics.spectral import (
     apply_actinic_spectral_lut,
     apply_cmy_spectral_lut,
     build_spectral_densitometer,
+    gamut_map_linear_rgb,
 )
 from src.utils.export import linear_to_srgb
 from src.utils.stocks import FilmStock
@@ -93,7 +94,9 @@ def measure_colorimetry_audit(
 
     n_patches = len(patch_meta)
     in_rgb_strip = np.stack([p[2] for p in patch_meta], axis=0).astype(np.float32)[None, :, :]
-    actinic_patches = np.asarray(apply_actinic_spectral_lut(in_rgb_strip, tables))[0]
+    actinic_patches = np.asarray(
+        apply_actinic_spectral_lut(in_rgb_strip, tables, input_color_space="srgb")
+    )[0]
 
     neutral_actinic = actinic_patches[: len(neutral_exposures)]
     neutral_actinic_rel_spread = float(
@@ -128,10 +131,11 @@ def measure_colorimetry_audit(
         samples_per_pixel=samples_per_pixel,
         seed=seed,
     )
-    lin_disp_mx = apply_cmy_spectral_lut(cmy_mx, tables)
+    unclipped_disp_mx = apply_cmy_spectral_lut(cmy_mx, tables)
+    lin_disp_mx = gamut_map_linear_rgb(unclipped_disp_mx, color_space="srgb")
     cmy_strip = np.array(cmy_mx, dtype=np.float32, copy=True)
     lin_disp_strip = np.array(lin_disp_mx, dtype=np.float32, copy=True)
-    del cmy_mx, lin_disp_mx
+    del cmy_mx, unclipped_disp_mx, lin_disp_mx
     mx.clear_cache()
 
     srgb_strip = linear_to_srgb(lin_disp_strip)

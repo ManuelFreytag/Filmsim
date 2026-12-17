@@ -28,12 +28,23 @@ IMAGE_EXTENSIONS = {".tif", ".tiff", ".png", ".jpg", ".jpeg"}
 # stops of diffuse/specular highlight headroom for E-6 shoulder roll-off.
 DEFAULT_RAW_HEADROOM_GAIN = 1.50
 
+# Exact linear D65 sRGB -> linear D65 Rec.2020 matrix (row sums == 1.0) and Rec.2020 Y weights.
+_SRGB_TO_REC2020 = np.array(
+    [
+        [0.62745239, 0.32924848, 0.04329913],
+        [0.06910918, 0.91953108, 0.01135974],
+        [0.01639756, 0.08803014, 0.89557230],
+    ],
+    dtype=np.float32,
+)
+_REC2020_LUMA_WEIGHTS = (0.26272172, 0.67798928, 0.05928901)
+
 
 @dataclass(frozen=True)
 class LoadedScene:
-    """Linear scene-referred D65 sRGB radiance image (`0.18` = 18% middle gray)."""
+    """Linear scene-referred D65 Rec.2020 radiance image (`0.18` = 18% middle gray)."""
 
-    linear_srgb: np.ndarray
+    linear_rec2020: np.ndarray
     source_path: Path
     is_camera_raw: bool
     applied_gain: float
@@ -78,8 +89,21 @@ def _srgb_to_linear(encoded: np.ndarray) -> np.ndarray:
     ).astype(np.float32)
 
 
+def _srgb_to_rec2020(linear_srgb: np.ndarray) -> np.ndarray:
+    """Convert linear D65 sRGB radiance to wide-gamut linear D65 Rec.2020."""
+    return np.maximum(np.asarray(linear_srgb, dtype=np.float32) @ _SRGB_TO_REC2020.T, 0.0).astype(
+        np.float32
+    )
+
+
 def _decode_raw_with_rawpy(path: Path, wb_mode: WhiteBalanceMode = "as-shot") -> np.ndarray:
-    """Decode Bayer or Fujifilm 6x6 X-Trans RAW linearly in D65 sRGB via LibRaw."""
+    """Decode Bayer or Fujifilm 6x6 X-Trans RAW linearly in wide-gamut D65 Rec.2020 via LibRaw.
+
+    Uses `rawpy.ColorSpace.Rec2020`, which performs LibRaw's internal float `camera -> CIE XYZ
+    (D65) -> Rec.2020` projection before 16-bit quantization. This preserves out-of-sRGB and
+    out-of-P3 camera colors without `ColorSpace.sRGB` pre-clipping while avoiding the `uint16`
+    `Z = 1.08883 -> 1.0` white-highlight clipping artifact present in `ColorSpace.XYZ`.
+    """
     with rawpy.imread(str(path)) as raw:
         use_cam = wb_mode == "as-shot"
         use_auto = wb_mode == "auto"
@@ -93,7 +117,7 @@ def _decode_raw_with_rawpy(path: Path, wb_mode: WhiteBalanceMode = "as-shot") ->
             gamma=(1, 1),
             no_auto_bright=True,
             output_bps=16,
-            output_color=rawpy.ColorSpace.sRGB,
+            output_color=rawpy.ColorSpace.Rec2020,
             use_camera_wb=use_cam,
             use_auto_wb=use_auto,
             user_wb=user_wb,
@@ -116,15 +140,16 @@ def _decode_raw_with_macos_sips(path: Path) -> np.ndarray:
     norm = arr.astype(np.float32) / (65535.0 if arr.dtype == np.uint16 else 255.0)
     if norm.ndim == 3 and norm.shape[2] > 3:
         norm = norm[:, :, :3]
-    return _srgb_to_linear(norm)
+    return _srgb_to_rec2020(_srgb_to_linear(norm))
 
 
-def _compute_auto_exposure_gain(linear_srgb: np.ndarray, target_midgray: float = 0.16) -> float:
+def _compute_auto_exposure_gain(linear_rec2020: np.ndarray, target_midgray: float = 0.16) -> float:
     """Compute a center-weighted log-average exposure gain placing scene key at `target_midgray`."""
+    w_r, w_g, w_b = _REC2020_LUMA_WEIGHTS
     lum = (
-        0.2126 * linear_srgb[:, :, 0]
-        + 0.7152 * linear_srgb[:, :, 1]
-        + 0.0722 * linear_srgb[:, :, 2]
+        w_r * linear_rec2020[:, :, 0]
+        + w_g * linear_rec2020[:, :, 1]
+        + w_b * linear_rec2020[:, :, 2]
     )
     h, w = lum.shape
     yy = np.linspace(-1.0, 1.0, h, dtype=np.float32)[:, None]
@@ -148,7 +173,11 @@ def load_linear_scene(
     *,
     honor_fuji_dr: bool = True,
 ) -> LoadedScene:
-    """Load a camera RAW (.RAF/.DNG/etc.) or linear TIFF/image into linear D65 sRGB float32.
+    """Load a camera RAW (.RAF/.DNG/etc.) or linear TIFF/image into linear D65 Rec.2020 float32.
+
+    Camera RAWs decode directly into wide-gamut linear D65 Rec.2020 via LibRaw without sRGB
+    pre-clipping; standard sRGB TIFF/PNG/JPEG inputs are linearized and converted via the exact
+    D65 `sRGB -> Rec.2020` matrix.
 
     When `honor_fuji_dr=True` (default), inspects Fujifilm `.RAF` MakerNote/container tags and
     automatically restores `+1.0 EV` (`DR200`) or `+2.0 EV` (`DR400`) sensor underexposure so
@@ -183,17 +212,18 @@ def load_linear_scene(
     elif suffix in {".tif", ".tiff"}:
         arr = tifffile.imread(file_path)
         if arr.dtype in (np.float32, np.float64):
-            linear = arr.astype(np.float32)
+            linear_srgb = arr.astype(np.float32)
         elif arr.dtype == np.uint16:
-            linear = arr.astype(np.float32) / 65535.0
+            linear_srgb = arr.astype(np.float32) / 65535.0
         else:
-            linear = _srgb_to_linear(arr.astype(np.float32) / 255.0)
-        if linear.ndim == 3 and linear.shape[2] > 3:
-            linear = linear[:, :, :3]
+            linear_srgb = _srgb_to_linear(arr.astype(np.float32) / 255.0)
+        if linear_srgb.ndim == 3 and linear_srgb.shape[2] > 3:
+            linear_srgb = linear_srgb[:, :, :3]
+        linear = _srgb_to_rec2020(linear_srgb)
     else:
         with Image.open(file_path) as img:
             rgb = np.asarray(img.convert("RGB"), dtype=np.float32) / 255.0
-        linear = _srgb_to_linear(rgb)
+        linear = _srgb_to_rec2020(_srgb_to_linear(rgb))
 
     if max_dimension is not None and max(linear.shape[:2]) > max_dimension:
         h, w = linear.shape[:2]
@@ -214,7 +244,7 @@ def load_linear_scene(
 
     scaled = np.maximum(linear * gain, 0.0).astype(np.float32)
     return LoadedScene(
-        linear_srgb=scaled,
+        linear_rec2020=scaled,
         source_path=file_path,
         is_camera_raw=is_raw,
         applied_gain=gain,

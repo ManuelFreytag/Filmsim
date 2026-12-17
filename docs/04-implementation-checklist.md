@@ -47,22 +47,22 @@ flowchart TD
     Base --> P1["Phase 1 (P0): Measurement-First Verification Harness (WS-M)"]
     P1 --> E1["Phase 2A: Tabulated 36-Band Datasheet Curves (WS-E1)"]
     P1 --> E2["Phase 2B: Wide-Gamut Rec.2020 Spectral Path & Soft Gamut Map (WS-E2)"]
-    P1 --> E3["Phase 2C: True Poisson Crystal Counts & Per-Channel H&D Fit (WS-E3)"]
-    E1 --> E4["Phase 2D: E-6 Darkroom Controls (Push/Pull, Agitation, Scanner) (WS-E4)"]
+    P1 --> E3["Phase 2C: True Poisson Crystal Counts & photon_threshold (WS-E3)"]
+    E1 --> E4["Phase 2D: E-6 Darkroom Controls (Push/Pull, Agitation) & Cleanup (WS-E4)"]
     E2 --> E4
     E3 --> E4
     E4 --> Gate{"E-6 Quantitative Gate Passed?"}
-    Gate --> D1["Phase 3 (Deferred): C-41 / RA-4 / B&W, Tile Splatting, Desktop GUI"]
+    Gate --> D1["Phase 3 (Deferred): Per-Channel H&D, Scanner Readout, C-41/B&W, Splatting, GUI"]
 ```
 
 | Workstream | Priority | Primary Owned Files (Create / Edit Freely) | Shared Touchpoints (Additive Only) | Parallel Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | **WS-M: Measurement & Datasheet QA Harness** | **P0 (First)** | `benchmarks/reference_specs.yaml`, `src/benchmark/*`, `tests/test_sensitometry.py` | `benchmark` subcommand in `src/cli.py`, `SpectralDensitometer` in `src/physics/spectral.py` | Build first to establish quantitative baselines |
-| **WS-E1: Digitized 36-Band Datasheet Spectra** | **P1** | `stocks/provia_100f.yaml`, `stocks/velvia_50.yaml`, `tests/test_spectral_upsampling.py` | Tabulated curve loader in `src/utils/stocks.py` & `src/physics/spectral.py` | High color-fidelity payoff; run before WS-E3 fit |
+| **WS-E1: Digitized 36-Band Datasheet Spectra** | **P1** | `stocks/provia_100f.yaml`, `stocks/velvia_50.yaml`, `tests/test_spectral_upsampling.py` | Tabulated curve loader in `src/utils/stocks.py` & `src/physics/spectral.py` | High color-fidelity payoff |
 | **WS-E2: Wide-Gamut Rec.2020 Spectral & Gamut Path** | **P1** | `src/utils/raw_loader.py`, `src/physics/spectral.py`, `tests/test_raw_fuji.py` | `src/pipeline.py` / `src/utils/export.py` output encoding / P3 export flag | Coordinate with WS-E1 on `spectral.py` |
-| **WS-E3: True Poisson Crystals & Per-Channel H&D Fit** | **P1** | `src/physics/crystals.py`, `src/physics/chemistry.py`, `tests/test_pipeline.py` | Per-channel sublayer schema in `src/utils/stocks.py` & YAMLs | Best right after WS-M + WS-E1 |
-| **WS-E4: E-6 Darkroom Controls & Readout Polish** | **P2** | `src/physics/chemistry.py`, `src/cli.py` | `DevelopConfig` in `src/pipeline.py`, `src/utils/stocks.py` cleanup | Light touch after E1–E3 lock in core E-6 |
-| **Phase 3 (Deferred): C-41/B&W, Splatting, GUI** | **Deferred** | `c41_print.py`, `crystals_splat_metal.py`, `session.py`, `app.py` | — | Only start after E-6 passes WS-M datasheet gate |
+| **WS-E3: True Poisson Crystals & `photon_threshold`** | **P1** | `src/physics/crystals.py`, `src/physics/chemistry.py`, `tests/test_pipeline.py` | Crystal packing retune in `stocks/provia_100f.yaml` & `stocks/velvia_50.yaml` | Fixes shadow/midtone RMS variance & Provia/Velvia RMS ordering |
+| **WS-E4: E-6 Darkroom Controls & YAML Cleanup** | **P2** | `src/physics/chemistry.py`, `src/cli.py` | `DevelopConfig` in `src/pipeline.py`, unused YAML cleanup in `stocks/*.yaml` | Light touch after E1–E3 lock in core E-6 |
+| **Phase 3 (Deferred): Per-Channel H&D, Scanner, C-41/B&W, Splatting, GUI** | **Deferred** | `c41_print.py`, `crystals_splat_metal.py`, `session.py`, `app.py` | Per-channel sublayers in `stocks.py`, `--readout` LUT in `spectral.py` | Only start after E-6 passes WS-M datasheet gate |
 
 > **Contract Rule for Shared Files (`stocks.py`, `pipeline.py`, `cli.py`):**
 > All new dataclass fields on `FilmStock` or `DevelopConfig` **must have backwards-compatible defaults** so existing YAML files and tests continue passing without modification.
@@ -93,7 +93,7 @@ flowchart TD
   - **Why Biggest Bang:** Replaces synthetic dual-asymmetric Gaussian approximations with real digitized spectral sensitivity $S_{R,G,B}(\lambda)$, CMY dye extinction $\epsilon_{C,M,Y}(\lambda)$, and base+fog $D_{\min}(\lambda)$ tables from Fujifilm `AF3-036E` and `AF3-0221E2` (keeping Gaussian parameterization as a backwards-compatible fallback).
   - **Acceptance Criteria:** Tabulated 36-band curves load cleanly, pass neutral coupler balancing (`D=1.0` achromatic within `1e-4`), and `WS-M` ColorChecker output shows distinct Provia vs. Velvia spectral separation (deeper Velvia red/green separation and cobalt blues) directly from measured curves.
 
-- [ ] **WS-E2 — Wide-Gamut Ingest (`Rec.2020`), Wide-Gamut Jakob-Hanika LUT & Hue-Preserving Output Gamut Mapping**
+- [x] **WS-E2 — Wide-Gamut Ingest (`Rec.2020`), Wide-Gamut Jakob-Hanika LUT & Hue-Preserving Output Gamut Mapping**
   - **Files:** `src/utils/raw_loader.py`, `src/physics/spectral.py`, `src/pipeline.py`, `src/utils/export.py`, `src/cli.py`, `tests/test_raw_fuji.py`, `tests/test_spectral_upsampling.py`.
   - **Why Biggest Bang:** Currently `rawpy` decodes to `ColorSpace.sRGB` and clips wide-gamut camera colors *before* spectral upsampling, while final output hard-clips linear sRGB to `[0, 1]` (twisting hues on saturated Velvia slides).
   - **Implementation:**
@@ -101,20 +101,18 @@ flowchart TD
     2. Replace hard `[0, 1]` sRGB clipping in `pipeline.py` with smooth, hue-preserving chromaticity compression into sRGB for JPEG/standard TIFF, and add an optional `--color-space p3` flag for wide-gamut Display-P3 16-bit TIFF export.
   - **Acceptance Criteria:** Wide-gamut synthetic primaries outside sRGB (e.g., deep emerald/cyan/crimson) no longer clip prior to exposure or twist hue on output; neutral gray invariants remain exact; `WS-M` gamut-clipping audit improves measurably.
 
-- [ ] **WS-E3 — True Spatial Poisson Crystal Counts & Per-Channel Emergent H&D Fitting**
-  - **Files:** `src/physics/crystals.py`, `src/physics/chemistry.py`, `src/utils/stocks.py`, `stocks/provia_100f.yaml`, `stocks/velvia_50.yaml`, `tests/test_pipeline.py`, `tests/test_sensitometry.py`.
-  - **Why Biggest Bang:** Fixes two core physical approximations in the crystal engine:
-    1. **True Poisson cell counts:** Replace deterministic fixed `n_cryst` per cell with a deterministic per-cell `Poisson(lambda)` count draw in Metal (restoring authentic low-frequency grain variance and Newson et al. 2017 Poisson statistics), and wire `photon_threshold` from YAML instead of hardcoding `4`.
-    2. **Per-channel sub-layer H&D fitting:** Allow optional per-channel (`red` / `green` / `blue`) sub-layer weights/sensitivities in `CrystalSpec`, and fit them offline against Fujifilm's published R/G/B H&D curves so emergent crystal statistics match real toe/gamma/shoulder shapes and subtle channel crossover without adding empirical curve LUTs.
-    3. *(Verify via `WS-M`)* Evaluate whether bilinear exposure sampling at crystal position `(gx, gy)` improves `--microscope` edge fidelity without regressing full-frame speed.
-  - **Acceptance Criteria:** `WS-M` confirms Provia 100F lands near datasheet `RMS ≈ 8` (`D_max ≈ 3.55`) and Velvia 50 near `RMS ≈ 9` (`D_max ≈ 3.80`), with per-channel H&D RMSE against digitized datasheet curves documented in `output/sensitometry_report.md`.
+- [ ] **WS-E3 — True Spatial Poisson Crystal Counts & `photon_threshold` Wiring**
+  - **Files:** `src/physics/crystals.py`, `src/physics/chemistry.py`, `stocks/provia_100f.yaml`, `stocks/velvia_50.yaml`, `tests/test_pipeline.py`, `tests/test_sensitometry.py`.
+  - **Why Biggest Bang:** Fixes the remaining core statistical approximation in the crystal engine:
+    1. **True Poisson cell counts:** Replace deterministic fixed `n_cryst` per cell with a deterministic per-cell `Poisson(lambda)` count draw in Metal (restoring authentic low-frequency grain variance, shadow grain structure, and Newson et al. 2017 Poisson statistics), and calibrate Velvia/Provia crystal packing density against ISO 10508 RMS targets.
+    2. **Wire `photon_threshold`:** Consume `stock.crystals.photon_threshold` from YAML in both `crystals.py` (Metal kernel) and `chemistry.py` instead of hardcoding `4`.
+  - **Acceptance Criteria:** `WS-M` confirms Provia 100F lands near datasheet `RMS ≈ 8` (`D_max ≈ 3.55`) and Velvia 50 near `RMS ≈ 9` (`D_max ≈ 3.80`, strictly above Provia 100F), with Selwyn format scaling and neutral invariants preserved.
 
-- [ ] **WS-E4 — E-6 Darkroom Controls & Readout Polish (Zero Scope Bloat)**
-  - **Files:** `src/physics/chemistry.py`, `src/physics/spectral.py`, `src/utils/stocks.py`, `src/pipeline.py`, `src/cli.py`.
+- [ ] **WS-E4 — E-6 Darkroom Controls (`--push`, `--agitation`) & Schema Cleanup**
+  - **Files:** `src/physics/chemistry.py`, `src/pipeline.py`, `src/cli.py`, `stocks/provia_100f.yaml`, `stocks/velvia_50.yaml`, `tests/test_pipeline.py`, `tests/test_sensitometry.py`.
   - **Implementation:**
     1. Expose existing 2D PDE parameters as physical darkroom CLI controls: `--push` (`-1.0` to `+2.0` stops modulating First-Dev time/exhaustion) and `--agitation` (`rotary` / `intermittent` / `stand` modulating `agitation_rate` for subtle vs. pronounced Mackie-line micro-contrast).
-    2. Add optional `--readout lightbox|scanner` mode (D55 lightbox vs. narrowband Frontier/Noritsu LED film scanner readout via Stage 6 3D LUT—zero change to Stages 1–5).
-    3. Clean up unused YAML config (`display_gamma_adaptation` either wired cleanly for dark-surround projection adaptation or removed from stock schema).
+    2. Remove unused `display_gamma_adaptation` key from `stocks/*.yaml` (dead config currently ignored by `stocks.py`).
   - **Acceptance Criteria:** `--push +1` increases effective speed/contrast measurably in `WS-M`; `--agitation stand` measurably boosts `5–15 cy/mm` slanted-edge MTF overshoot without shifting neutral mid-gray; all tests pass.
 
 ---
@@ -123,6 +121,10 @@ flowchart TD
 
 Keep these workstreams out of active implementation until `provia_100f` and `velvia_50` pass `WS-M` + `WS-E1..E4`:
 
+- [ ] **Deferred — Per-Channel Sub-Layer Emergent H&D Fitting (`crystals.py`, `chemistry.py`, `stocks.py`)**
+  - Optional per-channel (`red` / `green` / `blue`) sub-layer weights/sensitivities in `CrystalSpec` and offline fitting against digitized R/G/B H&D curves (most valuable once expanding to C-41 color negatives with intentional channel crossover; Provia/Velvia already track datasheets within `< 0.09 OD`).
+- [ ] **Deferred — Frontier/Noritsu Narrowband LED Scanner Readout (`--readout lightbox|scanner` in `spectral.py`, `pipeline.py`, `cli.py`)**
+  - Optional Stage 6 3D LUT readout mode swapping broad D55 lightbox + CIE CMFs for narrowband Frontier/Noritsu RGB LED film-scanner spectra (zero change to Stages 1–5).
 - [ ] **Deferred — C-41 Color Negative (+ RA-4 Paper) & B&W Acros II (`c41_print.py`, `superia_400`, `pro_400h`, `reala_100`, `acros_100_ii`)**
   - Forward crystal development (`u.w < p_dev`), DIR couplers in color developer, orange colored-coupler mask + Fujicolor Crystal Archive RA-4 two-stage spectral cascade, Fujifilm 4th cyan-sensitive layer, and B&W metallic silver Boolean disk occlusion mode.
 - [ ] **Deferred — Metal Shared-Memory Tile Splatting & `DarkroomSession` Cache (`crystals_splat_metal.py`, `session.py`)**

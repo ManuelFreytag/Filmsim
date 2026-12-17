@@ -154,6 +154,9 @@ def test_colorimetry_audit_neutral_axis_and_velvia_chroma() -> None:
     assert 0.38 <= float(np.mean(p_col.midgray_srgb)) <= 0.56
     assert 0.0 <= p_col.colorchecker_gamut_clip_rate <= 1.0
     assert 0.0 <= p_col.primary_gamut_clip_rate <= 1.0
+    # Smooth CIE Lab hue-preserving gamut compression eliminates sRGB clipping hue twists
+    assert p_col.primary_max_clipping_hue_twist_deg < 0.5
+    assert v_col.primary_max_clipping_hue_twist_deg < 0.5
 
     # Velvia 50 must produce stronger ColorChecker chroma and deeper Cobalt Blue / Vivid Red
     assert v_col.colorchecker_mean_chroma_ratio > p_col.colorchecker_mean_chroma_ratio + 0.10
