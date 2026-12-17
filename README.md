@@ -1,17 +1,6 @@
-# filmsim — Physics-Based Silver-Halide & Fujichrome E-6 Simulator (MLX / Metal)
+# filmsim — Physics-Based Analog Film Simulator
 
-Local desktop Proof of Concept inspired by [AaronFilm](https://www.aanalog.co/products/#aaronfilm), `spektrafilm`, `Filmulator`, and Newson et al. (2017). Instead of tone curves and digital grain overlays, `filmsim` simulates **14–15 billion procedural silver-halide ($\text{AgBrI}$) microcrystals** per 35mm frame on Apple Silicon GPUs via **Apple MLX + inline JIT Metal kernels (`mx.fast.metal_kernel`)**.
-
-## Why Physics Instead of a Lightroom Preset?
-
-Lightroom presets and in-camera film simulations are a look **painted on top** of a digital photo: a tone curve for contrast, HSL/LUT adjustments for color, and a uniform noise layer for grain. Each trait is faked independently, which often breaks down when you push exposure, shoot into bright highlights, or zoom in.
-
-On real film, none of those qualities are separate—they are **side effects of the same physical material**:
-- Grain isn't sprinkled on top of the image; the image *is* made of microscopic dye clouds.
-- Highlights don't roll off because of a curve; they roll off because all the silver crystals in that spot have been used up.
-- Velvia's punchy colors aren't a saturation slider; they happen because developer byproducts released in one color layer drift into neighboring layers and suppress them.
-
-`filmsim` treats your linear RAW file as light hitting a virtual strip of real film calibrated to Fujifilm datasheets and develops it in a virtual chemical tank—so grain size, highlight roll-off, color separation, and micro-contrast **emerge** naturally across exposures and film formats (35mm, medium format, etc.).
+Local desktop Proof of Concept inspired by [AaronFilm](https://www.aanalog.co/products/#aaronfilm), [Spektrafilm](https://github.com/andreavolpato/spektrafilm), [Filmulator](https://github.com/CarVac/filmulator-gui), and Newson et al. (2017). Instead of tone curves and digital grain overlays, `filmsim` simulates **16–23 billion procedural silver-halide ($\text{AgBrI}$) microcrystals** per 35mm frame on Apple Silicon GPUs via **Apple MLX + inline JIT Metal kernels (`mx.fast.metal_kernel`)**.
 
 ## How a Photo Moves Through the Virtual Darkroom
 
@@ -85,10 +74,14 @@ uv run filmsim develop samples/overcast.RAF --stock provia_100f --ev +0.3
 # 5. Auto-meter tricky or dark RAWs to middle gray
 uv run filmsim develop samples/underexposed.RAF --stock provia_100f --auto-exposure
 
-# 6. Archival 16-bit print master (higher crystal sampling, TIFF only)
-uv run filmsim develop samples/hero.RAF --stock velvia_50 --format 645 --samples 24 --no-jpg
+# 6. E-6 push/pull processing & stand agitation for punchier contrast and Mackie-line edge pop
+uv run filmsim develop samples/dusk.RAF --stock provia_100f --push +1 --agitation intermittent
+uv run filmsim develop samples/architecture.RAF --stock provia_100f --agitation stand
 
-# 7. Inspect individual CMY dye clouds at a specific spot in your photo (normalized x,y in 0..1)
+# 7. Archival wide-gamut Display-P3 16-bit print master (higher crystal sampling, TIFF only)
+uv run filmsim develop samples/hero.RAF --stock velvia_50 --format 645 --color-space p3 --samples 24 --no-jpg
+
+# 8. Inspect individual CMY dye clouds at a specific spot in your photo (normalized x,y in 0..1)
 uv run filmsim develop samples/DSCF0001.RAF --stock provia_100f --microscope --microscope-xy 0.5,0.4
 ```
 
@@ -99,14 +92,60 @@ uv run filmsim develop samples/DSCF0001.RAF --stock provia_100f --microscope --m
 | `--stock` | `provia_100f` | Stock to develop (`provia_100f`, `velvia_50`, comma-separated list, or `all`). |
 | `--format` | `35mm` | Physical film gate size (`apsc`, `35mm`, `645`). Larger formats shrink crystal/grain size relative to the frame and increase perceived micro-detail. |
 | `--ev` | `0.0` | Exposure compensation in stops (e.g., `-0.3`, `+0.5`). Essential on slide film to protect highlights or open shadows. |
+| `--push` | `0.0` | E-6 First-Developer push/pull in stops (`-1.0` to `+2.0`). Pushing (`+1`, `+2`) extends First-Dev time to lift effective speed and steepen slide contrast; pulling (`-1`) softens contrast. Also supported on `filmsim benchmark`. |
+| `--agitation` | `rotary` | E-6 First-Developer agitation regime: `rotary` (continuous lab agitation, subtle acutance), `intermittent` (hand-tank inversion), or `stand` (minimal replenishment for pronounced Mackie-line border micro-contrast with unchanged mid-gray). Also supported on `filmsim benchmark`. |
 | `--wb` | `as-shot` | White balance mode: `as-shot` (uses camera WB), `daylight` (fixed 5500K emulsion balance that preserves natural warm sunset/tungsten or cool shade casts), or `auto` (grey-world). |
 | `--auto-exposure` | off | Auto-meters the frame's geometric mean to middle gray—handy when batch-developing unevenly exposed RAWs. |
 | `--no-fuji-dr` | off | By default, Fujifilm `DR200`/`DR400` `.RAF` underexposure is automatically restored (+1/+2 EV); pass this flag to keep raw sensor brightness as-is. |
+| `--color-space` | `srgb` | Output display gamut with embedded ICC profile: `srgb` (smooth hue-preserving gamut compression) or `p3` (wide-gamut Display-P3 16-bit TIFF/JPEG). |
 | `--max-dim` | full res | Caps the long edge in pixels (e.g., `2000`) for quick preview renders before committing to a full-resolution run. |
 | `--samples` | `12` | Sub-pixel Monte Carlo rays per pixel in the Metal crystal kernel. Use `4`–`6` for fast drafts or `24`+ for ultra-clean print masters. |
 | `--microscope` / `--microscope-xy` | off / `0.5,0.5` | Also saves a 0.14 µm/px Grain Microscope PNG centered at normalized `x,y` coordinates in `0..1`. |
 | `--no-tiff` / `--no-jpg` | both on | Skip 16-bit TIFF (faster & smaller during previews) or skip JPEG (when exporting print/edit masters only). |
 | `--out` | `output` | Output directory for developed files. |
+
+## FAQ
+
+<details>
+<summary><strong>Why physics instead of a Lightroom preset?</strong></summary>
+
+Lightroom presets and in-camera film simulations are a look **painted on top** of a digital photo: a tone curve for contrast, HSL/LUT adjustments for color, and a uniform noise layer for grain. Each trait is faked independently, which often breaks down when you push exposure, shoot into bright highlights, or zoom in.
+
+On real film, none of those qualities are separate—they are **side effects of the same physical material**:
+- Grain isn't sprinkled on top of the image; the image *is* made of microscopic dye clouds.
+- Highlights don't roll off because of a curve; they roll off because all the silver crystals in that spot have been used up.
+- Velvia's punchy colors aren't a saturation slider; they happen because developer byproducts released in one color layer drift into neighboring layers and suppress them.
+
+`filmsim` treats your linear RAW file as light hitting a virtual strip of real film calibrated to Fujifilm datasheets and develops it in a virtual chemical tank—so grain size, highlight roll-off, color separation, and micro-contrast **emerge** naturally across exposures and film formats (35mm, medium format, etc.).
+
+</details>
+
+<details>
+<summary><strong>What is AaronFilm, and how does it relate to <code>filmsim</code>?</strong></summary>
+
+[AaronFilm](https://www.aanalog.co/products/#aaronfilm) (by Aanalog) is a physics-based iOS camera and darkroom app that simulates ~14.7 billion silver-halide crystals on iPhone RAW/ProRAW files, featuring tungsten-inspired stocks (like *Liminal 640T*) and a built-in **Grain Microscope**.
+
+`filmsim` is directly inspired by AaronFilm's crystal-level simulation and Grain Microscope, bringing that approach to desktop Apple Silicon Macs with full 36-band spectral physics, 9 emulsion sub-layers, 2D chemical diffusion, and datasheet-calibrated Fujichrome E-6 slide stocks.
+
+</details>
+
+<details>
+<summary><strong>What is Spektrafilm, and how does it relate to <code>filmsim</code>?</strong></summary>
+
+[Spektrafilm](https://github.com/andreavolpato/spektrafilm) (created by Andrea Volpato, formerly `agx-emulsion`) is an open-source, physically based spectral film simulator with integrations for DaVinci Resolve (OFX), Darktable, and the web app Negs. It models manufacturer spectral sensitivity curves, dye couplers, halation, and negative-to-print darkroom pipelines from scratch.
+
+While Spektrafilm focuses on spectral color-negative and darkroom print workflows with statistical grain, `filmsim` pairs spectral datasheet modeling with procedural per-crystal Monte Carlo dye-cloud rendering and 2D reaction-diffusion chemistry, currently focused on E-6 color reversal (slide) emulsions.
+
+</details>
+
+<details>
+<summary><strong>What is Filmulator, and how does it relate to <code>filmsim</code>?</strong></summary>
+
+[Filmulator](https://github.com/CarVac/filmulator-gui) is a free, open-source RAW photo editor that simulates the chemical development of film—specifically how developer diffuses through the emulsion and becomes locally exhausted (similar to stand development)—producing natural highlight compression and crisp local edge contrast without manual masking.
+
+`filmsim` draws directly on Filmulator's 2D reaction-diffusion chemistry for its First Developer adjacency effects (Mackie lines / "3D pop") and combines it with spectral color modeling, optical halation, and crystal-level CMY dye-cloud simulation.
+
+</details>
 
 ## Documentation & Multi-Agent Roadmap
 
