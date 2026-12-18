@@ -52,7 +52,7 @@ flowchart TD
     E2 --> E4
     E3 --> E4
     E4 --> Gate{"E-6 Quantitative Gate Passed?"}
-    Gate --> D1["Phase 3 (Deferred): Per-Channel H&D, Scanner Readout, C-41/B&W, Splatting, GUI"]
+    Gate --> D1["Phase 3 (Deferred): Data-Driven Spectral Upsampling, Per-Channel H&D, Scanner Readout, C-41/B&W, Splatting, GUI"]
 ```
 
 | Workstream | Priority | Primary Owned Files (Create / Edit Freely) | Shared Touchpoints (Additive Only) | Parallel Notes |
@@ -62,7 +62,7 @@ flowchart TD
 | **WS-E2: Wide-Gamut Rec.2020 Spectral & Gamut Path** | **P1** | `src/utils/raw_loader.py`, `src/physics/spectral.py`, `tests/test_raw_fuji.py` | `src/pipeline.py` / `src/utils/export.py` output encoding / P3 export flag | Coordinate with WS-E1 on `spectral.py` |
 | **WS-E3: True Poisson Crystals & `photon_threshold`** | **P1** | `src/physics/crystals.py`, `src/physics/chemistry.py`, `tests/test_pipeline.py` | Crystal packing retune in `stocks/provia_100f.yaml` & `stocks/velvia_50.yaml` | Fixes shadow/midtone RMS variance & Provia/Velvia RMS ordering |
 | **WS-E4: E-6 Darkroom Controls & YAML Cleanup** | **P2** | `src/physics/chemistry.py`, `src/cli.py` | `DevelopConfig` in `src/pipeline.py`, unused YAML cleanup in `stocks/*.yaml` | Light touch after E1–E3 lock in core E-6 |
-| **Phase 3 (Deferred): Per-Channel H&D, Scanner, C-41/B&W, Splatting, GUI** | **Deferred** | `c41_print.py`, `crystals_splat_metal.py`, `session.py`, `app.py` | Per-channel sublayers in `stocks.py`, `--readout` LUT in `spectral.py` | Only start after E-6 passes WS-M datasheet gate |
+| **Phase 3 (Deferred): Spectral Upsampling, Per-Channel H&D, Scanner, C-41/B&W, Splatting, GUI** | **Deferred** | `c41_print.py`, `crystals_splat_metal.py`, `session.py`, `app.py` | `--upsampler` Stage 1 LUT & `--readout` Stage 6 LUT in `spectral.py`, per-channel sublayers in `stocks.py` | Only start after E-6 passes WS-M datasheet gate |
 
 > **Contract Rule for Shared Files (`stocks.py`, `pipeline.py`, `cli.py`):**
 > All new dataclass fields on `FilmStock` or `DevelopConfig` **must have backwards-compatible defaults** so existing YAML files and tests continue passing without modification.
@@ -121,6 +121,8 @@ flowchart TD
 
 Keep these workstreams out of active implementation until `provia_100f` and `velvia_50` pass `WS-M` + `WS-E1..E4`:
 
+- [ ] **Deferred — Data-Driven Natural-Spectra Upsampling (`--upsampler jakob2019|natural` in `spectral.py`, `pipeline.py`, `cli.py`, `src/benchmark/colorimetry.py`)**
+  - Add an optional Stage 1 upsampler trained/fitted against measured real-world reflectance datasets (inspired by Spektrafilm’s `arctic2026` approach: ColorChecker, NIST human skin capturing the ~550–570 nm hemoglobin dip, natural foliage/chlorophyll red-edge spectra, and realistic lens UV/IR roll-off) as a clean drop-in replacement for the purely mathematical Jakob & Hanika (2019) smoothness prior. Swaps only the pre-baked $64^3$ `rgb_to_actinic_lut` (preserving exact neutral `R == G == B` and unbounded HDR scaling, zero change to Stages 2–6), validated in `WS-M` by comparing upsampled vs. direct ground-truth 36-band actinic exposure and $\Delta E_{00}$ on measured skin, foliage, and ColorChecker spectra.
 - [ ] **Deferred — Per-Channel Sub-Layer Emergent H&D Fitting (`crystals.py`, `chemistry.py`, `stocks.py`)**
   - Optional per-channel (`red` / `green` / `blue`) sub-layer weights/sensitivities in `CrystalSpec` and offline fitting against digitized R/G/B H&D curves (most valuable once expanding to C-41 color negatives with intentional channel crossover; Provia/Velvia already track datasheets within `< 0.09 OD`).
 - [ ] **Deferred — Frontier/Noritsu Narrowband LED Scanner Readout (`--readout lightbox|scanner` in `spectral.py`, `pipeline.py`, `cli.py`)**
