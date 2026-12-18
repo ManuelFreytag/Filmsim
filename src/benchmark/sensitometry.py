@@ -15,11 +15,8 @@ from src.benchmark.specs import (
 )
 from src.physics.chemistry import AgitationMode, solve_e6_first_developer_chemistry
 from src.physics.crystals import CalibratedCrystalParams, simulate_crystals_and_dye_clouds
-from src.physics.spectral import (
-    SpectralTables,
-    apply_actinic_spectral_lut,
-    build_spectral_densitometer,
-)
+from src.physics.lightbox import LightboxTables, build_spectral_densitometer
+from src.physics.spectral import SpectralTables, apply_actinic_spectral_lut
 from src.utils.stocks import FILM_FORMATS_MM, FilmStock
 
 # Reference 18% middle-gray linear scene exposure anchored to log10_h = 0.0 (0 EV)
@@ -35,7 +32,7 @@ def solve_uniform_chemistry(
     push_stops: float = 0.0,
     agitation: AgitationMode = "rotary",
 ) -> tuple[float, np.ndarray]:
-    """Evaluate Stage 4 uniform-field chemistry through the real PDE solver on an 8x8 patch."""
+    """Evaluate Stage 3 uniform-field chemistry through the real PDE solver on an 8x8 patch."""
     patch = mx.array(np.broadcast_to(np.asarray(actinic_rgb, dtype=np.float32), (8, 8, 3)).copy())
     dev_map, inh_map = solve_e6_first_developer_chemistry(
         patch,
@@ -78,6 +75,7 @@ def invert_hd_density_to_exposure(
 def measure_hd_curve(
     stock: FilmStock,
     tables: SpectralTables,
+    lightbox_tables: LightboxTables,
     calibrated: CalibratedCrystalParams,
     n_steps: int = 41,
     log10_h_min: float = -3.0,
@@ -90,11 +88,11 @@ def measure_hd_curve(
 ) -> HDCharacteristicResult:
     """Expose a 41-step virtual sensitometer wedge and measure per-channel and visual H&D curves.
 
-    Evaluates each step under uniform Stage 1 spectral upsampling and isolated Stage 4 chemistry
+    Evaluates each step under uniform Stage 1 spectral upsampling and isolated Stage 3 chemistry
     (no inter-step edge bleed), then batches all steps into one Metal crystal dispatch at 35mm
     pitch (`5.76 um/px`).
     """
-    densitometer = build_spectral_densitometer(stock, tables)
+    densitometer = build_spectral_densitometer(stock, lightbox_tables)
     log10_h = np.linspace(log10_h_min, log10_h_max, n_steps, dtype=np.float64)
     exposures = MIDGRAY_EXPOSURE * np.power(10.0, log10_h)
     ev_relative = log10_h / LOG10_2
@@ -218,7 +216,7 @@ def circular_aperture_kernel(diameter_um: float, pixel_pitch_um: float) -> np.nd
 
 def measure_iso10508_granularity(
     stock: FilmStock,
-    tables: SpectralTables,
+    lightbox_tables: LightboxTables,
     calibrated: CalibratedCrystalParams,
     exposure_at_net_d1: float,
     sample_pitch_um: float = 0.25,
@@ -237,7 +235,7 @@ def measure_iso10508_granularity(
     convolves Beer-Lambert visual transmittance with a circular aperture via 2D FFT, and reports
     `RMS = 1000 * sigma_D` alongside Selwyn format scaling across `apsc`, `35mm`, and `645`.
     """
-    densitometer = build_spectral_densitometer(stock, tables)
+    densitometer = build_spectral_densitometer(stock, lightbox_tables)
 
     exp_d1 = float(exposure_at_net_d1)
     probe_px = 256

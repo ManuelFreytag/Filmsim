@@ -12,12 +12,9 @@ from src.benchmark.sensitometry import invert_hd_density_to_exposure
 from src.benchmark.specs import HDCharacteristicResult, SlantedEdgeMTFResult
 from src.physics.chemistry import AgitationMode, solve_e6_first_developer_chemistry
 from src.physics.crystals import CalibratedCrystalParams, simulate_crystals_and_dye_clouds
+from src.physics.lightbox import LightboxTables, build_spectral_densitometer
 from src.physics.optics import apply_emulsion_optics
-from src.physics.spectral import (
-    SpectralTables,
-    apply_actinic_spectral_lut,
-    build_spectral_densitometer,
-)
+from src.physics.spectral import SpectralTables, apply_actinic_spectral_lut
 from src.utils.stocks import FilmStock
 
 
@@ -30,9 +27,9 @@ def _compute_slanted_edge_mtf_1d(
     half_span_um: float = 180.0,
 ) -> np.ndarray:
     """Compute ISO 12233 4x-oversampled slanted-edge MTF from an effective-exposure image."""
-    h, w = eff_exposure.shape
-    margin_y = max(16, h // 10)
-    roi = np.asarray(eff_exposure[margin_y : h - margin_y, :], dtype=np.float64)
+    height, width = eff_exposure.shape
+    margin_y = max(16, height // 10)
+    roi = np.asarray(eff_exposure[margin_y : height - margin_y, :], dtype=np.float64)
     rh, rw = roi.shape
 
     c_mid = rw // 2
@@ -123,6 +120,7 @@ def _analytical_optics_mtf(stock: FilmStock, freqs_cymm: np.ndarray) -> np.ndarr
 def measure_slanted_edge_mtf(
     stock: FilmStock,
     tables: SpectralTables,
+    lightbox_tables: LightboxTables,
     calibrated: CalibratedCrystalParams,
     hd: HDCharacteristicResult,
     pixel_pitch_um: float = 3.0,
@@ -138,10 +136,10 @@ def measure_slanted_edge_mtf(
     """Measure ISO 12233 slanted-edge MTF (1-120 cy/mm) and optics energy conservation.
 
     Exposes a 4:1 contrast slanted edge (`0.09` vs `0.36`, +/-1 EV around midgray) through
-    Stages 1 -> 2 -> 4 -> 3/5, inverts optical density through the measured H&D curve back to
+    Stages 1 -> 2 -> 3 -> 4, inverts optical density through the measured H&D curve back to
     effective exposure, and averages `crystal_realizations` in transmittance (slit integration).
     """
-    densitometer = build_spectral_densitometer(stock, tables)
+    densitometer = build_spectral_densitometer(stock, lightbox_tables)
 
     uniform_probe = mx.full((64, 64, 3), 0.42, dtype=mx.float32)
     uniform_out = apply_emulsion_optics(uniform_probe, stock.optics, pixel_pitch_um=pixel_pitch_um)

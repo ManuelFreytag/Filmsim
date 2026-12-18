@@ -22,14 +22,17 @@ from src.benchmark.specs import (
 from src.benchmark.synthetic_target import COLORCHECKER_24_LINEAR_SRGB
 from src.physics.chemistry import AgitationMode
 from src.physics.crystals import CalibratedCrystalParams, simulate_crystals_and_dye_clouds
+from src.physics.lightbox import (
+    LightboxTables,
+    apply_cmy_spectral_lut,
+    build_spectral_densitometer,
+    gamut_map_linear_rgb,
+)
 from src.physics.spectral import (
     D65_WHITE_XYZ,
     SRGB_TO_XYZ_D65,
     SpectralTables,
     apply_actinic_spectral_lut,
-    apply_cmy_spectral_lut,
-    build_spectral_densitometer,
-    gamut_map_linear_rgb,
 )
 from src.utils.export import linear_to_srgb
 from src.utils.stocks import FilmStock
@@ -64,6 +67,7 @@ def _signed_hue_diff_deg(lab_ref: np.ndarray, lab_test: np.ndarray) -> float:
 def measure_colorimetry_audit(
     stock: FilmStock,
     tables: SpectralTables,
+    lightbox_tables: LightboxTables,
     calibrated: CalibratedCrystalParams,
     specs: ReferenceSpecs | None = None,
     patch_px: int = 48,
@@ -74,12 +78,12 @@ def measure_colorimetry_audit(
 ) -> ColorimetryAuditResult:
     """Audit neutral-axis achromaticity, 24-patch ColorChecker response, and gamut clipping.
 
-    Evaluates every patch with isolated uniform Stage 4 inter-image chemistry (IIE) so saturated
+    Evaluates every patch with isolated uniform Stage 3 inter-image chemistry (IIE) so saturated
     patches express authentic cross-layer iodide color separation without adjacent-patch bleed,
     and compares exact unclipped Beer-Lambert slide colorimetry against hard-clipped sRGB output.
     """
     ref_specs = specs if specs is not None else load_reference_specs()
-    densitometer = build_spectral_densitometer(stock, tables)
+    densitometer = build_spectral_densitometer(stock, lightbox_tables)
 
     neutral_evs = np.linspace(-3.5, 2.5, 15, dtype=np.float64)
     neutral_exposures = MIDGRAY_EXPOSURE * np.power(2.0, neutral_evs)
@@ -139,7 +143,7 @@ def measure_colorimetry_audit(
         samples_per_pixel=samples_per_pixel,
         seed=seed,
     )
-    unclipped_disp_mx = apply_cmy_spectral_lut(cmy_mx, tables)
+    unclipped_disp_mx = apply_cmy_spectral_lut(cmy_mx, lightbox_tables)
     lin_disp_mx = gamut_map_linear_rgb(unclipped_disp_mx, color_space="srgb")
     cmy_strip = np.array(cmy_mx, dtype=np.float32, copy=True)
     lin_disp_strip = np.array(lin_disp_mx, dtype=np.float32, copy=True)

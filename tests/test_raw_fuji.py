@@ -11,7 +11,8 @@ import pytest
 import rawpy
 
 from src.cli import build_parser
-from src.physics.spectral import REC2020_TO_SRGB, validate_output_color_space
+from src.physics.lightbox import validate_output_color_space
+from src.physics.spectral import REC2020_TO_SRGB
 from src.utils.exif_fuji import FUJI_MAKERNOTE_MAGIC, RAF_MAGIC, parse_fuji_raf_metadata
 from src.utils.raw_loader import DEFAULT_RAW_HEADROOM_GAIN, load_linear_scene, validate_wb_mode
 
