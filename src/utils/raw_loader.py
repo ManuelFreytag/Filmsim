@@ -151,9 +151,9 @@ def _compute_auto_exposure_gain(linear_rec2020: np.ndarray, target_midgray: floa
         + w_g * linear_rec2020[:, :, 1]
         + w_b * linear_rec2020[:, :, 2]
     )
-    h, w = lum.shape
-    yy = np.linspace(-1.0, 1.0, h, dtype=np.float32)[:, None]
-    xx = np.linspace(-1.0, 1.0, w, dtype=np.float32)[None, :]
+    height, width = lum.shape
+    yy = np.linspace(-1.0, 1.0, height, dtype=np.float32)[:, None]
+    xx = np.linspace(-1.0, 1.0, width, dtype=np.float32)[None, :]
     weights = np.exp(-0.75 * (xx * xx + yy * yy))
 
     valid = (lum > 1e-4) & (lum < np.percentile(lum, 98.5) + 1e-3)
@@ -226,12 +226,12 @@ def load_linear_scene(
         linear = _srgb_to_rec2020(_srgb_to_linear(rgb))
 
     if max_dimension is not None and max(linear.shape[:2]) > max_dimension:
-        h, w = linear.shape[:2]
-        scale = max_dimension / float(max(h, w))
-        new_w, new_h = max(1, round(w * scale)), max(1, round(h * scale))
+        height, width = linear.shape[:2]
+        scale = max_dimension / float(max(height, width))
+        new_width, new_height = max(1, round(width * scale)), max(1, round(height * scale))
         pil_channels = [
             Image.fromarray(linear[:, :, ch], mode="F").resize(
-                (new_w, new_h), Image.Resampling.BILINEAR
+                (new_width, new_height), Image.Resampling.BILINEAR
             )
             for ch in range(3)
         ]

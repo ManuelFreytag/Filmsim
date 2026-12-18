@@ -23,10 +23,12 @@ def _reflect_indices(start: int, length: int, size: int) -> np.ndarray:
     return np.where(folded < size, folded, period - folded).astype(np.int32)
 
 
-def _build_otf(ph: int, pw: int, optics: OpticsSpec, pixel_pitch_um: float) -> mx.array:
+def _build_otf(
+    padded_height: int, padded_width: int, optics: OpticsSpec, pixel_pitch_um: float
+) -> mx.array:
     """Build the 3-channel 2D real-FFT optical transfer function (Mie MTF + base halation)."""
-    fy = np.fft.fftfreq(ph, d=pixel_pitch_um).astype(np.float32)[:, None]
-    fx = np.fft.rfftfreq(pw, d=pixel_pitch_um).astype(np.float32)[None, :]
+    fy = np.fft.fftfreq(padded_height, d=pixel_pitch_um).astype(np.float32)[:, None]
+    fx = np.fft.rfftfreq(padded_width, d=pixel_pitch_um).astype(np.float32)[None, :]
     f2 = fx * fx + fy * fy
 
     two_pi_sq = 2.0 * (math.pi**2)
@@ -63,7 +65,7 @@ def apply_emulsion_optics(
     native Metal Stockham FFTs rather than falling back to multi-gigabyte Bluestein chirp-Z
     buffers when frame dimensions exceed 4096.
     """
-    h, w, _ = actinic_exposure.shape
+    height, width, _ = actinic_exposure.shape
 
     max_hal_px = max(optics.halation_radius_um) / max(pixel_pitch_um, 1e-3)
     halo = int(min(256, max(32, round(max_hal_px * 4.5))))
@@ -72,40 +74,46 @@ def apply_emulsion_optics(
     otf_cache: dict[tuple[int, int], mx.array] = {}
     out_rows: list[mx.array] = []
 
-    for y0 in range(0, h, core_step):
-        y1 = min(y0 + core_step, h)
-        out_h = y1 - y0
-        ph = next_fast_len(out_h + 2 * halo, real=True)
-        ry = _reflect_indices(y0 - halo, ph, h)
-        y_in_bounds = (y0 - halo >= 0) and (y0 - halo + ph <= h)
+    for y0 in range(0, height, core_step):
+        y1 = min(y0 + core_step, height)
+        out_height = y1 - y0
+        padded_height = next_fast_len(out_height + 2 * halo, real=True)
+        ry = _reflect_indices(y0 - halo, padded_height, height)
+        y_in_bounds = (y0 - halo >= 0) and (y0 - halo + padded_height <= height)
 
         row_tiles: list[mx.array] = []
-        for x0 in range(0, w, core_step):
-            x1 = min(x0 + core_step, w)
-            out_w = x1 - x0
-            pw = next_fast_len(out_w + 2 * halo, real=True)
-            x_in_bounds = (x0 - halo >= 0) and (x0 - halo + pw <= w)
+        for x0 in range(0, width, core_step):
+            x1 = min(x0 + core_step, width)
+            out_width = x1 - x0
+            padded_width = next_fast_len(out_width + 2 * halo, real=True)
+            x_in_bounds = (x0 - halo >= 0) and (x0 - halo + padded_width <= width)
 
             if y_in_bounds and x_in_bounds:
                 padded_tile = actinic_exposure[
-                    y0 - halo : y0 - halo + ph,
-                    x0 - halo : x0 - halo + pw,
+                    y0 - halo : y0 - halo + padded_height,
+                    x0 - halo : x0 - halo + padded_width,
                     :,
                 ]
             else:
-                rx = _reflect_indices(x0 - halo, pw, w)
+                rx = _reflect_indices(x0 - halo, padded_width, width)
                 y_min, y_max = int(ry.min()), int(ry.max()) + 1
                 x_min, x_max = int(rx.min()), int(rx.max()) + 1
                 sub = actinic_exposure[y_min:y_max, x_min:x_max, :]
                 padded_tile = sub[mx.array(ry - y_min)][:, mx.array(rx - x_min), :]
 
-            otf_key = (ph, pw)
+            otf_key = (padded_height, padded_width)
             if otf_key not in otf_cache:
-                otf_cache[otf_key] = _build_otf(ph, pw, optics, pixel_pitch_um)
+                otf_cache[otf_key] = _build_otf(padded_height, padded_width, optics, pixel_pitch_um)
 
             spectrum = mx.fft.rfft2(padded_tile, axes=(0, 1))
-            filtered = mx.fft.irfft2(spectrum * otf_cache[otf_key], s=(ph, pw), axes=(0, 1))
-            tile_out = mx.maximum(filtered[halo : halo + out_h, halo : halo + out_w, :], 0.0)
+            filtered = mx.fft.irfft2(
+                spectrum * otf_cache[otf_key],
+                s=(padded_height, padded_width),
+                axes=(0, 1),
+            )
+            tile_out = mx.maximum(
+                filtered[halo : halo + out_height, halo : halo + out_width, :], 0.0
+            )
             mx.eval(tile_out)
             row_tiles.append(tile_out)
 

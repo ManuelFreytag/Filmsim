@@ -176,13 +176,13 @@ def _parse_tabulated_curve(
             )
         wavelengths = DEFAULT_SPECTRAL_WAVELENGTHS_NM
     else:
-        wavelengths = tuple(float(w) for w in raw_wavelengths)
+        wavelengths = tuple(float(wl) for wl in raw_wavelengths)
         if len(wavelengths) != len(values):
             raise ValueError(
                 f"Tabulated curve '{label}' length mismatch: "
                 f"{len(wavelengths)} wavelengths vs {len(values)} values"
             )
-        if not all(math.isfinite(w) for w in wavelengths):
+        if not all(math.isfinite(wl) for wl in wavelengths):
             raise ValueError(f"Tabulated curve '{label}' contains non-finite wavelengths")
         if any(wavelengths[i] >= wavelengths[i + 1] for i in range(len(wavelengths) - 1)):
             raise ValueError(f"Tabulated curve '{label}' wavelengths must be strictly increasing")

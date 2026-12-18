@@ -1,4 +1,4 @@
-"""Stage 4 E-6 First-Developer 2D reaction-diffusion and iodide inter-image inhibition on MLX."""
+"""Stage 3 E-6 First-Developer 2D reaction-diffusion and iodide inter-image inhibition on MLX."""
 
 from __future__ import annotations
 
@@ -111,30 +111,30 @@ def _expected_first_dev_fraction(
 
 def _downsample_2x(field: mx.array) -> mx.array:
     """Area-downsample a 2D/3D field by 2x for fast continuum PDE solving."""
-    h, w = field.shape[0], field.shape[1]
-    h2, w2 = (h // 2) * 2, (w // 2) * 2
-    if h2 < 8 or w2 < 8:
+    height, width = field.shape[0], field.shape[1]
+    height_even, width_even = (height // 2) * 2, (width // 2) * 2
+    if height_even < 8 or width_even < 8:
         return field
-    trimmed = field[:h2, :w2]
+    trimmed = field[:height_even, :width_even]
     return 0.25 * (
         trimmed[0::2, 0::2] + trimmed[1::2, 0::2] + trimmed[0::2, 1::2] + trimmed[1::2, 1::2]
     )
 
 
 def _upsample_bilinear(
-    field: mx.array, target_h: int, target_w: int, strip_rows: int = 1024
+    field: mx.array, target_height: int, target_width: int, strip_rows: int = 1024
 ) -> mx.array:
     """Smoothly upsample a continuum chemical field back to full image resolution in row strips."""
-    sh, sw = field.shape[0], field.shape[1]
-    if sh == target_h and sw == target_w:
+    src_height, src_width = field.shape[0], field.shape[1]
+    if src_height == target_height and src_width == target_width:
         return field
 
-    y_coords = np.linspace(0.0, sh - 1.0, target_h, dtype=np.float32)
-    x_coords = np.linspace(0.0, sw - 1.0, target_w, dtype=np.float32)
+    y_coords = np.linspace(0.0, src_height - 1.0, target_height, dtype=np.float32)
+    x_coords = np.linspace(0.0, src_width - 1.0, target_width, dtype=np.float32)
     y0 = np.floor(y_coords).astype(np.int32)
     x0 = np.floor(x_coords).astype(np.int32)
-    y1 = np.minimum(y0 + 1, sh - 1)
-    x1 = np.minimum(x0 + 1, sw - 1)
+    y1 = np.minimum(y0 + 1, src_height - 1)
+    x1 = np.minimum(x0 + 1, src_width - 1)
 
     wy_all = y_coords - y0
     wx_np = (x_coords - x0).reshape(1, -1, 1) if field.ndim == 3 else (x_coords - x0)[None, :]
@@ -142,12 +142,12 @@ def _upsample_bilinear(
     ix0, ix1 = mx.array(x0), mx.array(x1)
 
     strips: list[mx.array] = []
-    for r0 in range(0, target_h, strip_rows):
-        r1 = min(r0 + strip_rows, target_h)
-        wy_slice = wy_all[r0:r1]
+    for row_start in range(0, target_height, strip_rows):
+        row_end = min(row_start + strip_rows, target_height)
+        wy_slice = wy_all[row_start:row_end]
         wy = mx.array(wy_slice.reshape(-1, 1, 1) if field.ndim == 3 else wy_slice[:, None])
-        row0 = field[mx.array(y0[r0:r1])]
-        row1 = field[mx.array(y1[r0:r1])]
+        row0 = field[mx.array(y0[row_start:row_end])]
+        row1 = field[mx.array(y1[row_start:row_end])]
         top = (1.0 - wx) * row0[:, ix0] + wx * row0[:, ix1]
         bot = (1.0 - wx) * row1[:, ix0] + wx * row1[:, ix1]
         strip = (1.0 - wy) * top + wy * bot
@@ -255,17 +255,17 @@ def solve_e6_first_developer_chemistry(
     speed_mult = float(2.0**push)
     dev_time_factor = 1.0 + 0.38 * push
 
-    h, w, _ = actinic_exposure.shape
+    height, width, _ = actinic_exposure.shape
     chem = stock.chemistry
     if chem.diffusion_steps <= 0:
         return (
-            mx.full((h, w), speed_mult, dtype=mx.float32),
-            mx.zeros((h, w, 3), dtype=mx.float32),
+            mx.full((height, width), speed_mult, dtype=mx.float32),
+            mx.zeros((height, width, 3), dtype=mx.float32),
         )
 
     coarse_exp = _downsample_2x(actinic_exposure)
-    ch_h, ch_w, _ = coarse_exp.shape
-    coarse_pitch_um = pixel_pitch_um * (float(w) / float(ch_w))
+    coarse_height, coarse_width, _ = coarse_exp.shape
+    coarse_pitch_um = pixel_pitch_um * (float(width) / float(coarse_width))
 
     effective_exp = coarse_exp * speed_mult if push != 0.0 else coarse_exp
     demand_rgb = _expected_first_dev_fraction(effective_exp, stock, base_sensitivities_rgb)
@@ -280,8 +280,8 @@ def solve_e6_first_developer_chemistry(
     )
     dt = dev_time_factor / float(chem.diffusion_steps)
 
-    dev = mx.ones((ch_h, ch_w), dtype=mx.float32)
-    inh = mx.zeros((ch_h, ch_w, 3), dtype=mx.float32)
+    dev = mx.ones((coarse_height, coarse_width), dtype=mx.float32)
+    inh = mx.zeros((coarse_height, coarse_width, 3), dtype=mx.float32)
     iie_mat = mx.array(np.array(chem.inter_image_matrix, dtype=np.float32).T)  # (3_src, 3_dst)
 
     exhaustion = float(chem.exhaustion_strength) * exhaustion_scale
@@ -340,8 +340,8 @@ def solve_e6_first_developer_chemistry(
     mx.eval(dev_out, differential_inh)
     del demand_rgb, dev, inh, dev_normalized
 
-    full_dev = _upsample_bilinear(dev_out, h, w)
+    full_dev = _upsample_bilinear(dev_out, height, width)
     del dev_out
-    full_inh = _upsample_bilinear(differential_inh, h, w)
+    full_inh = _upsample_bilinear(differential_inh, height, width)
     del differential_inh
     return full_dev, full_inh

@@ -1,4 +1,4 @@
-"""Stages 3 & 5: Procedural multi-billion AgBrI crystal & E-6 CMY dye-cloud Metal engine."""
+"""Stage 4: Procedural multi-billion AgBrI crystal & E-6 CMY dye-cloud Metal engine."""
 
 from __future__ import annotations
 
@@ -438,7 +438,7 @@ def calibrate_stock_crystals(stock: FilmStock) -> CalibratedCrystalParams:
             cryst.cell_size_um**2
         )
         init_weights.append(net_dmax / max(coverage * 0.72, 0.1))
-    dye_w = [float(w) for w in init_weights]
+    dye_w = [float(weight) for weight in init_weights]
 
     # 3 fixed-point refinements at E=0 (100% E-6 dye development) to nail exact net D_max
     dummy_sens = (10.0, 10.0, 10.0)
@@ -542,7 +542,7 @@ def simulate_crystals_and_dye_clouds(
     automatically with pixel area so Selwyn RMS granularity stays physically consistent.
     """
     kernel = _get_crystal_kernel()
-    h, w, _ = actinic_exposure.shape
+    height, width, _ = actinic_exposure.shape
     ref_pitch_um = 6.0
     if pixel_pitch_um > ref_pitch_um:
         area_ratio = (pixel_pitch_um / ref_pitch_um) ** 2
@@ -558,14 +558,14 @@ def simulate_crystals_and_dye_clouds(
     )
     out_tiles_y: list[mx.array] = []
 
-    for y0 in range(0, h, effective_tile_size):
-        y1 = min(y0 + effective_tile_size, h)
-        th = y1 - y0
+    for y0 in range(0, height, effective_tile_size):
+        y1 = min(y0 + effective_tile_size, height)
+        tile_height = y1 - y0
         row_tiles: list[mx.array] = []
 
-        for x0 in range(0, w, effective_tile_size):
-            x1 = min(x0 + effective_tile_size, w)
-            tw = x1 - x0
+        for x0 in range(0, width, effective_tile_size):
+            x1 = min(x0 + effective_tile_size, width)
+            tile_width = x1 - x0
 
             exp_tile = mx.contiguous(actinic_exposure[y0:y1, x0:x1, :])
             dev_tile = mx.contiguous(dev_activity[y0:y1, x0:x1])
@@ -586,8 +586,8 @@ def simulate_crystals_and_dye_clouds(
             ip = mx.array(
                 np.array(
                     [
-                        tw,
-                        th,
+                        tile_width,
+                        tile_height,
                         effective_samples,
                         seed,
                         max(1, stock.crystals.photon_threshold),
@@ -610,12 +610,12 @@ def simulate_crystals_and_dye_clouds(
                     calibrated.poisson_cdf_mx,
                     ip,
                 ],
-                grid=(tw, th, 1),
+                grid=(tile_width, tile_height, 1),
                 threadgroup=(16, 16, 1),
-                output_shapes=[(th * tw * 3,)],
+                output_shapes=[(tile_height * tile_width * 3,)],
                 output_dtypes=[mx.float32],
             )
-            tile_3d = tile_flat.reshape((th, tw, 3))
+            tile_3d = tile_flat.reshape((tile_height, tile_width, 3))
             mx.eval(tile_3d)
             row_tiles.append(tile_3d)
 
