@@ -1,6 +1,10 @@
-# filmsim — Physics-Based Analog Film Simulator
+![Filmsim banner](./docs/banner.jpg)
 
-Local desktop Proof of Concept inspired by [AaronFilm](https://www.aanalog.co/products/#aaronfilm), [Spektrafilm](https://github.com/andreavolpato/spektrafilm), [Filmulator](https://github.com/CarVac/filmulator-gui), and Newson et al. (2017). Instead of tone curves and digital grain overlays, `filmsim` simulates **16–23 billion procedural silver-halide ($\text{AgBrI}$) microcrystals** per 35mm frame on Apple Silicon GPUs via **Apple MLX + inline JIT Metal kernels (`mx.fast.metal_kernel`)**.
+A physics-based analog film simulator, local desktop Proof of Concept inspired by [AaronFilm](https://www.aanalog.co/products/#aaronfilm), [Spektrafilm](https://github.com/andreavolpato/spektrafilm), [Filmulator](https://github.com/CarVac/filmulator-gui), and Newson et al. (2017). Instead of tone curves and digital grain overlays, `filmsim` simulates **16–23 billion procedural silver-halide ($\text{AgBrI}$) microcrystals** per 35mm frame.
+
+I do this for fun and will focus on Apple Silicon GPUs (**Apple MLX + inline JIT Metal kernels**) and Fuji simulations, because thats what I use.
+
+> **Disclaimer:** This is an unofficial, open-source tool designed to approximate Fujifilm film looks; not affiliated with Fujifilm Corporation
 
 ## How a Photo Moves Through the Virtual Darkroom
 

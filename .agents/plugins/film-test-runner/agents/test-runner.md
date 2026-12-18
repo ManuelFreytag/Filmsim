@@ -3,6 +3,7 @@ name: test-runner
 description: Isolated test, lint, and render-QA subagent for film-simulation. Runs pytest, ruff, filmsim CLI renders, numeric density/color checks, and visual inspections of rendered images, returning only a concise summary so raw logs and image tokens stay out of the main context.
 subagent: true
 mainAgent: false
+model: flash
 tools: [read_file, run_command, manage_task]
 ---
 
