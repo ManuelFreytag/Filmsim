@@ -57,6 +57,9 @@ uv run filmsim develop samples/ --stock all
 Because `filmsim` simulates real physical parameters, a few flags let you steer the darkroom just like shooting real film:
 
 ```bash
+# General use: Create JPG Files for all RAW files in samples and all available stocks
+uv run filmsim develop samples --stock all --no-tiff  
+
 # 1. Fast test strip: compare both stocks quickly as ~2000px JPEGs before full-res export
 uv run filmsim develop samples/DSCF0001.RAF --stock all --max-dim 2000 --no-tiff
 

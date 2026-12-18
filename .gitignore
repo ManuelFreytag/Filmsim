@@ -6,11 +6,16 @@ dist/
 wheels/
 *.egg-info
 
-output/
-samples/
-
 # Virtual environments
 .venv
 
 # macOS Finder metadata
 .DS_Store
+
+# Output & Sample data
+output/
+samples/
+
+# Cache
+.pytest_cache
+.ruff_cache
