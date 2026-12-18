@@ -11,12 +11,9 @@ import numpy as np
 import tifffile
 from PIL import Image
 
-from src.pipeline import (
-    DevelopConfig,
-    develop_file,
-    get_prepared_stock,
-    render_grain_microscope_patch,
-)
+from src.pipeline import DevelopConfig, E6Pipeline
+from src.utils.export import save_developed_outputs
+from src.utils.raw_loader import load_linear_scene
 
 # 24 classic Macbeth ColorChecker patches approximated in linear D65 sRGB reflectance
 COLORCHECKER_24_LINEAR_SRGB = np.array(
@@ -244,18 +241,28 @@ def run_synthetic_target_benchmark(
             seed=seed,
             render_microscope=False,
         )
-        result, written = develop_file(written_target, output_dir=out_dir, config=cfg)
+        scene = load_linear_scene(
+            written_target,
+            ev_compensation=cfg.ev_compensation,
+            wb_mode=cfg.wb_mode,
+            auto_exposure=cfg.auto_exposure,
+            max_dimension=cfg.max_dimension,
+            honor_fuji_dr=cfg.honor_fuji_dr,
+        )
+        pipeline = E6Pipeline.from_stock(stock_key)
+        result = pipeline.develop(scene.linear_rec2020, config=cfg, input_color_space="rec2020")
+        written = save_developed_outputs(result, output_dir=out_dir, stem=scene.source_path.stem)
 
-        stock, tables, calibrated = get_prepared_stock(stock_key)
-        h, w, _ = result.cmy_optical_density.shape
+        stock = pipeline.stock
+        height, width, _ = result.cmy_optical_density.shape
         zone_measurements: list[SyntheticTargetZoneMeasurement] = []
         for label, (zx, zy) in _SYNTHETIC_CHECK_ZONES:
-            px = int(zx * w)
-            py = int(zy * h)
+            px = int(zx * width)
+            py = int(zy * height)
             local_d = np.mean(
                 result.cmy_optical_density[
-                    max(0, py - 8) : min(h, py + 8),
-                    max(0, px - 8) : min(w, px + 8),
+                    max(0, py - 8) : min(height, py + 8),
+                    max(0, px - 8) : min(width, px + 8),
                 ],
                 axis=(0, 1),
             )
@@ -277,13 +284,10 @@ def run_synthetic_target_benchmark(
             exp_patch = np.full((64, 64, 3), refl, dtype=np.float32)
             dev_patch = np.ones((64, 64), dtype=np.float32)
             inh_patch = np.zeros((64, 64, 3), dtype=np.float32)
-            panel = render_grain_microscope_patch(
-                actinic_opt_np=exp_patch,
-                dev_np=dev_patch,
-                inh_np=inh_patch,
-                stock=stock,
-                tables=tables,
-                calibrated=calibrated,
+            panel = pipeline.render_microscope_patch(
+                actinic_opt=exp_patch,
+                dev_activity=dev_patch,
+                iodide_inhibition=inh_patch,
                 image_pixel_pitch_um=5.0,
                 center_xy=(0.5, 0.5),
                 size_px=360,

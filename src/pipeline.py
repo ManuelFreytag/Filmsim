@@ -1,4 +1,4 @@
-"""End-to-end 6-stage E-6 silver-halide emulsion simulation orchestration."""
+"""Modular 5-stage E-6 silver-halide emulsion simulation pipeline."""
 
 from __future__ import annotations
 
@@ -20,22 +20,26 @@ from src.physics.crystals import (
     calibrate_stock_crystals,
     simulate_crystals_and_dye_clouds,
 )
-from src.physics.optics import apply_emulsion_optics
-from src.physics.spectral import (
-    InputColorSpace,
+from src.physics.lightbox import (
+    LightboxTables,
     OutputColorSpace,
-    SpectralTables,
-    apply_actinic_spectral_lut,
     apply_cmy_spectral_lut,
-    build_spectral_tables,
+    build_lightbox_tables,
     gamut_map_linear_rgb,
     validate_output_color_space,
 )
-from src.utils.export import linear_to_srgb, save_developed_outputs
-from src.utils.raw_loader import WhiteBalanceMode, load_linear_scene
+from src.physics.optics import apply_emulsion_optics
+from src.physics.spectral import (
+    InputColorSpace,
+    SpectralTables,
+    apply_actinic_spectral_lut,
+    build_spectral_tables,
+)
+from src.utils.export import linear_to_srgb
+from src.utils.raw_loader import WhiteBalanceMode
 from src.utils.stocks import FILM_FORMATS_MM, FilmStock, load_stock
 
-_STOCK_RUNTIME_CACHE: dict[str, tuple[FilmStock, SpectralTables, CalibratedCrystalParams]] = {}
+_PIPELINE_CACHE: dict[str, E6Pipeline] = {}
 
 
 @dataclass(frozen=True)
@@ -75,246 +79,320 @@ class DevelopResult:
     color_space: OutputColorSpace = "srgb"
 
 
-def get_prepared_stock(
-    stock_name_or_path: str | Path,
-) -> tuple[FilmStock, SpectralTables, CalibratedCrystalParams]:
-    """Load, spectrally pre-integrate, and sensitometrically calibrate a film stock (cached)."""
-    key = str(stock_name_or_path)
-    if key not in _STOCK_RUNTIME_CACHE:
-        stock = load_stock(stock_name_or_path)
-        tables = build_spectral_tables(stock, lut_size=64)
-        calibrated = calibrate_stock_crystals(stock)
-        _STOCK_RUNTIME_CACHE[key] = (stock, tables, calibrated)
-    return _STOCK_RUNTIME_CACHE[key]
-
-
 def _sample_patch_nearest_bilinear(
     field: np.ndarray | mx.array,
-    cx_norm: float,
-    cy_norm: float,
-    out_sz: int,
+    center_x_norm: float,
+    center_y_norm: float,
+    output_size_px: int,
     span_px: float,
 ) -> np.ndarray:
     """Sample a continuous sub-region of an exposure or chemistry field for microscope zoom."""
-    h, w = field.shape[:2]
-    cx = np.clip(cx_norm, 0.0, 1.0) * (w - 1)
-    cy = np.clip(cy_norm, 0.0, 1.0) * (h - 1)
+    height, width = field.shape[:2]
+    center_x = np.clip(center_x_norm, 0.0, 1.0) * (width - 1)
+    center_y = np.clip(center_y_norm, 0.0, 1.0) * (height - 1)
 
-    xs = np.clip(np.linspace(cx - 0.5 * span_px, cx + 0.5 * span_px, out_sz), 0.0, w - 1.001)
-    ys = np.clip(np.linspace(cy - 0.5 * span_px, cy + 0.5 * span_px, out_sz), 0.0, h - 1.001)
+    xs = np.clip(
+        np.linspace(center_x - 0.5 * span_px, center_x + 0.5 * span_px, output_size_px),
+        0.0,
+        width - 1.001,
+    )
+    ys = np.clip(
+        np.linspace(center_y - 0.5 * span_px, center_y + 0.5 * span_px, output_size_px),
+        0.0,
+        height - 1.001,
+    )
 
     x0 = np.floor(xs).astype(np.int32)
     y0 = np.floor(ys).astype(np.int32)
-    x1 = np.minimum(x0 + 1, w - 1)
-    y1 = np.minimum(y0 + 1, h - 1)
+    x1 = np.minimum(x0 + 1, width - 1)
+    y1 = np.minimum(y0 + 1, height - 1)
 
     x_base, x_stop = int(x0.min()), int(x1.max()) + 1
     y_base, y_stop = int(y0.min()), int(y1.max()) + 1
     patch = np.asarray(field[y_base:y_stop, x_base:x_stop], dtype=np.float32)
-    lx0, lx1 = x0 - x_base, x1 - x_base
-    ly0, ly1 = y0 - y_base, y1 - y_base
+    local_x0, local_x1 = x0 - x_base, x1 - x_base
+    local_y0, local_y1 = y0 - y_base, y1 - y_base
 
-    wx = (xs - x0).astype(np.float32)
-    wy = (ys - y0).astype(np.float32)
+    weight_x = (xs - x0).astype(np.float32)
+    weight_y = (ys - y0).astype(np.float32)
     if patch.ndim == 3:
-        wx = wx[None, :, None]
-        wy = wy[:, None, None]
+        weight_x = weight_x[None, :, None]
+        weight_y = weight_y[:, None, None]
     else:
-        wx = wx[None, :]
-        wy = wy[:, None]
+        weight_x = weight_x[None, :]
+        weight_y = weight_y[:, None]
 
-    top = (1.0 - wx) * patch[ly0][:, lx0] + wx * patch[ly0][:, lx1]
-    bot = (1.0 - wx) * patch[ly1][:, lx0] + wx * patch[ly1][:, lx1]
-    return ((1.0 - wy) * top + wy * bot).astype(np.float32)
-
-
-def render_grain_microscope_patch(
-    actinic_opt_np: np.ndarray | mx.array,
-    dev_np: np.ndarray | mx.array,
-    inh_np: np.ndarray | mx.array,
-    stock: FilmStock,
-    tables: SpectralTables,
-    calibrated: CalibratedCrystalParams,
-    image_pixel_pitch_um: float,
-    center_xy: tuple[float, float] = (0.5, 0.5),
-    size_px: int = 512,
-    microscope_pitch_um: float = 0.14,
-    seed: int = 20261215,
-    color_space: OutputColorSpace = "srgb",
-) -> np.ndarray:
-    """Render a sub-micron optical Grain Microscope crop resolving individual CMY dye clouds."""
-    h, w, _ = actinic_opt_np.shape
-    patch_width_um = size_px * microscope_pitch_um
-    span_image_px = patch_width_um / max(image_pixel_pitch_um, 1e-3)
-
-    exp_sub = mx.array(
-        _sample_patch_nearest_bilinear(
-            actinic_opt_np, center_xy[0], center_xy[1], size_px, span_image_px
-        )
-    )
-    dev_sub = mx.array(
-        _sample_patch_nearest_bilinear(dev_np, center_xy[0], center_xy[1], size_px, span_image_px)
-    )
-    inh_sub = mx.array(
-        _sample_patch_nearest_bilinear(inh_np, center_xy[0], center_xy[1], size_px, span_image_px)
-    )
-
-    origin_x_um = max(0.0, center_xy[0] * w * image_pixel_pitch_um - 0.5 * patch_width_um)
-    origin_y_um = max(0.0, center_xy[1] * h * image_pixel_pitch_um - 0.5 * patch_width_um)
-
-    cmy_micro = simulate_crystals_and_dye_clouds(
-        actinic_exposure=exp_sub,
-        dev_activity=dev_sub,
-        iodide_inhibition=inh_sub,
-        stock=stock,
-        calibrated=calibrated,
-        origin_x_um=origin_x_um,
-        origin_y_um=origin_y_um,
-        pixel_pitch_um=microscope_pitch_um,
-        samples_per_pixel=4,
-        seed=seed,
-    )
-    unclipped_rgb = apply_cmy_spectral_lut(cmy_micro, tables)
-    lin_rgb = gamut_map_linear_rgb(unclipped_rgb, color_space=color_space)
-    lin_rgb_np = np.array(lin_rgb, dtype=np.float32, copy=True)
-    del exp_sub, dev_sub, inh_sub, cmy_micro, unclipped_rgb, lin_rgb
-    mx.clear_cache()
-    return linear_to_srgb(lin_rgb_np)
+    top = (1.0 - weight_x) * patch[local_y0][:, local_x0] + weight_x * patch[local_y0][:, local_x1]
+    bot = (1.0 - weight_x) * patch[local_y1][:, local_x0] + weight_x * patch[local_y1][:, local_x1]
+    return ((1.0 - weight_y) * top + weight_y * bot).astype(np.float32)
 
 
-def develop_linear_rgb(
-    linear_rgb: np.ndarray,
-    config: DevelopConfig,
-    *,
-    input_color_space: InputColorSpace = "srgb",
-) -> DevelopResult:
-    """Run the 6-stage physical E-6 silver-halide emulsion pipeline on a linear scene RGB image.
+class E6Pipeline:
+    """Reusable 5-stage physical E-6 reversal emulsion pipeline bound to a prepared film stock.
 
-    Accepts linear D65 `srgb` (default for direct array callers) or wide-gamut `rec2020` (used by
-    `develop_file` and camera RAW ingest), upsampling through the 64^3 Rec.2020 Jakob-Hanika LUT
-    and applying smooth hue-preserving CIE Lab gamut compression into `config.color_space`.
+    Executes stages in strict physical order:
+    1. Spectral sensitization (`sensitize`): wide-gamut Rec.2020 64^3 Jakob-Hanika 3D LUT.
+    2. Intra-emulsion optics (`apply_optics`): Mie turbidity MTF and film-base halation.
+    3. First-Developer chemistry (`solve_chemistry`): 2D reaction-diffusion & iodide inhibition.
+    4. Crystals & dye clouds (`develop_crystals`): cellular Poisson AgBrI + CMY reversal dyes.
+    5. Lightbox readout (`view_on_lightbox`): Beer-Lambert D55 LUT + hue-preserving gamut map.
+
+    Input frames are projected directly onto the target physical film gate (`FILM_FORMATS_MM`)
+    by computing `pixel_pitch_um` without resampling sensor pixels across formats.
     """
-    t0 = time.perf_counter()
-    output_space = validate_output_color_space(config.color_space)
-    push_stops = validate_push_stops(config.push_stops)
-    agitation = validate_agitation_mode(config.agitation)
-    stock, tables, calibrated = get_prepared_stock(config.stock_name)
 
-    if config.film_format not in FILM_FORMATS_MM:
-        valid = ", ".join(FILM_FORMATS_MM)
-        raise ValueError(f"Unknown film_format '{config.film_format}'. Choose from: {valid}")
+    def __init__(
+        self,
+        stock: FilmStock,
+        spectral_tables: SpectralTables,
+        lightbox_tables: LightboxTables,
+        calibrated_crystals: CalibratedCrystalParams,
+    ) -> None:
+        """Bind pre-integrated spectral/lightbox tables and calibrated crystals for one stock."""
+        self.stock = stock
+        self.spectral_tables = spectral_tables
+        self.lightbox_tables = lightbox_tables
+        self.calibrated_crystals = calibrated_crystals
 
-    h, w, _ = linear_rgb.shape
-    film_long_mm, _ = FILM_FORMATS_MM[config.film_format]
-    long_px = max(h, w)
-    pixel_pitch_um = (film_long_mm * 1000.0) / float(long_px)
+    @classmethod
+    def from_stock(cls, stock_name_or_path: str | Path) -> E6Pipeline:
+        """Load, pre-integrate, and calibrate a film stock into a cached `E6Pipeline`."""
+        key = str(stock_name_or_path)
+        if key not in _PIPELINE_CACHE:
+            stock = load_stock(stock_name_or_path)
+            spectral_tables = build_spectral_tables(stock, lut_size=64)
+            lightbox_tables = build_lightbox_tables(stock, lut_size=64)
+            calibrated_crystals = calibrate_stock_crystals(stock)
+            _PIPELINE_CACHE[key] = cls(
+                stock=stock,
+                spectral_tables=spectral_tables,
+                lightbox_tables=lightbox_tables,
+                calibrated_crystals=calibrated_crystals,
+            )
+        return _PIPELINE_CACHE[key]
 
-    # Stage 1: Spectral sensitization (wide-gamut Rec.2020 64^3 Jakob & Hanika 2019 36-band LUT)
-    actinic_0 = apply_actinic_spectral_lut(linear_rgb, tables, input_color_space=input_color_space)
+    @staticmethod
+    def pixel_pitch_for_frame(height: int, width: int, film_format: str) -> float:
+        """Map an image grid directly onto a physical film gate (um/px) without resampling."""
+        if film_format not in FILM_FORMATS_MM:
+            valid = ", ".join(FILM_FORMATS_MM)
+            raise ValueError(f"Unknown film_format '{film_format}'. Choose from: {valid}")
+        film_long_mm, _ = FILM_FORMATS_MM[film_format]
+        long_edge_px = max(height, width)
+        return (film_long_mm * 1000.0) / float(long_edge_px)
 
-    # Stage 2: Intra-emulsion Mie turbidity MTF & film-base halation via tiled 2D GPU FFT
-    actinic_opt = apply_emulsion_optics(actinic_0, stock.optics, pixel_pitch_um=pixel_pitch_um)
-    mx.eval(actinic_opt)
-    del actinic_0
-    mx.clear_cache()
+    def sensitize(
+        self,
+        linear_rgb: np.ndarray | mx.array,
+        *,
+        input_color_space: InputColorSpace = "srgb",
+    ) -> mx.array:
+        """Stage 1: Upsample linear scene RGB to 3-layer actinic exposure via 64^3 3D LUT."""
+        return apply_actinic_spectral_lut(
+            linear_rgb,
+            self.spectral_tables,
+            input_color_space=input_color_space,
+        )
 
-    # Stage 4: E-6 First-Developer 2D reaction-diffusion & cross-layer iodide inhibition
-    dev_act, iodide_inh = solve_e6_first_developer_chemistry(
-        actinic_opt,
-        stock=stock,
-        base_sensitivities_rgb=calibrated.base_sensitivities_rgb,
-        pixel_pitch_um=pixel_pitch_um,
-        push_stops=push_stops,
-        agitation=agitation,
-    )
-    mx.eval(dev_act, iodide_inh)
-    mx.clear_cache()
+    def apply_optics(self, actinic_exposure: mx.array, *, pixel_pitch_um: float) -> mx.array:
+        """Stage 2: Convolve actinic exposure with Mie turbidity MTF and film-base halation."""
+        return apply_emulsion_optics(
+            actinic_exposure,
+            self.stock.optics,
+            pixel_pitch_um=pixel_pitch_um,
+        )
 
-    micro_np = None
-    if config.render_microscope:
-        micro_np = render_grain_microscope_patch(
-            actinic_opt_np=actinic_opt,
-            dev_np=dev_act,
-            inh_np=iodide_inh,
-            stock=stock,
-            tables=tables,
-            calibrated=calibrated,
-            image_pixel_pitch_um=pixel_pitch_um,
-            center_xy=config.microscope_center_xy,
-            size_px=config.microscope_size_px,
-            microscope_pitch_um=config.microscope_pitch_um,
+    def solve_chemistry(
+        self,
+        actinic_opt: mx.array,
+        *,
+        pixel_pitch_um: float,
+        push_stops: float = 0.0,
+        agitation: AgitationMode = "rotary",
+    ) -> tuple[mx.array, mx.array]:
+        """Stage 3: Solve 2D E-6 First-Developer exhaustion and iodide inter-image inhibition."""
+        return solve_e6_first_developer_chemistry(
+            actinic_opt,
+            stock=self.stock,
+            base_sensitivities_rgb=self.calibrated_crystals.base_sensitivities_rgb,
+            pixel_pitch_um=pixel_pitch_um,
+            push_stops=push_stops,
+            agitation=agitation,
+        )
+
+    def develop_crystals(
+        self,
+        actinic_opt: mx.array,
+        dev_activity: mx.array,
+        iodide_inhibition: mx.array,
+        *,
+        pixel_pitch_um: float,
+        samples_per_pixel: int = 12,
+        seed: int = 20261215,
+        origin_x_um: float = 0.0,
+        origin_y_um: float = 0.0,
+    ) -> mx.array:
+        """Stage 4: Simulate cellular Poisson AgBrI crystals and reversal CMY dye clouds."""
+        return simulate_crystals_and_dye_clouds(
+            actinic_exposure=actinic_opt,
+            dev_activity=dev_activity,
+            iodide_inhibition=iodide_inhibition,
+            stock=self.stock,
+            calibrated=self.calibrated_crystals,
+            origin_x_um=origin_x_um,
+            origin_y_um=origin_y_um,
+            pixel_pitch_um=pixel_pitch_um,
+            samples_per_pixel=samples_per_pixel,
+            seed=seed,
+        )
+
+    def view_on_lightbox(
+        self,
+        cmy_density: mx.array,
+        *,
+        color_space: OutputColorSpace = "srgb",
+    ) -> mx.array:
+        """Stage 5: Apply 36-band Beer-Lambert D55 lightbox LUT and CIE Lab gamut compression."""
+        unclipped_rgb = apply_cmy_spectral_lut(cmy_density, self.lightbox_tables)
+        return gamut_map_linear_rgb(unclipped_rgb, color_space=color_space)
+
+    def render_microscope_patch(
+        self,
+        actinic_opt: np.ndarray | mx.array,
+        dev_activity: np.ndarray | mx.array,
+        iodide_inhibition: np.ndarray | mx.array,
+        image_pixel_pitch_um: float,
+        center_xy: tuple[float, float] = (0.5, 0.5),
+        size_px: int = 512,
+        microscope_pitch_um: float = 0.14,
+        seed: int = 20261215,
+        color_space: OutputColorSpace = "srgb",
+    ) -> np.ndarray:
+        """Render a sub-micron optical Grain Microscope crop resolving individual CMY dye clouds."""
+        height, width, _ = actinic_opt.shape
+        patch_width_um = size_px * microscope_pitch_um
+        span_image_px = patch_width_um / max(image_pixel_pitch_um, 1e-3)
+
+        exp_sub = mx.array(
+            _sample_patch_nearest_bilinear(
+                actinic_opt, center_xy[0], center_xy[1], size_px, span_image_px
+            )
+        )
+        dev_sub = mx.array(
+            _sample_patch_nearest_bilinear(
+                dev_activity, center_xy[0], center_xy[1], size_px, span_image_px
+            )
+        )
+        inh_sub = mx.array(
+            _sample_patch_nearest_bilinear(
+                iodide_inhibition, center_xy[0], center_xy[1], size_px, span_image_px
+            )
+        )
+
+        origin_x_um = max(0.0, center_xy[0] * width * image_pixel_pitch_um - 0.5 * patch_width_um)
+        origin_y_um = max(0.0, center_xy[1] * height * image_pixel_pitch_um - 0.5 * patch_width_um)
+
+        cmy_micro = self.develop_crystals(
+            actinic_opt=exp_sub,
+            dev_activity=dev_sub,
+            iodide_inhibition=inh_sub,
+            pixel_pitch_um=microscope_pitch_um,
+            samples_per_pixel=4,
+            seed=seed,
+            origin_x_um=origin_x_um,
+            origin_y_um=origin_y_um,
+        )
+        lin_rgb = self.view_on_lightbox(cmy_micro, color_space=color_space)
+        lin_rgb_np = np.array(lin_rgb, dtype=np.float32, copy=True)
+        del exp_sub, dev_sub, inh_sub, cmy_micro, lin_rgb
+        mx.clear_cache()
+        return linear_to_srgb(lin_rgb_np)
+
+    def develop(
+        self,
+        linear_rgb: np.ndarray,
+        config: DevelopConfig,
+        *,
+        input_color_space: InputColorSpace = "srgb",
+    ) -> DevelopResult:
+        """Run all 5 physical E-6 emulsion stages on a linear scene RGB image."""
+        start_time = time.perf_counter()
+        output_space = validate_output_color_space(config.color_space)
+        push_stops = validate_push_stops(config.push_stops)
+        agitation = validate_agitation_mode(config.agitation)
+
+        height, width, _ = linear_rgb.shape
+        # Frame gate geometry: project sensor grid directly onto the chosen film gate (no resize)
+        pixel_pitch_um = self.pixel_pitch_for_frame(height, width, config.film_format)
+
+        # Stage 1: Spectral sensitization (wide-gamut Rec.2020 64^3 Jakob-Hanika 36-band LUT)
+        actinic_0 = self.sensitize(linear_rgb, input_color_space=input_color_space)
+
+        # Stage 2: Intra-emulsion Mie turbidity MTF & film-base halation via tiled 2D GPU FFT
+        actinic_opt = self.apply_optics(actinic_0, pixel_pitch_um=pixel_pitch_um)
+        mx.eval(actinic_opt)
+        del actinic_0
+        mx.clear_cache()
+
+        # Stage 3: E-6 First-Developer 2D reaction-diffusion & cross-layer iodide inhibition
+        dev_activity, iodide_inhibition = self.solve_chemistry(
+            actinic_opt,
+            pixel_pitch_um=pixel_pitch_um,
+            push_stops=push_stops,
+            agitation=agitation,
+        )
+        mx.eval(dev_activity, iodide_inhibition)
+        mx.clear_cache()
+
+        micro_np = None
+        if config.render_microscope:
+            micro_np = self.render_microscope_patch(
+                actinic_opt=actinic_opt,
+                dev_activity=dev_activity,
+                iodide_inhibition=iodide_inhibition,
+                image_pixel_pitch_um=pixel_pitch_um,
+                center_xy=config.microscope_center_xy,
+                size_px=config.microscope_size_px,
+                microscope_pitch_um=config.microscope_pitch_um,
+                seed=config.seed,
+                color_space=output_space,
+            )
+
+        # Stage 4: Procedural cellular Poisson AgBrI crystals + E-6 Gaussian CMY dye clouds
+        cmy_density = self.develop_crystals(
+            actinic_opt=actinic_opt,
+            dev_activity=dev_activity,
+            iodide_inhibition=iodide_inhibition,
+            pixel_pitch_um=pixel_pitch_um,
+            samples_per_pixel=config.samples_per_pixel,
             seed=config.seed,
+        )
+        del actinic_opt, dev_activity, iodide_inhibition
+        mx.clear_cache()
+
+        # Stage 5: Unclipped 36-band Beer-Lambert D55 lightbox + smooth hue-preserving gamut map
+        lin_display = self.view_on_lightbox(cmy_density, color_space=output_space)
+        lin_np = np.array(lin_display, dtype=np.float32, copy=True)
+        del lin_display
+        cmy_np = np.array(cmy_density, dtype=np.float32, copy=True)
+        del cmy_density
+        mx.clear_cache()
+        srgb_np = linear_to_srgb(lin_np)
+
+        frame_area_um2 = (width * pixel_pitch_um) * (height * pixel_pitch_um)
+        crystals_per_cell = sum(layer.crystals_per_cell for layer in self.stock.crystals.layers_rgb)
+        crystals_frame = int(
+            round(frame_area_um2 / (self.stock.crystals.cell_size_um**2) * crystals_per_cell)
+        )
+
+        return DevelopResult(
+            stock=self.stock,
+            srgb_encoded=srgb_np,
+            linear_display_rgb=lin_np,
+            cmy_optical_density=cmy_np,
+            microscope_srgb=micro_np,
+            pixel_pitch_um=pixel_pitch_um,
+            estimated_crystals_frame=crystals_frame,
+            elapsed_seconds=time.perf_counter() - start_time,
             color_space=output_space,
         )
-
-    # Stage 3 & 5: Procedural cellular Poisson AgBrI crystals + E-6 Gaussian CMY dye clouds
-    cmy_density = simulate_crystals_and_dye_clouds(
-        actinic_exposure=actinic_opt,
-        dev_activity=dev_act,
-        iodide_inhibition=iodide_inh,
-        stock=stock,
-        calibrated=calibrated,
-        origin_x_um=0.0,
-        origin_y_um=0.0,
-        pixel_pitch_um=pixel_pitch_um,
-        samples_per_pixel=config.samples_per_pixel,
-        seed=config.seed,
-    )
-    del actinic_opt, dev_act, iodide_inh
-    mx.clear_cache()
-
-    # Stage 6: Unclipped 36-band Beer-Lambert D55 lightbox + smooth hue-preserving gamut mapping
-    unclipped_srgb = apply_cmy_spectral_lut(cmy_density, tables)
-    lin_display = gamut_map_linear_rgb(unclipped_srgb, color_space=output_space)
-    del unclipped_srgb
-    lin_np = np.array(lin_display, dtype=np.float32, copy=True)
-    del lin_display
-    cmy_np = np.array(cmy_density, dtype=np.float32, copy=True)
-    del cmy_density
-    mx.clear_cache()
-    srgb_np = linear_to_srgb(lin_np)
-
-    frame_area_um2 = (w * pixel_pitch_um) * (h * pixel_pitch_um)
-    crystals_per_cell = sum(layer.crystals_per_cell for layer in stock.crystals.layers_rgb)
-    crystals_frame = int(
-        round(frame_area_um2 / (stock.crystals.cell_size_um**2) * crystals_per_cell)
-    )
-
-    return DevelopResult(
-        stock=stock,
-        srgb_encoded=srgb_np,
-        linear_display_rgb=lin_np,
-        cmy_optical_density=cmy_np,
-        microscope_srgb=micro_np,
-        pixel_pitch_um=pixel_pitch_um,
-        estimated_crystals_frame=crystals_frame,
-        elapsed_seconds=time.perf_counter() - t0,
-        color_space=output_space,
-    )
-
-
-def develop_file(
-    input_path: str | Path,
-    output_dir: str | Path,
-    config: DevelopConfig,
-    save_tiff16: bool = True,
-    save_jpeg: bool = True,
-) -> tuple[DevelopResult, list[Path]]:
-    """Load a camera RAW (.RAF) or image, develop through E-6 crystal physics, and save outputs."""
-    scene = load_linear_scene(
-        input_path,
-        ev_compensation=config.ev_compensation,
-        wb_mode=config.wb_mode,
-        auto_exposure=config.auto_exposure,
-        max_dimension=config.max_dimension,
-        honor_fuji_dr=config.honor_fuji_dr,
-    )
-    result = develop_linear_rgb(scene.linear_rec2020, config=config, input_color_space="rec2020")
-    saved = save_developed_outputs(
-        result,
-        output_dir=Path(output_dir),
-        stem=scene.source_path.stem,
-        save_tiff16=save_tiff16,
-        save_jpeg=save_jpeg,
-    )
-    return result, saved

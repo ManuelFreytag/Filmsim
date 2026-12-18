@@ -19,6 +19,14 @@ with warnings.catch_warnings():
     warnings.simplefilter("ignore")
     import colour
 
+from src.physics.lightbox import (
+    build_d_min_spectrum,
+    build_dye_curve,
+    build_lightbox_tables,
+    build_spectral_densitometer,
+    gamut_map_linear_rgb,
+    gamut_map_linear_rgb_cpu,
+)
 from src.physics.spectral import (
     D65_WHITE_XYZ,
     DISPLAY_P3_TO_SRGB,
@@ -33,20 +41,20 @@ from src.physics.spectral import (
     _get_jakob2019_srgb_coefficients,
     _smooth_srgb_basis_spectra,
     apply_actinic_spectral_lut,
-    build_d_min_spectrum,
-    build_dye_curve,
     build_sensitivity_curve,
-    build_spectral_densitometer,
     build_spectral_tables,
     evaluate_actinic_lut_cpu,
-    gamut_map_linear_rgb,
-    gamut_map_linear_rgb_cpu,
     jakob_hanika_sigmoid_reflectance,
     linear_srgb_to_rec2020,
 )
-from src.pipeline import DevelopConfig, develop_file, develop_linear_rgb
-from src.utils.export import _DISPLAY_P3_TO_XYZ_D65, get_icc_profile_bytes, linear_to_srgb
-from src.utils.raw_loader import _SRGB_TO_REC2020
+from src.pipeline import DevelopConfig, E6Pipeline
+from src.utils.export import (
+    _DISPLAY_P3_TO_XYZ_D65,
+    get_icc_profile_bytes,
+    linear_to_srgb,
+    save_developed_outputs,
+)
+from src.utils.raw_loader import _SRGB_TO_REC2020, load_linear_scene
 from src.utils.stocks import (
     DEFAULT_SPECTRAL_WAVELENGTHS_NM,
     DyeProfile,
@@ -287,19 +295,23 @@ def test_gaussian_fallback_remains_backwards_compatible() -> None:
 
     tab_tables = build_spectral_tables(provia_tab, lut_size=17)
     gauss_tables = build_spectral_tables(provia_gauss, lut_size=17)
+    tab_lightbox = build_lightbox_tables(provia_tab, lut_size=17)
+    gauss_lightbox = build_lightbox_tables(provia_gauss, lut_size=17)
 
+    assert tab_tables.sensitivity_curves_rgb.shape == (3, 36)
     assert gauss_tables.sensitivity_curves_rgb.shape == (3, 36)
-    assert gauss_tables.dye_extinction_cmy.shape == (3, 36)
-    assert gauss_tables.d_min_spectrum.shape == (36,)
+    assert gauss_lightbox.dye_extinction_cmy.shape == (3, 36)
+    assert gauss_lightbox.d_min_spectrum.shape == (36,)
 
     # Confirm tabulated datasheet curves are active and flatten the visible neutral dye sum
     assert (
-        float(np.max(np.abs(tab_tables.dye_extinction_cmy - gauss_tables.dye_extinction_cmy))) > 0.2
+        float(np.max(np.abs(tab_lightbox.dye_extinction_cmy - gauss_lightbox.dye_extinction_cmy)))
+        > 0.2
     )
     vis_band = (WAVELENGTHS_NM >= 420.0) & (WAVELENGTHS_NM <= 660.0)
     tab_net_dmax = provia_tab.d_max_target - float(np.mean(provia_tab.d_min_rgb))
-    tab_unit_sum = np.sum(tab_tables.dye_extinction_cmy, axis=0) / tab_net_dmax
-    gauss_unit_sum = np.sum(gauss_tables.dye_extinction_cmy, axis=0) / tab_net_dmax
+    tab_unit_sum = np.sum(tab_lightbox.dye_extinction_cmy, axis=0) / tab_net_dmax
+    gauss_unit_sum = np.sum(gauss_lightbox.dye_extinction_cmy, axis=0) / tab_net_dmax
     assert float(np.std(tab_unit_sum[vis_band])) < 0.12
     assert float(np.std(tab_unit_sum[vis_band])) < 0.35 * float(np.std(gauss_unit_sum[vis_band]))
 
@@ -310,13 +322,15 @@ def test_tabulated_neutral_coupler_balancing_and_provia_vs_velvia_separation() -
     velvia = load_stock("velvia_50")
     p_tables = build_spectral_tables(provia, lut_size=33)
     v_tables = build_spectral_tables(velvia, lut_size=33)
+    p_lightbox = build_lightbox_tables(provia, lut_size=33)
+    v_lightbox = build_lightbox_tables(velvia, lut_size=33)
 
     cmfs, d55_spd, _ = _cie_cmfs_and_illuminant("D55")
     white_xyz = np.sum(d55_spd[:, None] * cmfs, axis=0)
 
-    for stock, tables in ((provia, p_tables), (velvia, v_tables)):
-        dens = build_spectral_densitometer(stock, tables)
-        unit_dye_od = np.sum(tables.dye_extinction_cmy.astype(np.float64), axis=0) / dens.net_dmax
+    for stock, lightbox in ((provia, p_lightbox), (velvia, v_lightbox)):
+        dens = build_spectral_densitometer(stock, lightbox)
+        unit_dye_od = np.sum(lightbox.dye_extinction_cmy.astype(np.float64), axis=0) / dens.net_dmax
         trans_d1 = np.power(10.0, -unit_dye_od)
         gray_xyz = np.sum((d55_spd * trans_d1)[:, None] * cmfs, axis=0)
         rel_xyz_err = float(np.max(np.abs(gray_xyz / white_xyz - 0.1)))
@@ -503,7 +517,8 @@ def test_display_p3_icc_profile_and_wide_gamut_export(tmp_path: Path) -> None:
     patch = np.zeros((32, 64, 3), dtype=np.float32)
     patch[:, :32, :] = np.array([0.01, 0.65, 0.72], dtype=np.float32)  # Electric Cyan (Rec.2020)
     patch[:, 32:, :] = 0.18  # Neutral mid-gray
-    res_p3 = develop_linear_rgb(
+    velvia_pipeline = E6Pipeline.from_stock("velvia_50")
+    res_p3 = velvia_pipeline.develop(
         patch,
         DevelopConfig(stock_name="velvia_50", samples_per_pixel=4, color_space="p3"),
         input_color_space="rec2020",
@@ -514,11 +529,13 @@ def test_display_p3_icc_profile_and_wide_gamut_export(tmp_path: Path) -> None:
 
     in_tif = tmp_path / "cyan_patch.tif"
     tifffile.imwrite(in_tif, patch, photometric="rgb")
-    _, written = develop_file(
-        in_tif,
-        output_dir=tmp_path / "out",
+    scene = load_linear_scene(in_tif)
+    p3_res = velvia_pipeline.develop(
+        scene.linear_rec2020,
         config=DevelopConfig(stock_name="velvia_50", samples_per_pixel=4, color_space="p3"),
+        input_color_space="rec2020",
     )
+    written = save_developed_outputs(p3_res, output_dir=tmp_path / "out", stem=in_tif.stem)
     tif_out = next(p for p in written if p.suffix == ".tif")
     jpg_out = next(p for p in written if p.suffix == ".jpg")
 

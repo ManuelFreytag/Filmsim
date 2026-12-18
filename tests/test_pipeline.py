@@ -18,14 +18,12 @@ from src.physics.chemistry import (
     solve_e6_first_developer_chemistry,
 )
 from src.physics.crystals import calibrate_stock_crystals, simulate_crystals_and_dye_clouds
+from src.physics.lightbox import build_lightbox_tables
 from src.physics.optics import apply_emulsion_optics
 from src.physics.spectral import build_spectral_tables
-from src.pipeline import (
-    DevelopConfig,
-    develop_file,
-    develop_linear_rgb,
-    get_prepared_stock,
-)
+from src.pipeline import DevelopConfig, E6Pipeline
+from src.utils.export import save_developed_outputs
+from src.utils.raw_loader import load_linear_scene
 from src.utils.stocks import default_stocks_dir, list_stock_names, load_stock
 
 
@@ -51,12 +49,13 @@ def test_spectral_tables_preserve_achromatic_neutrality() -> None:
     for stock_key in ("provia_100f", "velvia_50"):
         stock = load_stock(stock_key)
         tables = build_spectral_tables(stock)
+        lightbox = build_lightbox_tables(stock)
 
         white_actinic = tables.rgb_to_actinic_matrix @ np.array([1.0, 1.0, 1.0], dtype=np.float32)
         np.testing.assert_allclose(white_actinic, np.ones(3, dtype=np.float32), atol=1e-5)
 
         # Mid-table diagonal (u_C == u_M == u_Y) must remain close to neutral D65 gray
-        mid_rgb = tables.cmy_density_lut[20, 20, 20]
+        mid_rgb = lightbox.cmy_density_lut[20, 20, 20]
         channel_spread = float(np.max(mid_rgb) - np.min(mid_rgb))
         assert channel_spread < 0.025
 
@@ -68,7 +67,7 @@ def test_e6_reversal_monotonicity_and_neutral_midgray() -> None:
     for idx, val in enumerate(exposures):
         strip[:, idx * 64 : (idx + 1) * 64, :] = val
 
-    res = develop_linear_rgb(
+    res = E6Pipeline.from_stock("provia_100f").develop(
         strip,
         DevelopConfig(stock_name="provia_100f", samples_per_pixel=16),
     )
@@ -100,11 +99,11 @@ def test_velvia_50_exhibits_steeper_contrast_and_higher_saturation_than_provia()
     scene[:, 64:128, :] = 0.72
     scene[:, 128:192, :] = np.array([0.08, 0.32, 0.07], dtype=np.float32)
 
-    provia = develop_linear_rgb(
+    provia = E6Pipeline.from_stock("provia_100f").develop(
         scene,
         DevelopConfig(stock_name="provia_100f", samples_per_pixel=16),
     )
-    velvia = develop_linear_rgb(
+    velvia = E6Pipeline.from_stock("velvia_50").develop(
         scene,
         DevelopConfig(stock_name="velvia_50", samples_per_pixel=16),
     )
@@ -130,7 +129,9 @@ def test_velvia_50_exhibits_steeper_contrast_and_higher_saturation_than_provia()
 def test_chemistry_uniform_midgray_equilibrium_is_unity() -> None:
     """Verify uniform 18% neutral gray hits exact dev_activity=1.0 and zero net IIE cast."""
     for stock_key in ("provia_100f", "velvia_50"):
-        stock, _, calibrated = get_prepared_stock(stock_key)
+        pipeline = E6Pipeline.from_stock(stock_key)
+        stock = pipeline.stock
+        calibrated = pipeline.calibrated_crystals
 
         mid_exp = mx.full((32, 32, 3), 0.18, dtype=mx.float32)
         dev_mid, inh_mid = solve_e6_first_developer_chemistry(
@@ -154,10 +155,12 @@ def test_provia_100f_slide_contrast_and_clean_highlights() -> None:
     for idx, ev in enumerate(stops_ev):
         wedge[:, idx * 64 : (idx + 1) * 64, :] = 0.18 * (2.0**ev)
 
-    provia = develop_linear_rgb(
+    provia = E6Pipeline.from_stock("provia_100f").develop(
         wedge, DevelopConfig(stock_name="provia_100f", samples_per_pixel=16)
     )
-    velvia = develop_linear_rgb(wedge, DevelopConfig(stock_name="velvia_50", samples_per_pixel=16))
+    velvia = E6Pipeline.from_stock("velvia_50").develop(
+        wedge, DevelopConfig(stock_name="velvia_50", samples_per_pixel=16)
+    )
 
     def _patch_metrics(res) -> tuple[list[float], list[float], list[np.ndarray]]:
         densities: list[float] = []
@@ -193,16 +196,18 @@ def test_provia_100f_slide_contrast_and_clean_highlights() -> None:
 def test_end_to_end_synthetic_target_and_cli(tmp_path: Path) -> None:
     """Verify full file pipeline and CLI write 16-bit TIFF, JPEG, and Grain Microscope PNG."""
     target = write_synthetic_target_tiff(tmp_path / "target.tif", width=360, height=240)
-    result, written = develop_file(
-        input_path=target,
-        output_dir=tmp_path / "out",
+    scene = load_linear_scene(target)
+    result = E6Pipeline.from_stock("provia_100f").develop(
+        scene.linear_rec2020,
         config=DevelopConfig(
             stock_name="provia_100f",
             samples_per_pixel=4,
             render_microscope=True,
             microscope_size_px=128,
         ),
+        input_color_space="rec2020",
     )
+    written = save_developed_outputs(result, output_dir=tmp_path / "out", stem=target.stem)
     assert len(written) == 3
     assert all(p.is_file() for p in written)
     assert result.microscope_srgb is not None
@@ -273,7 +278,7 @@ def test_photon_threshold_wires_through_crystals_and_chemistry() -> None:
     cal_low = calibrate_stock_crystals(low_t)
     cal_high = calibrate_stock_crystals(high_t)
 
-    # Both thresholds must keep Stage 4 uniform 18% mid-gray chemistry at exact unity
+    # Both thresholds must keep Stage 3 uniform 18% mid-gray chemistry at exact unity
     mid_exp = mx.full((24, 24, 3), 0.18, dtype=mx.float32)
     for stock_var, cal_var in ((low_t, cal_low), (high_t, cal_high)):
         dev_mid, inh_mid = solve_e6_first_developer_chemistry(
@@ -309,7 +314,9 @@ def test_photon_threshold_wires_through_crystals_and_chemistry() -> None:
 
 def test_poisson_cell_counts_preserve_shadow_grain_variance() -> None:
     """Verify true spatial Poisson counts retain authentic macro-scale grain variance at E=0."""
-    stock, _, calibrated = get_prepared_stock("provia_100f")
+    pipeline = E6Pipeline.from_stock("provia_100f")
+    stock = pipeline.stock
+    calibrated = pipeline.calibrated_crystals
     # At E=0 (100% crystal survival), fixed-count cells would eliminate cell-to-cell count noise,
     # whereas Poisson(lambda) counts produce measurable block-averaged density variance.
     zeros = mx.zeros((192, 192, 3), dtype=mx.float32)
@@ -348,7 +355,9 @@ def test_e6_darkroom_controls_cli_validation_and_yaml_cleanup() -> None:
         parser.parse_args(["develop", "samples/", "--push", "-1.5"])
 
     # Every agitation mode must keep uniform 18% neutral gray anchored at dev_activity == 1.0
-    stock, _, calibrated = get_prepared_stock("provia_100f")
+    pipeline = E6Pipeline.from_stock("provia_100f")
+    stock = pipeline.stock
+    calibrated = pipeline.calibrated_crystals
     mid_exp = mx.full((24, 24, 3), 0.18, dtype=mx.float32)
     for mode in VALID_AGITATION_MODES:
         dev_mid, inh_mid = solve_e6_first_developer_chemistry(
@@ -363,7 +372,7 @@ def test_e6_darkroom_controls_cli_validation_and_yaml_cleanup() -> None:
 
     # +1 stop push must restore a -1 EV (0.09) neutral gray patch back to nominal mid-gray density
     underexposed = np.full((48, 48, 3), 0.09, dtype=np.float32)
-    pushed = develop_linear_rgb(
+    pushed = E6Pipeline.from_stock("provia_100f").develop(
         underexposed,
         DevelopConfig(stock_name="provia_100f", push_stops=1.0, samples_per_pixel=8),
     )

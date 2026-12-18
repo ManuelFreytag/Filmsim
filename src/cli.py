@@ -19,8 +19,8 @@ from src.physics.chemistry import (
     VALID_AGITATION_MODES,
     validate_push_stops,
 )
-from src.physics.spectral import VALID_OUTPUT_COLOR_SPACES
-from src.pipeline import DevelopConfig, develop_linear_rgb
+from src.physics.lightbox import VALID_OUTPUT_COLOR_SPACES
+from src.pipeline import DevelopConfig, E6Pipeline
 from src.utils.export import save_developed_outputs
 from src.utils.raw_loader import VALID_WB_MODES, is_supported_input, load_linear_scene
 from src.utils.stocks import FILM_FORMATS_MM, list_stock_names, load_stock
@@ -161,9 +161,8 @@ def _cmd_develop(args: argparse.Namespace) -> int:
                 f"({args.format}, {args.color_space}, wb={wb_mode}{dr_note}"
                 f"{push_note}{agit_note}, {args.samples} spp)..."
             )
-            result = develop_linear_rgb(
-                scene.linear_rec2020, config=cfg, input_color_space="rec2020"
-            )
+            pipeline = E6Pipeline.from_stock(stock_key)
+            result = pipeline.develop(scene.linear_rec2020, config=cfg, input_color_space="rec2020")
             written = save_developed_outputs(
                 result,
                 output_dir=out_dir,
@@ -171,14 +170,14 @@ def _cmd_develop(args: argparse.Namespace) -> int:
                 save_tiff16=not args.no_tiff,
                 save_jpeg=not args.no_jpg,
             )
-            h, w, _ = result.srgb_encoded.shape
+            height, width, _ = result.srgb_encoded.shape
             crystals_b = result.estimated_crystals_frame / 1e9
             elapsed = result.elapsed_seconds
             pitch_um = result.pixel_pitch_um
             del result
             gc.collect()
             print(
-                f"  Done in {elapsed:.2f}s | {w}x{h} px "
+                f"  Done in {elapsed:.2f}s | {width}x{height} px "
                 f"({pitch_um:.2f} um/px) | "
                 f"~{crystals_b:.2f}B virtual AgBrI crystals"
             )

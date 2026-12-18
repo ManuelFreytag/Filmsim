@@ -48,7 +48,7 @@ from src.benchmark.synthetic_target import (
     write_synthetic_target_tiff,
 )
 from src.physics.chemistry import AgitationMode
-from src.pipeline import get_prepared_stock
+from src.pipeline import E6Pipeline
 
 
 def benchmark_stock(
@@ -63,11 +63,16 @@ def benchmark_stock(
     t0 = time.perf_counter()
     ref_specs = specs if specs is not None else load_reference_specs()
     preset = ref_specs.presets["fast" if fast else "full"]
-    stock, tables, calibrated = get_prepared_stock(stock_name_or_path)
+    pipeline = E6Pipeline.from_stock(stock_name_or_path)
+    stock = pipeline.stock
+    tables = pipeline.spectral_tables
+    lightbox_tables = pipeline.lightbox_tables
+    calibrated = pipeline.calibrated_crystals
 
     hd = measure_hd_curve(
         stock,
         tables,
+        lightbox_tables,
         calibrated,
         n_steps=preset.hd_n_steps,
         log10_h_min=preset.hd_log10_h_min,
@@ -80,7 +85,7 @@ def benchmark_stock(
     )
     granularity = measure_iso10508_granularity(
         stock,
-        tables,
+        lightbox_tables,
         calibrated,
         exposure_at_net_d1=hd.exposure_at_net_d1,
         sample_pitch_um=preset.rms_sample_pitch_um,
@@ -96,6 +101,7 @@ def benchmark_stock(
     mtf = measure_slanted_edge_mtf(
         stock,
         tables,
+        lightbox_tables,
         calibrated,
         hd=hd,
         pixel_pitch_um=preset.mtf_pixel_pitch_um,
@@ -111,6 +117,7 @@ def benchmark_stock(
     colorimetry = measure_colorimetry_audit(
         stock,
         tables,
+        lightbox_tables,
         calibrated,
         specs=ref_specs,
         patch_px=preset.color_patch_px,
