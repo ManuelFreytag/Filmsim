@@ -19,3 +19,8 @@ samples/
 # Cache
 .pytest_cache
 .ruff_cache
+
+# Local agent config & notes
+AGENTS.md
+.agents/
+TODO.md

@@ -1,6 +1,0 @@
-{
-  "name": "film-test-runner",
-  "displayName": "Film Simulation Test Runner",
-  "version": "1.0.0",
-  "description": "Workspace subagent and delegation rule that isolate pytest runs, Ruff checks, CLI test renders, and rendered image QA from the main conversation context."
-}
