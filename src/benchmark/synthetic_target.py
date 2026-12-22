@@ -11,6 +11,7 @@ import numpy as np
 import tifffile
 from PIL import Image
 
+from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 from src.pipeline import DevelopConfig, E6Pipeline
 from src.utils.export import save_developed_outputs
 from src.utils.raw_loader import load_linear_scene
@@ -217,6 +218,7 @@ def run_synthetic_target_benchmark(
     height: int = 1200,
     samples_per_pixel: int = 12,
     seed: int = 20261215,
+    upsampler: str | Path = DEFAULT_SPECTRAL_UPSAMPLER,
 ) -> tuple[Path, list[SyntheticTargetStockResult]]:
     """Generate the 14-stop HDR synthetic test target, develop each stock, and save triptychs.
 
@@ -240,6 +242,7 @@ def run_synthetic_target_benchmark(
             samples_per_pixel=samples_per_pixel,
             seed=seed,
             render_microscope=False,
+            upsampler=str(upsampler),
         )
         scene = load_linear_scene(
             written_target,
@@ -249,7 +252,7 @@ def run_synthetic_target_benchmark(
             max_dimension=cfg.max_dimension,
             honor_fuji_dr=cfg.honor_fuji_dr,
         )
-        pipeline = E6Pipeline.from_stock(stock_key)
+        pipeline = E6Pipeline.from_stock(stock_key, upsampler=upsampler)
         result = pipeline.develop(scene.linear_rec2020, config=cfg, input_color_space="rec2020")
         written = save_developed_outputs(result, output_dir=out_dir, stem=scene.source_path.stem)
 

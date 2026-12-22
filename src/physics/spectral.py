@@ -1,19 +1,30 @@
-"""Stage 1: 36-band (380-730 nm) spectral upsampling, sensitization LUTs, and shared colorimetry."""
+"""Stage 1: 36-band (380-730 nm) spectral upsampling, 2D `tc` LUTs, and shared colorimetry."""
 
 from __future__ import annotations
 
+import hashlib
 import warnings
 import weakref
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 import mlx.core as mx
 import numpy as np
+from scipy.ndimage import spline_filter
 
 with warnings.catch_warnings():
     warnings.simplefilter("ignore")
     import colour
 
+from src.physics.spectral_luts import (
+    DEFAULT_SPECTRAL_UPSAMPLER,
+    LoadedSpectralLUT,
+    load_spectral_lut,
+    resample_spectral_grid,
+    sample_lut_cubic_2d,
+    xyz_to_tc_b,
+)
 from src.utils.stocks import FilmStock, SensitivityBand
 
 WAVELENGTHS_NM = np.arange(380.0, 740.0, 10.0, dtype=np.float64)
@@ -65,10 +76,6 @@ DISPLAY_P3_TO_SRGB = XYZ_D65_TO_SRGB @ DISPLAY_P3_TO_XYZ_D65
 REC2020_TO_DISPLAY_P3 = XYZ_D65_TO_DISPLAY_P3 @ REC2020_TO_XYZ_D65
 DISPLAY_P3_TO_REC2020 = XYZ_D65_TO_REC2020 @ DISPLAY_P3_TO_XYZ_D65
 
-# Process-wide cache of stock-independent Jakob & Hanika (2019) polynomial coefficients and
-# MacAdam emissive amplitude scales keyed by `(color_space, lut_size)`.
-_JAKOB2019_COEFFS_CACHE: dict[tuple[InputColorSpace, int], tuple[np.ndarray, np.ndarray]] = {}
-
 
 def linear_srgb_to_rec2020(linear_srgb: np.ndarray) -> np.ndarray:
     """Convert linear D65 sRGB radiance to linear D65 Rec.2020 without gamut clipping."""
@@ -79,13 +86,22 @@ def linear_srgb_to_rec2020(linear_srgb: np.ndarray) -> np.ndarray:
 
 @dataclass(frozen=True)
 class SpectralTables:
-    """Pre-integrated 36-band Stage 1 spectral sensitization lookup structures for GPU execution."""
+    """Pre-integrated 36-band Stage 1 spectral sensitization 2D `tc` LUT for GPU execution."""
 
     wavelengths_nm: np.ndarray
     sensitivity_curves_rgb: np.ndarray
-    rgb_to_actinic_matrix: np.ndarray
-    rgb_to_actinic_lut: np.ndarray
+    actinic_lut_2d: np.ndarray
+    spline_coeffs_2d: np.ndarray
+    cat_d65_to_scene: np.ndarray
     input_color_space: InputColorSpace = "rec2020"
+    upsampler_id: str = DEFAULT_SPECTRAL_UPSAMPLER
+    lut_sha256: str = ""
+
+    def rgb_to_xyz_scene(self, color_space: InputColorSpace | None = None) -> np.ndarray:
+        """Return the 3x3 linear RGB -> XYZ matrix adapted to the LUT's scene illuminant."""
+        space = color_space or self.input_color_space
+        base = REC2020_TO_XYZ_D65 if space == "rec2020" else SRGB_TO_XYZ_D65
+        return self.cat_d65_to_scene @ base
 
 
 def _asymmetric_gaussian(
@@ -146,512 +162,188 @@ def _bradford_cat_matrix(src_white_xyz: np.ndarray, dst_white_xyz: np.ndarray) -
     return np.linalg.inv(m_bradford) @ scale @ m_bradford
 
 
-def _smooth_rgb_basis_spectra(
-    wl: np.ndarray,
-    d65_spd: np.ndarray,
-    cmfs: np.ndarray,
-    rgb_to_xyz: np.ndarray = REC2020_TO_XYZ_D65,
-) -> np.ndarray:
-    """Build 3 smooth reflectance basis spectra matching `rgb_to_xyz` primary XYZ under D65.
+def _scene_illuminant_cat(scene_illuminant: str | None, observer_name: str) -> np.ndarray:
+    """Return the 3x3 Bradford CAT from D65 to `scene_illuminant` (identity for D65 / None)."""
+    if scene_illuminant is None or scene_illuminant.upper() == "D65":
+        return np.eye(3, dtype=np.float64)
 
-    Retained as the linear 3x3 reference projection (`rgb_to_actinic_matrix`), while Stage 1
-    execution uses the full 64^3 non-negative Jakob & Hanika (2019) sigmoid reflectance LUT.
+    shape = colour.SpectralShape(380, 730, 10)
+    cmfs = colour.MSDS_CMFS[observer_name].copy().align(shape).values
+    illum_spd = colour.SDS_ILLUMINANTS[scene_illuminant].copy().align(shape).values
+    white_xyz = np.sum(illum_spd[:, None] * cmfs, axis=0)
+    white_xyz = white_xyz / max(float(white_xyz[1]), 1e-12)
+    return _bradford_cat_matrix(D65_WHITE_XYZ, white_xyz)
+
+
+def _prefilter_cubic_2d_float4(table_2d: np.ndarray) -> np.ndarray:
+    """Prefilter `(N, N, 3)` into a `(N+3, N+3, 4)` float32 cubic B-spline halo for Metal.
+
+    Matches SciPy `map_coordinates(..., order=3, mode="nearest")` by edge-prepadding 12 cells
+    prior to `spline_filter` and keeping the 1-lo / 2-hi halo needed for branchless 4x4 taps.
     """
-    raw_lobes = np.stack(
-        [
-            1.0 / (1.0 + np.exp(-(wl - 592.0) / 14.0)),
-            np.exp(-0.5 * ((wl - 535.0) / 36.0) ** 2),
-            1.0 / (1.0 + np.exp((wl - 492.0) / 14.0)),
-        ],
-        axis=0,
-    )
-    y_norm = float(np.sum(d65_spd * cmfs[:, 1]))
-    lobe_xyz = (raw_lobes * d65_spd[None, :]) @ cmfs / y_norm
-    target_xyz = rgb_to_xyz.T
-    mix = target_xyz @ np.linalg.inv(lobe_xyz)
-    basis_reflectance = mix @ raw_lobes
-
-    sum_reflectance = np.sum(basis_reflectance, axis=0, keepdims=True)
-    residual = (1.0 - sum_reflectance) / 3.0
-    return basis_reflectance + residual
-
-
-def _smooth_srgb_basis_spectra(wl: np.ndarray, d65_spd: np.ndarray, cmfs: np.ndarray) -> np.ndarray:
-    """Build 3 smooth reflectance basis spectra matching sRGB primary XYZ under D65."""
-    return _smooth_rgb_basis_spectra(wl, d65_spd, cmfs, rgb_to_xyz=SRGB_TO_XYZ_D65)
-
-
-def _normalized_wavelength_basis(wl: np.ndarray = WAVELENGTHS_NM) -> np.ndarray:
-    """Return centered quadratic polynomial basis `[t^2, t, 1]` on `[-1, 1]` across 380-730 nm."""
-    t_norm = (wl - 555.0) / 175.0
-    return np.stack([t_norm * t_norm, t_norm, np.ones_like(t_norm)], axis=0)
-
-
-def jakob_hanika_sigmoid_reflectance(
-    coeffs: np.ndarray, wl: np.ndarray = WAVELENGTHS_NM
-) -> np.ndarray:
-    """Evaluate Jakob & Hanika (2019) sigmoid reflectance `0.5 + 0.5 * p / sqrt(1 + p^2)`."""
-    basis = _normalized_wavelength_basis(wl)
-    poly = np.asarray(coeffs, dtype=np.float64) @ basis
-    return 0.5 + 0.5 * poly / np.sqrt(1.0 + poly * poly)
-
-
-def _upsample_3d_volume_linear(vol: np.ndarray, target_size: int) -> np.ndarray:
-    """Separably trilinear-upsample a `(N, N, N, C)` volume to `(target_size, ..., C)`."""
-    src_size = vol.shape[0]
-    if src_size == target_size:
-        return vol.copy()
-    pos = np.linspace(0.0, src_size - 1.0, target_size, dtype=np.float64)
-    i0 = np.floor(pos).astype(np.int32)
-    i1 = np.minimum(i0 + 1, src_size - 1)
-    weight = pos - i0
-    vx = (1.0 - weight)[:, None, None, None] * vol[i0] + weight[:, None, None, None] * vol[i1]
-    vy = (1.0 - weight)[None, :, None, None] * vx[:, i0] + weight[None, :, None, None] * vx[:, i1]
-    return (1.0 - weight)[None, None, :, None] * vy[:, :, i0] + weight[None, None, :, None] * vy[
-        :, :, i1
-    ]
-
-
-def _refine_jakob2019_active_nodes(
-    target_xyz: np.ndarray,
-    coeffs: np.ndarray,
-    basis: np.ndarray,
-    observer_weights: np.ndarray,
-    max_iters: int,
-    tol: float,
-) -> np.ndarray:
-    """Run batched Levenberg-Marquardt Newton steps on unconverged Jakob-Hanika grid nodes."""
-    eye3 = np.eye(3, dtype=np.float64)[None, :, :]
-    reg = np.diag([1e-8, 1e-8, 0.0])[None, :, :]
-    active = np.arange(target_xyz.shape[0])
-
-    for it in range(max_iters):
-        if active.size == 0:
-            break
-        ca = coeffs[active]
-        ta = target_xyz[active]
-        poly = ca @ basis
-        inv_s = 1.0 / np.sqrt(1.0 + poly * poly)
-        refl = 0.5 + 0.5 * poly * inv_s
-        err = (refl @ observer_weights) - ta
-
-        still = np.max(np.abs(err), axis=1) > tol
-        if not np.any(still):
-            break
-
-        active = active[still]
-        ca = ca[still]
-        err = err[still]
-        f_prime = 0.5 * (inv_s[still] ** 3)
-
-        jac = np.einsum("la,nl,bl->nab", observer_weights, f_prime, basis)
-        lam = 1e-7 if it < 10 else 1e-5
-        hess = np.swapaxes(jac, 1, 2) @ jac + lam * eye3 + reg
-        rhs = np.einsum("nab,na->nb", jac, err)
-        dc = np.linalg.solve(hess, rhs[..., None])[..., 0]
-        step_norm = np.linalg.norm(dc, axis=1, keepdims=True)
-        scale = np.minimum(1.0, 3.0 / np.maximum(step_norm, 1e-12))
-        coeffs[active] = ca - scale * dc
-
+    n = table_2d.shape[0]
+    pad = 12
+    coeffs = np.zeros((n + 3, n + 3, 4), dtype=np.float32)
+    for ch in range(3):
+        padded = np.pad(table_2d[:, :, ch], pad, mode="edge")
+        filtered = spline_filter(padded, order=3, mode="nearest")
+        coeffs[:, :, ch] = filtered[pad - 1 : pad + n + 2, pad - 1 : pad + n + 2].astype(np.float32)
     return coeffs
 
 
-def _solve_jakob2019_homotopy(
-    target_xyz: np.ndarray,
-    basis: np.ndarray,
-    observer_w: np.ndarray,
-    white_xyz: np.ndarray,
-    final_iters: int = 14,
-) -> np.ndarray:
-    """Solve Jakob-Hanika sigmoid coefficients via 3-step homotopy from flat neutral gray."""
-    y_init = np.clip(target_xyz[:, 1], 1e-4, 1.0 - 1e-4)
-    u_init = 2.0 * y_init - 1.0
-    coeffs = np.zeros_like(target_xyz)
-    coeffs[:, 2] = u_init / np.sqrt(1.0 - u_init * u_init)
-
-    neutral_xyz = y_init[:, None] * white_xyz
-    for alpha in (0.33, 0.67, 1.0):
-        goal_xyz = (1.0 - alpha) * neutral_xyz + alpha * target_xyz
-        coeffs = _refine_jakob2019_active_nodes(
-            goal_xyz, coeffs, basis, observer_w, max_iters=10, tol=2e-5
-        )
-    return _refine_jakob2019_active_nodes(
-        target_xyz, coeffs, basis, observer_w, max_iters=final_iters, tol=1e-6
-    )
-
-
-def _eval_jakob2019_macadam_stats(
-    coeffs: np.ndarray,
-    target_xyz: np.ndarray,
-    basis: np.ndarray,
-    observer_w: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return `(relative_xyz_err, max_reflectance)` for detecting Rösch-MacAdam ceiling hits."""
-    poly = coeffs @ basis
-    refl = 0.5 + 0.5 * poly / np.sqrt(1.0 + poly * poly)
-    abs_err = np.max(np.abs((refl @ observer_w) - target_xyz), axis=1)
-    rel_err = abs_err / np.maximum(np.max(target_xyz, axis=1), 0.05)
-    return rel_err, np.max(refl, axis=1)
-
-
-def _trilinear_sample_3d(vol: np.ndarray, coords_01: np.ndarray) -> np.ndarray:
-    """Trilinearly sample a `(N, N, N, C)` volume at normalized `[0, 1]^3` coordinates."""
-    size = vol.shape[0]
-    pos = np.clip(coords_01, 0.0, 1.0) * float(size - 1)
-    i0 = np.minimum(np.floor(pos).astype(np.int32), size - 2)
-    d = pos - i0
-    out = np.zeros((coords_01.shape[0], vol.shape[-1]), dtype=np.float64)
-    for dr in (0, 1):
-        wr = d[:, 0] if dr else (1.0 - d[:, 0])
-        for dg in (0, 1):
-            wg = d[:, 1] if dg else (1.0 - d[:, 1])
-            for db in (0, 1):
-                wb = d[:, 2] if db else (1.0 - d[:, 2])
-                out += (wr * wg * wb)[:, None] * vol[i0[:, 0] + dr, i0[:, 1] + dg, i0[:, 2] + db]
-    return out
-
-
-def _get_jakob2019_coefficients(
-    lut_size: int,
-    d65_spd: np.ndarray,
-    cmfs: np.ndarray,
-    color_space: InputColorSpace = "rec2020",
-) -> tuple[np.ndarray, np.ndarray]:
-    """Solve and cache `(coeffs, radiance_scale)` for Jakob & Hanika (2019) spectral upsampling.
-
-    Uses a 3-step homotopy continuation from flat neutral gray on a `17^3` coarse lattice followed
-    by separable 3D warm-start interpolation and active-set Newton refinement at `lut_size^3`.
-
-    For wide-gamut `rec2020`, two physical boundaries are handled explicitly via `radiance_scale`:
-    - **Dark-shadow UV floor (`max(rgb) < 0.15`)**: deep-shadow blue colors have tiny CIE 1931
-      tristimulus values where unconstrained Newton can fall into unphysical 380 nm UV metamers.
-      Lifting dark targets to `max == 0.15` and scaling the recovered reflectance down by
-      `max(rgb) / 0.15` preserves exact CIE XYZ, bounded `R(lambda) in [0, 1]`, and strict
-      monotonicity to zero.
-    - **Rösch-MacAdam ceiling (`max(R) > 0.94` with `>1.5%` rel. XYZ error)**: bright monochromatic
-      Rec.2020 corners exceed physical diffuse reflectance `R <= 1`. Scaling down onto the optimal
-      reflectance solid and recording emissive amplitude `A = 1 / s in (1, 4]` keeps the spectrum
-      `L(lambda) = A * R_s(lambda) * I_D65(lambda)` strictly non-negative and UV-leak-free.
-    """
-    cache_key = (color_space, lut_size)
-    if cache_key in _JAKOB2019_COEFFS_CACHE:
-        return _JAKOB2019_COEFFS_CACHE[cache_key]
-
-    rgb_to_xyz = REC2020_TO_XYZ_D65 if color_space == "rec2020" else SRGB_TO_XYZ_D65
-    dark_floor = 0.15 if color_space == "rec2020" else 0.0
-    basis = _normalized_wavelength_basis(WAVELENGTHS_NM)
-    y_norm = float(np.sum(d65_spd * cmfs[:, 1]))
-    observer_w = (d65_spd[:, None] * cmfs) / y_norm
-    white_xyz = np.sum(observer_w, axis=0, keepdims=True)
-
-    coarse_n = min(lut_size, 17)
-    g_coarse = np.linspace(0.0, 1.0, coarse_n, dtype=np.float64)
-    rgb_coarse = np.stack(
-        np.meshgrid(g_coarse, g_coarse, g_coarse, indexing="ij"), axis=-1
-    ).reshape(-1, 3)
-
-    rgb_c_solve = rgb_coarse.copy()
-    scale_coarse_flat = np.ones(rgb_coarse.shape[0], dtype=np.float64)
-    if dark_floor > 0.0:
-        max_c = np.max(rgb_coarse, axis=1)
-        dark_c = (max_c > 0.0) & (max_c < dark_floor)
-        zero_c = max_c == 0.0
-        rgb_c_solve[dark_c] = rgb_coarse[dark_c] * (dark_floor / max_c[dark_c, None])
-        scale_coarse_flat[dark_c] = max_c[dark_c] / dark_floor
-        rgb_c_solve[zero_c] = dark_floor
-        scale_coarse_flat[zero_c] = 0.0
-
-    xyz_coarse = np.clip(rgb_c_solve, 1e-4, 1.0 - 1e-4) @ rgb_to_xyz.T
-    c_coarse_flat = _solve_jakob2019_homotopy(
-        xyz_coarse, basis, observer_w, white_xyz, final_iters=14
-    )
-
-    if color_space == "rec2020":
-        rel_err, r_max = _eval_jakob2019_macadam_stats(c_coarse_flat, xyz_coarse, basis, observer_w)
-        oog_idx = np.where((scale_coarse_flat >= 0.999) & (r_max > 0.94) & (rel_err > 0.015))[0]
-        if oog_idx.size > 0:
-            lo = np.full(oog_idx.size, 0.25, dtype=np.float64)
-            hi = np.ones(oog_idx.size, dtype=np.float64)
-            base_xyz = xyz_coarse[oog_idx]
-            for _ in range(6):
-                mid = 0.5 * (lo + hi)
-                test_xyz = mid[:, None] * base_xyz
-                c_trial = _solve_jakob2019_homotopy(
-                    test_xyz, basis, observer_w, white_xyz, final_iters=10
-                )
-                re_t, rmax_t = _eval_jakob2019_macadam_stats(c_trial, test_xyz, basis, observer_w)
-                fits = (re_t <= 0.02) | (rmax_t <= 0.92)
-                lo = np.where(fits, mid, lo)
-                hi = np.where(fits, hi, mid)
-            c_coarse_flat[oog_idx] = _solve_jakob2019_homotopy(
-                lo[:, None] * base_xyz, basis, observer_w, white_xyz, final_iters=14
-            )
-            scale_coarse_flat[oog_idx] = 1.0 / lo
-
-    c_coarse = c_coarse_flat.reshape((coarse_n, coarse_n, coarse_n, 3))
-    scale_coarse = scale_coarse_flat.reshape((coarse_n, coarse_n, coarse_n))
-
-    if coarse_n == lut_size:
-        _JAKOB2019_COEFFS_CACHE[cache_key] = (c_coarse, scale_coarse)
-        return c_coarse, scale_coarse
-
-    macadam_coarse = np.maximum(scale_coarse, 1.0)
-    vol_coarse = np.concatenate([c_coarse, macadam_coarse[..., None]], axis=-1)
-    vol_fine = _upsample_3d_volume_linear(vol_coarse, lut_size).reshape(-1, 4)
-    c_fine_flat = vol_fine[:, :3].copy()
-    scale_fine_flat = np.maximum(vol_fine[:, 3], 1.0)
-
-    g_fine = np.linspace(0.0, 1.0, lut_size, dtype=np.float64)
-    rgb_fine = np.stack(np.meshgrid(g_fine, g_fine, g_fine, indexing="ij"), axis=-1).reshape(-1, 3)
-    rgb_f_solve = rgb_fine.copy()
-
-    if dark_floor > 0.0:
-        max_f = np.max(rgb_fine, axis=1)
-        dark_f = (max_f > 0.0) & (max_f < dark_floor)
-        zero_f = max_f == 0.0
-        rgb_f_solve[dark_f] = rgb_fine[dark_f] * (dark_floor / max_f[dark_f, None])
-        scale_fine_flat[dark_f] = max_f[dark_f] / dark_floor
-        rgb_f_solve[zero_f] = dark_floor
-        scale_fine_flat[zero_f] = 0.0
-        if np.any(dark_f):
-            c_fine_flat[dark_f] = _trilinear_sample_3d(c_coarse, rgb_f_solve[dark_f])
-
-    xyz_fine_solve = np.clip(rgb_f_solve, 1e-4, 1.0 - 1e-4) @ rgb_to_xyz.T
-    target_scaled = xyz_fine_solve / np.maximum(scale_fine_flat, 1.0)[:, None]
-    c_fine_flat = _refine_jakob2019_active_nodes(
-        target_scaled, c_fine_flat, basis, observer_w, max_iters=10, tol=2e-5
-    )
-
-    c_fine = c_fine_flat.reshape((lut_size, lut_size, lut_size, 3))
-    scale_fine = scale_fine_flat.reshape((lut_size, lut_size, lut_size))
-    _JAKOB2019_COEFFS_CACHE[cache_key] = (c_fine, scale_fine)
-    return c_fine, scale_fine
-
-
-def _get_jakob2019_srgb_coefficients(
-    lut_size: int, d65_spd: np.ndarray, cmfs: np.ndarray
-) -> np.ndarray:
-    """Solve and cache `(lut_size, lut_size, lut_size, 3)` Jakob & Hanika (2019) sRGB coeffs."""
-    coeffs, _ = _get_jakob2019_coefficients(lut_size, d65_spd, cmfs, color_space="srgb")
-    return coeffs
-
-
-def _get_jakob2019_rec2020_coefficients(
-    lut_size: int, d65_spd: np.ndarray, cmfs: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    """Solve and cache `(coeffs, emissive_scale)` for Jakob & Hanika (2019) Rec.2020 upsampling."""
-    return _get_jakob2019_coefficients(lut_size, d65_spd, cmfs, color_space="rec2020")
-
-
-def build_jakob2019_actinic_lut(
+def _build_actinic_2d_lut(
+    loaded: LoadedSpectralLUT,
     sens_rgb: np.ndarray,
-    d65_spd: np.ndarray,
-    cmfs: np.ndarray,
-    lut_size: int = 64,
-    input_color_space: InputColorSpace = "rec2020",
+    taking_illuminant: str,
+    cat_d65_to_scene: np.ndarray,
 ) -> np.ndarray:
-    """Bake the `(lut_size, lut_size, lut_size, 3)` Jakob & Hanika (2019) spectral exposure 3D LUT.
+    """Fold 36-band spectral integration and midgray normalization into a `(N, N, 3)` `tc` LUT."""
+    spectra_36 = resample_spectral_grid(loaded.spectra_2d, loaded.wavelengths_nm, WAVELENGTHS_NM)
 
-    Maps normalized linear D65 RGB (`rec2020` by default, or `srgb`) in `[0, 1]^3` -> smooth
-    non-negative 36-band sigmoid spectrum `A * R_JH(lambda) * I_D65(lambda)` -> integrated actinic
-    layer exposure `E_R, E_G, E_B`. Enforces exact flat reflectance on the neutral diagonal
-    `R == G == B = g` so grays remain strictly achromatic (`E_R == E_G == E_B == g`).
-    """
-    coeffs_vol, scale_vol = _get_jakob2019_coefficients(
-        lut_size, d65_spd, cmfs, color_space=input_color_space
-    )
-    coeffs = coeffs_vol.reshape(-1, 3)
-    emissive_scale = scale_vol.reshape(-1, 1)
-    basis = _normalized_wavelength_basis(WAVELENGTHS_NM)
+    if loaded.kind == "reflectance":
+        _, taking_spd, _ = _cie_cmfs_and_illuminant(taking_illuminant)
+        weights = sens_rgb.astype(np.float64) * taking_spd[None, :]
+    else:
+        weights = sens_rgb.astype(np.float64)
 
-    # Factory daylight normalization: flat 100% D65 diffuse white produces (1.0, 1.0, 1.0) exposure.
-    sens_d65 = sens_rgb * d65_spd[None, :]
-    sens_d65_norm = sens_d65 / np.sum(sens_d65, axis=1, keepdims=True)  # (3, 36)
+    act_2d_raw = spectra_36 @ weights.T  # (N, N, 3)
 
-    n_total = coeffs.shape[0]
-    actinic_flat = np.empty((n_total, 3), dtype=np.float32)
-    chunk = 16384
-    for start in range(0, n_total, chunk):
-        end = min(start + chunk, n_total)
-        poly = coeffs[start:end] @ basis
-        refl = 0.5 + 0.5 * poly / np.sqrt(1.0 + poly * poly)
-        actinic_flat[start:end] = ((refl @ sens_d65_norm.T) * emissive_scale[start:end]).astype(
-            np.float32
+    xyz_mid = (loaded.midgray * (cat_d65_to_scene @ D65_WHITE_XYZ))[None, :]
+    tc_mid, b_mid = xyz_to_tc_b(xyz_mid)
+    act_mid_raw = sample_lut_cubic_2d(act_2d_raw, tc_mid)[0] * b_mid[0]
+    if np.any(act_mid_raw <= 0.0) or not np.all(np.isfinite(act_mid_raw)):
+        raise ValueError(
+            f"Spectral LUT '{loaded.identifier}' produced non-positive midgray "
+            f"response: {act_mid_raw}"
         )
 
-    actinic_lut = actinic_flat.reshape((lut_size, lut_size, lut_size, 3))
-    diag = np.arange(lut_size)
-    grid_vals = np.linspace(0.0, 1.0, lut_size, dtype=np.float32)
-    actinic_lut[diag, diag, diag, :] = grid_vals[:, None]
-    return actinic_lut
+    act_2d_norm = act_2d_raw * (loaded.midgray / act_mid_raw)[None, None, :]
+    if not np.all(np.isfinite(act_2d_norm)):
+        raise ValueError(f"Integrated 2D actinic LUT for '{loaded.identifier}' is non-finite")
+    return act_2d_norm
 
 
-def evaluate_actinic_lut_cpu(linear_srgb: np.ndarray, actinic_lut: np.ndarray) -> np.ndarray:
-    """Evaluate the 64^3 spectral exposure LUT on CPU via unbounded HDR tetrahedral interpolation.
-
-    Decomposes unbounded scene radiance `rgb >= 0` into `hdr_scale = max(1.0, max(R, G, B))` and
-    normalized reflectance `rgb / hdr_scale in [0, 1]^3`, then applies 6-simplex tetrahedral
-    interpolation (4 vertices per sample, sharing the `(0,0,0)->(1,1,1)` main diagonal) so neutral
-    grays preserve `E_R == E_G == E_B` to float32 precision while HDR highlights never clip.
-    """
-    rgb = np.maximum(np.asarray(linear_srgb, dtype=np.float32), 0.0)
+def evaluate_actinic_lut_cpu(
+    linear_rgb: np.ndarray,
+    tables: SpectralTables,
+    *,
+    input_color_space: InputColorSpace | None = None,
+) -> np.ndarray:
+    """Evaluate the 2D `tc` spectral exposure LUT on CPU via SciPy 2D cubic B-splines."""
+    rgb = np.maximum(np.asarray(linear_rgb, dtype=np.float64), 0.0)
     orig_shape = rgb.shape
-    flat = rgb.reshape(-1, 3)
+    mat = tables.rgb_to_xyz_scene(input_color_space)
+    tc, brightness = xyz_to_tc_b(rgb.reshape(-1, 3) @ mat.T)
 
-    lut_size = actinic_lut.shape[0]
-    scale = float(lut_size - 1)
-    hdr_scale = np.maximum(1.0, np.max(flat, axis=1, keepdims=True))
-    norm_rgb = np.clip(flat / hdr_scale, 0.0, 1.0) * scale
-
-    i0 = np.minimum(np.floor(norm_rgb).astype(np.int32), lut_size - 2)
-    i1 = i0 + 1
-    d = norm_rgb - i0.astype(np.float32)
-
-    r0, g0, b0 = i0[:, 0], i0[:, 1], i0[:, 2]
-    r1, g1, b1 = i1[:, 0], i1[:, 1], i1[:, 2]
-    dr, dg, db = d[:, 0:1], d[:, 1:2], d[:, 2:3]
-
-    c000 = actinic_lut[r0, g0, b0]
-    c111 = actinic_lut[r1, g1, b1]
-    c100 = actinic_lut[r1, g0, b0]
-    c010 = actinic_lut[r0, g1, b0]
-    c001 = actinic_lut[r0, g0, b1]
-    c110 = actinic_lut[r1, g1, b0]
-    c101 = actinic_lut[r1, g0, b1]
-    c011 = actinic_lut[r0, g1, b1]
-
-    v1 = (1.0 - dr) * c000 + (dr - dg) * c100 + (dg - db) * c110 + db * c111
-    v2 = (1.0 - dr) * c000 + (dr - db) * c100 + (db - dg) * c101 + dg * c111
-    v3 = (1.0 - dg) * c000 + (dg - dr) * c010 + (dr - db) * c110 + db * c111
-    v4 = (1.0 - dg) * c000 + (dg - db) * c010 + (db - dr) * c011 + dr * c111
-    v5 = (1.0 - db) * c000 + (db - dr) * c001 + (dr - dg) * c101 + dg * c111
-    v6 = (1.0 - db) * c000 + (db - dg) * c001 + (dg - dr) * c011 + dr * c111
-
-    rg = dr >= dg
-    gb = dg >= db
-    rb = dr >= db
-
-    out = np.where(
-        rg & gb,
-        v1,
-        np.where(
-            rg & ~gb & rb,
-            v2,
-            np.where(
-                ~rg & rb,
-                v3,
-                np.where(~rg & gb & ~rb, v4, np.where(rg & ~rb, v5, v6)),
-            ),
-        ),
-    )
-    return np.maximum(out * hdr_scale, 0.0).astype(np.float32).reshape(orig_shape)
+    out = np.zeros((tc.shape[0], 3), dtype=np.float64)
+    nonzero = brightness > 1e-12
+    if np.any(nonzero):
+        unit_act = sample_lut_cubic_2d(tables.actinic_lut_2d, tc[nonzero])
+        out[nonzero] = np.maximum(unit_act, 0.0) * brightness[nonzero, None]
+    return out.astype(np.float32).reshape(orig_shape)
 
 
 def build_spectral_tables(
     stock: FilmStock,
-    lut_size: int = 64,
     input_color_space: InputColorSpace = "rec2020",
+    upsampler: str | Path = DEFAULT_SPECTRAL_UPSAMPLER,
 ) -> SpectralTables:
-    """Precompute the Stage 1 64^3 Rec.2020 Jakob-Hanika spectral sensitization 3D LUT.
-
-    Collapses 36-wavelength integrals against `S_l(lambda)` into a prebaked `lut_size^3`
-    lookup table over non-negative Jakob & Hanika (2019) sigmoid spectra under D65.
-    """
+    """Precompute the Stage 1 native 2D `tc` spectral sensitization LUT for `stock`."""
     wavelengths = WAVELENGTHS_NM
-    cmfs, _, d65_spd = _cie_cmfs_and_illuminant(stock.illuminant)
     sens_rgb = np.stack(
         [build_sensitivity_curve(band, wavelengths) for band in stock.sensitivity_rgb], axis=0
     )
 
-    rgb_to_xyz = REC2020_TO_XYZ_D65 if input_color_space == "rec2020" else SRGB_TO_XYZ_D65
-    basis_refl = _smooth_rgb_basis_spectra(wavelengths, d65_spd, cmfs, rgb_to_xyz=rgb_to_xyz)
-    basis_radiance = basis_refl * d65_spd[None, :]
-    raw_matrix = sens_rgb @ basis_radiance.T
-    row_sums = np.sum(raw_matrix, axis=1, keepdims=True)
-    rgb_to_actinic = (raw_matrix / row_sums).astype(np.float32)
-
-    actinic_lut_3d = build_jakob2019_actinic_lut(
+    loaded = load_spectral_lut(upsampler)
+    cat_d65_to_scene = _scene_illuminant_cat(loaded.scene_illuminant, loaded.observer)
+    act_2d_f64 = _build_actinic_2d_lut(
+        loaded,
         sens_rgb,
-        d65_spd,
-        cmfs,
-        lut_size=lut_size,
-        input_color_space=input_color_space,
+        taking_illuminant=stock.illuminant,
+        cat_d65_to_scene=cat_d65_to_scene,
     )
+    act_2d_f32 = act_2d_f64.astype(np.float32)
+    spline_coeffs_2d = _prefilter_cubic_2d_float4(act_2d_f64)
+    lut_sha256 = hashlib.sha256(act_2d_f32.tobytes()).hexdigest()
+
     return SpectralTables(
         wavelengths_nm=wavelengths.astype(np.float32),
         sensitivity_curves_rgb=sens_rgb.astype(np.float32),
-        rgb_to_actinic_matrix=rgb_to_actinic,
-        rgb_to_actinic_lut=actinic_lut_3d,
+        actinic_lut_2d=act_2d_f32,
+        spline_coeffs_2d=spline_coeffs_2d,
+        cat_d65_to_scene=cat_d65_to_scene,
         input_color_space=input_color_space,
+        upsampler_id=loaded.identifier,
+        lut_sha256=lut_sha256,
     )
 
 
-_ACTINIC_LUT3D_KERNEL_HEADER = """
-inline float3 eval_tetrahedral_actinic(
+_ACTINIC_LUT2D_KERNEL_HEADER = """
+inline float3 eval_cubic2d_actinic(
     float r_raw,
     float g_raw,
     float b_raw,
-    const device float* lut,
-    uint L,
-    float max_L,
-    uint stride_r,
-    uint stride_g
+    float3 m0,
+    float3 m1,
+    float3 m2,
+    const device float4* lut4,
+    uint N,
+    uint stride_u
 ) {
-    float r = max(r_raw, 0.0f);
-    float g = max(g_raw, 0.0f);
-    float b = max(b_raw, 0.0f);
+    float3 rgb = max(float3(r_raw, g_raw, b_raw), float3(0.0f));
+    float X = dot(m0, rgb);
+    float Y = dot(m1, rgb);
+    float Z = dot(m2, rgb);
 
-    float hdr_scale = max(1.0f, max(r, max(g, b)));
-    float scale = max_L / hdr_scale;
-
-    float fr = clamp(r * scale, 0.0f, max_L);
-    float fg = clamp(g * scale, 0.0f, max_L);
-    float fb = clamp(b * scale, 0.0f, max_L);
-
-    uint r0 = min(uint(fr), L - 2u);
-    uint g0 = min(uint(fg), L - 2u);
-    uint b0 = min(uint(fb), L - 2u);
-    uint r1 = r0 + 1u;
-    uint g1 = g0 + 1u;
-    uint b1 = b0 + 1u;
-
-    float dr = fr - float(r0);
-    float dg = fg - float(g0);
-    float db = fb - float(b0);
-
-    auto fetch = [&](uint ir, uint ig, uint ib) -> float3 {
-        uint off = ir * stride_r + ig * stride_g + ib * 3u;
-        return float3(lut[off], lut[off + 1u], lut[off + 2u]);
-    };
-
-    float3 c000 = fetch(r0, g0, b0);
-    float3 c111 = fetch(r1, g1, b1);
-    float3 v;
-
-    if (dr >= dg) {
-        if (dg >= db) {
-            v = (1.0f - dr) * c000 + (dr - dg) * fetch(r1, g0, b0)
-              + (dg - db) * fetch(r1, g1, b0) + db * c111;
-        } else if (dr >= db) {
-            v = (1.0f - dr) * c000 + (dr - db) * fetch(r1, g0, b0)
-              + (db - dg) * fetch(r1, g0, b1) + dg * c111;
-        } else {
-            v = (1.0f - db) * c000 + (db - dr) * fetch(r0, g0, b1)
-              + (dr - dg) * fetch(r1, g0, b1) + dg * c111;
-        }
-    } else {
-        if (dr >= db) {
-            v = (1.0f - dg) * c000 + (dg - dr) * fetch(r0, g1, b0)
-              + (dr - db) * fetch(r1, g1, b0) + db * c111;
-        } else if (dg >= db) {
-            v = (1.0f - dg) * c000 + (dg - db) * fetch(r0, g1, b0)
-              + (db - dr) * fetch(r0, g1, b1) + dr * c111;
-        } else {
-            v = (1.0f - db) * c000 + (db - dg) * fetch(r0, g0, b1)
-              + (dg - dr) * fetch(r0, g1, b1) + dr * c111;
-        }
+    float b_sum = X + Y + Z;
+    if (b_sum <= 1e-12f) {
+        return float3(0.0f);
     }
-    return max(v * hdr_scale, float3(0.0f));
+
+    float inv_b = 1.0f / b_sum;
+    float one_minus_x = max(1.0f - X * inv_b, 1e-12f);
+    float u = clamp(one_minus_x * one_minus_x, 0.0f, 1.0f);
+    float v = clamp((Y * inv_b) / one_minus_x, 0.0f, 1.0f);
+
+    float max_idx = float(N - 1u);
+    float fu = u * max_idx;
+    float fv = v * max_idx;
+    uint iu = min(uint(fu), N - 1u);
+    uint iv = min(uint(fv), N - 1u);
+    float fx = fu - float(iu);
+    float fy = fv - float(iv);
+
+    float omx = 1.0f - fx;
+    float fx2 = fx * fx;
+    float fx3 = fx2 * fx;
+    float wx0 = (omx * omx * omx) * (1.0f / 6.0f);
+    float wx1 = (3.0f * fx3 - 6.0f * fx2 + 4.0f) * (1.0f / 6.0f);
+    float wx2 = (-3.0f * fx3 + 3.0f * fx2 + 3.0f * fx + 1.0f) * (1.0f / 6.0f);
+    float wx3 = fx3 * (1.0f / 6.0f);
+
+    float omy = 1.0f - fy;
+    float fy2 = fy * fy;
+    float fy3 = fy2 * fy;
+    float wy0 = (omy * omy * omy) * (1.0f / 6.0f);
+    float wy1 = (3.0f * fy3 - 6.0f * fy2 + 4.0f) * (1.0f / 6.0f);
+    float wy2 = (-3.0f * fy3 + 3.0f * fy2 + 3.0f * fy + 1.0f) * (1.0f / 6.0f);
+    float wy3 = fy3 * (1.0f / 6.0f);
+
+    uint row0 = iu * stride_u + iv;
+    float4 r0 = wy0 * lut4[row0] + wy1 * lut4[row0 + 1u]
+              + wy2 * lut4[row0 + 2u] + wy3 * lut4[row0 + 3u];
+    uint row1 = row0 + stride_u;
+    float4 r1 = wy0 * lut4[row1] + wy1 * lut4[row1 + 1u]
+              + wy2 * lut4[row1 + 2u] + wy3 * lut4[row1 + 3u];
+    uint row2 = row1 + stride_u;
+    float4 r2 = wy0 * lut4[row2] + wy1 * lut4[row2 + 1u]
+              + wy2 * lut4[row2 + 2u] + wy3 * lut4[row2 + 3u];
+    uint row3 = row2 + stride_u;
+    float4 r3 = wy0 * lut4[row3] + wy1 * lut4[row3 + 1u]
+              + wy2 * lut4[row3 + 2u] + wy3 * lut4[row3 + 3u];
+
+    float4 val = wx0 * r0 + wx1 * r1 + wx2 * r2 + wx3 * r3;
+    return max(val.xyz * b_sum, float3(0.0f));
 }
 
 inline void load_rgb4(
@@ -682,15 +374,17 @@ inline void load_rgb4(
 }
 """
 
-_ACTINIC_LUT3D_KERNEL_BODY = """
+_ACTINIC_LUT2D_KERNEL_BODY = """
 uint idx4 = thread_position_in_grid.x;
 uint n_pixels = uint(lut_params[0]);
-uint L = uint(lut_params[1]);
+uint N = uint(lut_params[1]);
 uint n_quads = n_pixels >> 2u;
+uint stride_u = N + 3u;
 
-float max_L = float(L - 1u);
-uint stride_g = L * 3u;
-uint stride_r = L * stride_g;
+float3 m0 = float3(rgb_to_xyz[0], rgb_to_xyz[1], rgb_to_xyz[2]);
+float3 m1 = float3(rgb_to_xyz[3], rgb_to_xyz[4], rgb_to_xyz[5]);
+float3 m2 = float3(rgb_to_xyz[6], rgb_to_xyz[7], rgb_to_xyz[8]);
+const device float4* lut4 = reinterpret_cast<const device float4*>(lut);
 
 if (idx4 < n_quads) {
     device float4* out4 = reinterpret_cast<device float4*>(actinic_out);
@@ -701,10 +395,10 @@ if (idx4 < n_quads) {
     float4 v2;
     load_rgb4(rgb_in, idx4, v0, v1, v2);
 
-    float3 e0 = eval_tetrahedral_actinic(v0.x, v0.y, v0.z, lut, L, max_L, stride_r, stride_g);
-    float3 e1 = eval_tetrahedral_actinic(v0.w, v1.x, v1.y, lut, L, max_L, stride_r, stride_g);
-    float3 e2 = eval_tetrahedral_actinic(v1.z, v1.w, v2.x, lut, L, max_L, stride_r, stride_g);
-    float3 e3 = eval_tetrahedral_actinic(v2.y, v2.z, v2.w, lut, L, max_L, stride_r, stride_g);
+    float3 e0 = eval_cubic2d_actinic(v0.x, v0.y, v0.z, m0, m1, m2, lut4, N, stride_u);
+    float3 e1 = eval_cubic2d_actinic(v0.w, v1.x, v1.y, m0, m1, m2, lut4, N, stride_u);
+    float3 e2 = eval_cubic2d_actinic(v1.z, v1.w, v2.x, m0, m1, m2, lut4, N, stride_u);
+    float3 e3 = eval_cubic2d_actinic(v2.y, v2.z, v2.w, m0, m1, m2, lut4, N, stride_u);
 
     out4[vec_base + 0u] = float4(e0.x, e0.y, e0.z, e1.x);
     out4[vec_base + 1u] = float4(e1.y, e1.z, e2.x, e2.y);
@@ -715,9 +409,9 @@ if (idx4 < n_quads) {
 if (idx4 == n_quads) {
     for (uint p = n_quads * 4u; p < n_pixels; ++p) {
         uint base3 = p * 3u;
-        float3 e = eval_tetrahedral_actinic(
+        float3 e = eval_cubic2d_actinic(
             rgb_in[base3], rgb_in[base3 + 1u], rgb_in[base3 + 2u],
-            lut, L, max_L, stride_r, stride_g
+            m0, m1, m2, lut4, N, stride_u
         );
         actinic_out[base3 + 0u] = e.x;
         actinic_out[base3 + 1u] = e.y;
@@ -726,23 +420,24 @@ if (idx4 == n_quads) {
 }
 """
 
-_COMPILED_ACTINIC_LUT3D_KERNEL = None
+_COMPILED_ACTINIC_LUT2D_KERNEL = None
 _ACTINIC_LUT_GPU_CACHE: dict[int, mx.array] = {}
+_ACTINIC_MAT_GPU_CACHE: dict[int, dict[InputColorSpace, mx.array]] = {}
 _ACTINIC_PARAMS_CACHE: dict[tuple[int, int], mx.array] = {}
 
 
-def _get_actinic_lut3d_kernel():
-    """Compile and cache the inline Metal 64^3 Jakob-Hanika spectral upsampling LUT kernel."""
-    global _COMPILED_ACTINIC_LUT3D_KERNEL
-    if _COMPILED_ACTINIC_LUT3D_KERNEL is None:
-        _COMPILED_ACTINIC_LUT3D_KERNEL = mx.fast.metal_kernel(
-            name="jakob_hanika_actinic_lut3d_vec4_kernel",
-            input_names=["rgb_in", "lut", "lut_params"],
+def _get_actinic_lut2d_kernel():
+    """Compile and cache the inline Metal 2D cubic B-spline `tc` spectral LUT kernel."""
+    global _COMPILED_ACTINIC_LUT2D_KERNEL
+    if _COMPILED_ACTINIC_LUT2D_KERNEL is None:
+        _COMPILED_ACTINIC_LUT2D_KERNEL = mx.fast.metal_kernel(
+            name="actinic_spectral_lut2d_cubic_vec4_kernel",
+            input_names=["rgb_in", "lut", "rgb_to_xyz", "lut_params"],
             output_names=["actinic_out"],
-            header=_ACTINIC_LUT3D_KERNEL_HEADER,
-            source=_ACTINIC_LUT3D_KERNEL_BODY,
+            header=_ACTINIC_LUT2D_KERNEL_HEADER,
+            source=_ACTINIC_LUT2D_KERNEL_BODY,
         )
-    return _COMPILED_ACTINIC_LUT3D_KERNEL
+    return _COMPILED_ACTINIC_LUT2D_KERNEL
 
 
 def apply_actinic_spectral_lut(
@@ -751,58 +446,51 @@ def apply_actinic_spectral_lut(
     *,
     input_color_space: InputColorSpace | None = None,
 ) -> mx.array:
-    """Upsample linear D65 RGB to 3-layer actinic exposure via the 64^3 Jakob-Hanika Metal LUT.
+    """Upsample linear D65 RGB to 3-layer actinic exposure via the 2D `tc` Metal cubic LUT.
 
-    Executes unbounded HDR tetrahedral 3D LUT interpolation in a single Metal dispatch for frames
-    up to 67 MP (`< 3 ms` on 26.1 MP X-S20 frames on Apple M2 Pro), preserving exact neutral grays
-    while capturing non-negative narrowband spectral metamerism.
-
-    When `input_color_space` is omitted, `linear_rgb` is assumed to already match
-    `tables.input_color_space` (`"rec2020"` by default). Passing `input_color_space="srgb"`
-    converts sRGB inputs into the table's Rec.2020 working space automatically.
+    Evaluates the native `(N, N, 3)` chromaticity LUT directly in `(u, v, b)` space using a
+    prefiltered 4x4 cubic B-spline kernel, preserving exact neutral grays, native chromaticity
+    resolution, and unbounded HDR linearity across `"rec2020"` and `"srgb"` inputs.
     """
-    kernel = _get_actinic_lut3d_kernel()
+    kernel = _get_actinic_lut2d_kernel()
     src_space = input_color_space or tables.input_color_space
-    if src_space != tables.input_color_space:
-        mat_np = (
-            SRGB_TO_REC2020
-            if (src_space == "srgb" and tables.input_color_space == "rec2020")
-            else REC2020_TO_SRGB
-        ).astype(np.float32)
-        if isinstance(linear_rgb, mx.array):
-            rgb_mx = mx.contiguous(mx.maximum(linear_rgb @ mx.array(mat_np.T), 0.0))
-        else:
-            arr = np.asarray(linear_rgb, dtype=np.float32)
-            rgb_mx = mx.array(np.maximum(arr @ mat_np.T, 0.0).astype(np.float32))
-    else:
-        rgb_mx = (
-            mx.contiguous(linear_rgb)
-            if isinstance(linear_rgb, mx.array)
-            else mx.array(np.asarray(linear_rgb, dtype=np.float32))
-        )
+    rgb_mx = (
+        mx.contiguous(linear_rgb)
+        if isinstance(linear_rgb, mx.array)
+        else mx.array(np.asarray(linear_rgb, dtype=np.float32))
+    )
     height, width, _ = rgb_mx.shape
-    lut_size = int(tables.rgb_to_actinic_lut.shape[0])
+    lut_n = int(tables.actinic_lut_2d.shape[0])
 
     cache_key = id(tables)
     if cache_key not in _ACTINIC_LUT_GPU_CACHE:
-        lut_arr = mx.array(tables.rgb_to_actinic_lut.reshape(-1))
+        lut_arr = mx.array(tables.spline_coeffs_2d.reshape(-1))
         mx.eval(lut_arr)
         _ACTINIC_LUT_GPU_CACHE[cache_key] = lut_arr
+        _ACTINIC_MAT_GPU_CACHE[cache_key] = {}
         weakref.finalize(tables, _ACTINIC_LUT_GPU_CACHE.pop, cache_key, None)
+        weakref.finalize(tables, _ACTINIC_MAT_GPU_CACHE.pop, cache_key, None)
     lut_mx = _ACTINIC_LUT_GPU_CACHE[cache_key]
+
+    mat_cache = _ACTINIC_MAT_GPU_CACHE[cache_key]
+    if src_space not in mat_cache:
+        mat_arr = mx.array(tables.rgb_to_xyz_scene(src_space).astype(np.float32).reshape(-1))
+        mx.eval(mat_arr)
+        mat_cache[src_space] = mat_arr
+    mat_mx = mat_cache[src_space]
 
     n_pixels = height * width
     max_single_dispatch = 67_108_864
     if n_pixels <= max_single_dispatch:
-        p_key = (n_pixels, lut_size)
+        p_key = (n_pixels, lut_n)
         if p_key not in _ACTINIC_PARAMS_CACHE:
-            p_arr = mx.array(np.array([n_pixels, lut_size], dtype=np.int32))
+            p_arr = mx.array(np.array([n_pixels, lut_n], dtype=np.int32))
             mx.eval(p_arr)
             _ACTINIC_PARAMS_CACHE[p_key] = p_arr
         params = _ACTINIC_PARAMS_CACHE[p_key]
         n_threads = (n_pixels >> 2) + (1 if (n_pixels & 3) else 0)
         (actinic_flat,) = kernel(
-            inputs=[rgb_mx.reshape(-1), lut_mx, params],
+            inputs=[rgb_mx.reshape(-1), lut_mx, mat_mx, params],
             grid=(max(1, n_threads), 1, 1),
             threadgroup=(256, 1, 1),
             output_shapes=[(n_pixels * 3,)],
@@ -818,10 +506,10 @@ def apply_actinic_spectral_lut(
         row_end = min(row_start + strip_rows, height)
         strip_height = row_end - row_start
         spixels = strip_height * width
-        params = mx.array(np.array([spixels, lut_size], dtype=np.int32))
+        params = mx.array(np.array([spixels, lut_n], dtype=np.int32))
         n_threads = (spixels >> 2) + (1 if (spixels & 3) else 0)
         (strip_flat,) = kernel(
-            inputs=[mx.contiguous(rgb_mx[row_start:row_end]).reshape(-1), lut_mx, params],
+            inputs=[mx.contiguous(rgb_mx[row_start:row_end]).reshape(-1), lut_mx, mat_mx, params],
             grid=(max(1, n_threads), 1, 1),
             threadgroup=(256, 1, 1),
             output_shapes=[(spixels * 3,)],

@@ -163,6 +163,35 @@ class ColorPatchAudit:
 
 
 @dataclass(frozen=True)
+class SpectralUpsamplingSetAudit:
+    """Stage 1 ground-truth accuracy on one measured reflectance dataset."""
+
+    dataset_name: str
+    n_patches: int
+    mean_abs_stop_err_rgb: tuple[float, float, float]
+    rms_stop_err_rgb: tuple[float, float, float]
+    max_abs_stop_err_rgb: tuple[float, float, float]
+    mean_abs_stop_err: float
+    rms_stop_err: float
+    max_abs_stop_err: float
+    pipeline_mean_delta_e2000: float
+    pipeline_rms_delta_e2000: float
+    pipeline_max_delta_e2000: float
+    worst_patch_name: str
+    worst_patch_delta_e2000: float
+
+
+@dataclass(frozen=True)
+class SpectralUpsamplingAuditResult:
+    """Stage 1 spectral upsampling ground-truth audit across measured reflectance sets."""
+
+    upsampler_id: str
+    lut_sha256: str
+    colorchecker_24: SpectralUpsamplingSetAudit
+    skin_foliage_heldout: SpectralUpsamplingSetAudit
+
+
+@dataclass(frozen=True)
 class ColorimetryAuditResult:
     """24-patch ColorChecker, neutral ramp, and saturated primary gamut audit."""
 
@@ -180,6 +209,7 @@ class ColorimetryAuditResult:
     primary_max_clipping_hue_twist_deg: float
     primary_gamut_clip_rate: float
     patches: tuple[ColorPatchAudit, ...]
+    spectral_upsampling: SpectralUpsamplingAuditResult | None = None
 
 
 @dataclass(frozen=True)
@@ -208,6 +238,7 @@ class BenchmarkSuiteReport:
     seed: int
     fast_mode: bool
     stocks: tuple[StockBenchmarkReport, ...]
+    upsampler: str = "arctic2026"
 
     def to_dict(self) -> dict:
         """Convert the full benchmark suite report into a JSON-serializable dict."""

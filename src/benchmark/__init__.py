@@ -11,7 +11,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from src.benchmark.acutance import measure_slanted_edge_mtf
-from src.benchmark.colorimetry import measure_colorimetry_audit
+from src.benchmark.colorimetry import (
+    measure_colorimetry_audit,
+    measure_spectral_upsampling_ground_truth,
+)
 from src.benchmark.reporting import (
     format_markdown_report,
     render_hd_curves_svg,
@@ -35,6 +38,8 @@ from src.benchmark.specs import (
     HDCharacteristicResult,
     ReferenceSpecs,
     SlantedEdgeMTFResult,
+    SpectralUpsamplingAuditResult,
+    SpectralUpsamplingSetAudit,
     StockBenchmarkReport,
     default_benchmarks_dir,
     load_reference_specs,
@@ -48,6 +53,7 @@ from src.benchmark.synthetic_target import (
     write_synthetic_target_tiff,
 )
 from src.physics.chemistry import AgitationMode
+from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 from src.pipeline import E6Pipeline
 
 
@@ -58,12 +64,13 @@ def benchmark_stock(
     specs: ReferenceSpecs | None = None,
     push_stops: float = 0.0,
     agitation: AgitationMode = "rotary",
+    upsampler: str | Path = DEFAULT_SPECTRAL_UPSAMPLER,
 ) -> StockBenchmarkReport:
     """Run the full 4-part quantitative datasheet benchmark suite for a single film stock."""
     t0 = time.perf_counter()
     ref_specs = specs if specs is not None else load_reference_specs()
     preset = ref_specs.presets["fast" if fast else "full"]
-    pipeline = E6Pipeline.from_stock(stock_name_or_path)
+    pipeline = E6Pipeline.from_stock(stock_name_or_path, upsampler=upsampler)
     stock = pipeline.stock
     tables = pipeline.spectral_tables
     lightbox_tables = pipeline.lightbox_tables
@@ -150,6 +157,7 @@ def benchmark_stocks(
     specs: ReferenceSpecs | None = None,
     push_stops: float = 0.0,
     agitation: AgitationMode = "rotary",
+    upsampler: str | Path = DEFAULT_SPECTRAL_UPSAMPLER,
 ) -> BenchmarkSuiteReport:
     """Run the quantitative benchmark suite across one or more film stocks."""
     ref_specs = specs if specs is not None else load_reference_specs()
@@ -161,14 +169,21 @@ def benchmark_stocks(
             specs=ref_specs,
             push_stops=push_stops,
             agitation=agitation,
+            upsampler=upsampler,
         )
         for name in stock_names
+    )
+    resolved_upsampler = (
+        reports[0].colorimetry.spectral_upsampling.upsampler_id
+        if reports and reports[0].colorimetry.spectral_upsampling is not None
+        else str(upsampler)
     )
     return BenchmarkSuiteReport(
         generated_utc=datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         seed=seed,
         fast_mode=fast,
         stocks=reports,
+        upsampler=resolved_upsampler,
     )
 
 
@@ -185,6 +200,8 @@ __all__ = [
     "HDCharacteristicResult",
     "ReferenceSpecs",
     "SlantedEdgeMTFResult",
+    "SpectralUpsamplingAuditResult",
+    "SpectralUpsamplingSetAudit",
     "StockBenchmarkReport",
     "SyntheticTargetStockResult",
     "SyntheticTargetZoneMeasurement",
@@ -199,6 +216,7 @@ __all__ = [
     "measure_hd_curve",
     "measure_iso10508_granularity",
     "measure_slanted_edge_mtf",
+    "measure_spectral_upsampling_ground_truth",
     "render_hd_curves_svg",
     "render_mtf_curves_svg",
     "run_synthetic_target_benchmark",

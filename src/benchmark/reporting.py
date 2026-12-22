@@ -31,7 +31,8 @@ def format_markdown_report(
         "# `filmsim` Quantitative Sensitometry & Physics Benchmark Report",
         "",
         f"- **Generated (UTC):** `{suite.generated_utc}`",
-        f"- **Seed:** `{suite.seed}` | **Mode:** `{'fast' if suite.fast_mode else 'full'}`",
+        f"- **Seed:** `{suite.seed}` | **Mode:** `{'fast' if suite.fast_mode else 'full'}` | "
+        f"**Upsampler:** `{suite.upsampler}`",
         "- **Plots:** `sensitometry_hd_curves.svg`, `sensitometry_mtf_curves.svg`",
         "",
         "## 1. Executive Summary vs. Fujifilm Datasheets",
@@ -209,6 +210,34 @@ def format_markdown_report(
                 f"{p.clipping_hue_twist_deg:+.2f} | "
                 f"{'YES' if p.is_out_of_srgb_gamut else 'no'} |"
             )
+
+        if r.colorimetry.spectral_upsampling is not None:
+            su = r.colorimetry.spectral_upsampling
+            lines.extend(
+                [
+                    "",
+                    (
+                        f"#### Stage 1 Spectral Upsampling Ground Truth "
+                        f"(`{su.upsampler_id}`, LUT SHA-256 `{su.lut_sha256[:12]}`)"
+                    ),
+                    "",
+                    "| Measured Dataset | R/G/B Mean Stop Err (EV) | RMS Stop Err (EV) | "
+                    "Max Stop Err (EV) | Pipeline Mean / Max dE2000 | Worst Patch |",
+                    "| :--- | :--- | ---: | ---: | ---: | :--- |",
+                ]
+            )
+            for ds in (su.colorchecker_24, su.skin_foliage_heldout):
+                rgb_s = (
+                    f"({ds.mean_abs_stop_err_rgb[0]:.3f}, "
+                    f"{ds.mean_abs_stop_err_rgb[1]:.3f}, "
+                    f"{ds.mean_abs_stop_err_rgb[2]:.3f})"
+                )
+                lines.append(
+                    f"| {ds.dataset_name} | `{rgb_s}` | {ds.rms_stop_err:.4f} | "
+                    f"{ds.max_abs_stop_err:.4f} | "
+                    f"{ds.pipeline_mean_delta_e2000:.2f} / {ds.pipeline_max_delta_e2000:.2f} | "
+                    f"{ds.worst_patch_name} ({ds.worst_patch_delta_e2000:.2f}) |"
+                )
 
     lines.append("")
     return "\n".join(lines)

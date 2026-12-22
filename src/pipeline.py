@@ -35,11 +35,12 @@ from src.physics.spectral import (
     apply_actinic_spectral_lut,
     build_spectral_tables,
 )
+from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 from src.utils.export import linear_to_srgb
 from src.utils.raw_loader import WhiteBalanceMode
 from src.utils.stocks import FILM_FORMATS_MM, FilmStock, load_stock
 
-_PIPELINE_CACHE: dict[str, E6Pipeline] = {}
+_PIPELINE_CACHE: dict[tuple[str, str], E6Pipeline] = {}
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,7 @@ class DevelopConfig:
     color_space: OutputColorSpace = "srgb"
     push_stops: float = 0.0
     agitation: AgitationMode = "rotary"
+    upsampler: str = DEFAULT_SPECTRAL_UPSAMPLER
 
 
 @dataclass(frozen=True)
@@ -131,7 +133,7 @@ class E6Pipeline:
     """Reusable 5-stage physical E-6 reversal emulsion pipeline bound to a prepared film stock.
 
     Executes stages in strict physical order:
-    1. Spectral sensitization (`sensitize`): wide-gamut Rec.2020 64^3 Jakob-Hanika 3D LUT.
+    1. Spectral sensitization (`sensitize`): wide-gamut Rec.2020 2D chromaticity spectral LUT.
     2. Intra-emulsion optics (`apply_optics`): Mie turbidity MTF and film-base halation.
     3. First-Developer chemistry (`solve_chemistry`): 2D reaction-diffusion & iodide inhibition.
     4. Crystals & dye clouds (`develop_crystals`): cellular Poisson AgBrI + CMY reversal dyes.
@@ -155,12 +157,17 @@ class E6Pipeline:
         self.calibrated_crystals = calibrated_crystals
 
     @classmethod
-    def from_stock(cls, stock_name_or_path: str | Path) -> E6Pipeline:
+    def from_stock(
+        cls,
+        stock_name_or_path: str | Path,
+        *,
+        upsampler: str | Path = DEFAULT_SPECTRAL_UPSAMPLER,
+    ) -> E6Pipeline:
         """Load, pre-integrate, and calibrate a film stock into a cached `E6Pipeline`."""
-        key = str(stock_name_or_path)
+        key = (str(stock_name_or_path), str(upsampler))
         if key not in _PIPELINE_CACHE:
             stock = load_stock(stock_name_or_path)
-            spectral_tables = build_spectral_tables(stock, lut_size=64)
+            spectral_tables = build_spectral_tables(stock, upsampler=upsampler)
             lightbox_tables = build_lightbox_tables(stock, lut_size=64)
             calibrated_crystals = calibrate_stock_crystals(stock)
             _PIPELINE_CACHE[key] = cls(
@@ -187,7 +194,7 @@ class E6Pipeline:
         *,
         input_color_space: InputColorSpace = "srgb",
     ) -> mx.array:
-        """Stage 1: Upsample linear scene RGB to 3-layer actinic exposure via 64^3 3D LUT."""
+        """Stage 1: Upsample linear RGB to 3-layer actinic exposure via 2D chromaticity LUT."""
         return apply_actinic_spectral_lut(
             linear_rgb,
             self.spectral_tables,
@@ -325,7 +332,7 @@ class E6Pipeline:
         # Frame gate geometry: project sensor grid directly onto the chosen film gate (no resize)
         pixel_pitch_um = self.pixel_pitch_for_frame(height, width, config.film_format)
 
-        # Stage 1: Spectral sensitization (wide-gamut Rec.2020 64^3 Jakob-Hanika 36-band LUT)
+        # Stage 1: Spectral sensitization (wide-gamut Rec.2020 2D chromaticity spectral LUT)
         actinic_0 = self.sensitize(linear_rgb, input_color_space=input_color_space)
 
         # Stage 2: Intra-emulsion Mie turbidity MTF & film-base halation via tiled 2D GPU FFT

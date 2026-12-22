@@ -25,9 +25,11 @@ from src.physics.spectral import (
     build_spectral_tables,
     linear_srgb_to_rec2020,
 )
+from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 
 __all__ = [
     "CalibratedCrystalParams",
+    "DEFAULT_SPECTRAL_UPSAMPLER",
     "InputColorSpace",
     "LightboxTables",
     "OutputColorSpace",

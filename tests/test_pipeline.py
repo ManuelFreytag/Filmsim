@@ -20,7 +20,7 @@ from src.physics.chemistry import (
 from src.physics.crystals import calibrate_stock_crystals, simulate_crystals_and_dye_clouds
 from src.physics.lightbox import build_lightbox_tables
 from src.physics.optics import apply_emulsion_optics
-from src.physics.spectral import build_spectral_tables
+from src.physics.spectral import apply_actinic_spectral_lut, build_spectral_tables
 from src.pipeline import DevelopConfig, E6Pipeline
 from src.utils.export import save_developed_outputs
 from src.utils.raw_loader import load_linear_scene
@@ -51,8 +51,10 @@ def test_spectral_tables_preserve_achromatic_neutrality() -> None:
         tables = build_spectral_tables(stock)
         lightbox = build_lightbox_tables(stock)
 
-        white_actinic = tables.rgb_to_actinic_matrix @ np.array([1.0, 1.0, 1.0], dtype=np.float32)
-        np.testing.assert_allclose(white_actinic, np.ones(3, dtype=np.float32), atol=1e-5)
+        white_actinic = np.asarray(
+            apply_actinic_spectral_lut(np.ones((1, 1, 3), dtype=np.float32), tables)
+        )[0, 0]
+        np.testing.assert_allclose(white_actinic, np.ones(3, dtype=np.float32), atol=1e-4)
 
         # Mid-table diagonal (u_C == u_M == u_Y) must remain close to neutral D65 gray
         mid_rgb = lightbox.cmy_density_lut[20, 20, 20]

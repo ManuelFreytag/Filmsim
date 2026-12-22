@@ -20,6 +20,7 @@ from src.physics.chemistry import (
     validate_push_stops,
 )
 from src.physics.lightbox import VALID_OUTPUT_COLOR_SPACES
+from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 from src.pipeline import DevelopConfig, E6Pipeline
 from src.utils.export import save_developed_outputs
 from src.utils.raw_loader import VALID_WB_MODES, is_supported_input, load_linear_scene
@@ -153,15 +154,21 @@ def _cmd_develop(args: argparse.Namespace) -> int:
                 color_space=args.color_space,
                 push_stops=args.push,
                 agitation=args.agitation,
+                upsampler=args.upsampler,
             )
             push_note = f", push={args.push:+.1f}EV" if args.push != 0.0 else ""
             agit_note = f", agit={args.agitation}" if args.agitation != "rotary" else ""
+            ups_note = (
+                f", upsampler={args.upsampler}"
+                if args.upsampler != DEFAULT_SPECTRAL_UPSAMPLER
+                else ""
+            )
             print(
                 f"Developing {file_path.name} -> [{stock_key}] "
                 f"({args.format}, {args.color_space}, wb={wb_mode}{dr_note}"
-                f"{push_note}{agit_note}, {args.samples} spp)..."
+                f"{push_note}{agit_note}{ups_note}, {args.samples} spp)..."
             )
-            pipeline = E6Pipeline.from_stock(stock_key)
+            pipeline = E6Pipeline.from_stock(stock_key, upsampler=args.upsampler)
             result = pipeline.develop(scene.linear_rec2020, config=cfg, input_color_space="rec2020")
             written = save_developed_outputs(
                 result,
@@ -198,6 +205,7 @@ def _cmd_test_target(args: argparse.Namespace) -> int:
         width=args.width,
         height=args.height,
         samples_per_pixel=args.samples,
+        upsampler=args.upsampler,
     )
     _print_synthetic_target_results(target_path, args.width, args.height, results)
     return 0
@@ -214,7 +222,8 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
     if args.push != 0.0 or args.agitation != "rotary":
         chem_note = f", push={args.push:+.1f}EV, agitation={args.agitation}"
     print(
-        f"Running sensitometry benchmark ({mode_label}, seed={args.seed}{chem_note}) on: {joined}"
+        f"Running sensitometry benchmark ({mode_label}, seed={args.seed}, "
+        f"upsampler={args.upsampler}{chem_note}) on: {joined}"
     )
     suite = benchmark_stocks(
         stock_keys,
@@ -222,10 +231,20 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
         fast=args.fast,
         push_stops=args.push,
         agitation=args.agitation,
+        upsampler=args.upsampler,
     )
     written = write_benchmark_artifacts(suite, output_dir=out_dir)
 
     for r in suite.stocks:
+        s1_note = ""
+        if r.colorimetry.spectral_upsampling is not None:
+            su = r.colorimetry.spectral_upsampling
+            s1_note = (
+                f" | S1[{su.upsampler_id}] CC24={su.colorchecker_24.rms_stop_err:.3f}EV/"
+                f"dE={su.colorchecker_24.pipeline_mean_delta_e2000:.2f} "
+                f"SkinFol={su.skin_foliage_heldout.rms_stop_err:.3f}EV/"
+                f"dE={su.skin_foliage_heldout.pipeline_mean_delta_e2000:.2f}"
+            )
         print(
             f"  [{r.stock_key:<11}] "
             f"Dmin={r.hd.d_min_visual:.3f} Dmax={r.hd.d_max_visual:.2f}/{r.d_max_target:.2f} "
@@ -233,7 +252,7 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
             f"RMS={r.granularity.rms_visual:.2f}/{r.rms_granularity_target} | "
             f"Mackie={r.mtf.mackie_peak_5_15_cymm * 100.0:.1f}%@{r.mtf.mackie_peak_freq_cymm:.0f} "
             f"MTF50={r.mtf.mtf_50_freq_cymm:.1f}cy/mm | "
-            f"neut={r.colorimetry.neutral_srgb_max_spread:.4f} ({r.elapsed_seconds:.2f}s)"
+            f"neut={r.colorimetry.neutral_srgb_max_spread:.4f}{s1_note} ({r.elapsed_seconds:.2f}s)"
         )
     for p in written:
         print(f"  -> {p}")
@@ -247,6 +266,7 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
             height=height,
             samples_per_pixel=spp,
             seed=args.seed,
+            upsampler=args.upsampler,
         )
         _print_synthetic_target_results(target_path, width, height, target_results)
 
@@ -347,6 +367,12 @@ def build_parser() -> argparse.ArgumentParser:
             "'rotary' (default, continuous lab agitation), 'intermittent', or 'stand'"
         ),
     )
+    upsampler_help = (
+        "Stage 1 spectral upsampler: 'arctic2026' (default) or 'athanor' ('athanor2027') "
+        "(CC BY-SA 4.0 reflectance LUTs cached & SHA-256 verified on first use), "
+        "or path to a local .toml spectral LUT descriptor"
+    )
+    dev.add_argument("--upsampler", default=DEFAULT_SPECTRAL_UPSAMPLER, help=upsampler_help)
     dev.add_argument("--no-tiff", action="store_true", help="Skip 16-bit TIFF export")
     dev.add_argument("--no-jpg", action="store_true", help="Skip sRGB JPEG export")
 
@@ -359,6 +385,7 @@ def build_parser() -> argparse.ArgumentParser:
     tt.add_argument("--width", type=int, default=1800, help="Synthetic target width")
     tt.add_argument("--height", type=int, default=1200, help="Synthetic target height")
     tt.add_argument("--samples", type=int, default=12, help="Monte Carlo samples per pixel")
+    tt.add_argument("--upsampler", default=DEFAULT_SPECTRAL_UPSAMPLER, help=upsampler_help)
 
     bm = sub.add_parser(
         "benchmark",
@@ -392,6 +419,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="rotary",
         help="E-6 First-Developer agitation regime ('rotary', 'intermittent', or 'stand')",
     )
+    bm.add_argument("--upsampler", default=DEFAULT_SPECTRAL_UPSAMPLER, help=upsampler_help)
     bm.add_argument(
         "--with-target",
         action="store_true",
