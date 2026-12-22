@@ -3,6 +3,8 @@ name = "filmsim"
 version = "0.1.0"
 description = "Physics-based silver-halide crystal and E-6 dye-cloud film simulator on Apple MLX/Metal"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "manu", email = "manuel.freytag26@gmail.com" }
 ]
