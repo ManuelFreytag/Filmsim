@@ -245,6 +245,16 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
                 f"SkinFol={su.skin_foliage_heldout.rms_stop_err:.3f}EV/"
                 f"dE={su.skin_foliage_heldout.pipeline_mean_delta_e2000:.2f}"
             )
+        extra_note = ""
+        if r.granularity.nps_coarse_to_fine_ratio > 0.0:
+            extra_note += f" NPS={r.granularity.nps_coarse_to_fine_ratio:.1f}x"
+        if r.halation is not None:
+            extra_note += (
+                f" haloR/B={r.halation.optical_halo_r_to_b_ratio:.1f}x/"
+                f"{r.halation.optical_halo_half_reach_um:.0f}um"
+            )
+        if r.spatial_chemistry is not None:
+            extra_note += f" edge={r.spatial_chemistry.border_contrast_boost_od:+.3f}OD"
         print(
             f"  [{r.stock_key:<11}] "
             f"Dmin={r.hd.d_min_visual:.3f} Dmax={r.hd.d_max_visual:.2f}/{r.d_max_target:.2f} "
@@ -252,7 +262,8 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
             f"RMS={r.granularity.rms_visual:.2f}/{r.rms_granularity_target} | "
             f"Mackie={r.mtf.mackie_peak_5_15_cymm * 100.0:.1f}%@{r.mtf.mackie_peak_freq_cymm:.0f} "
             f"MTF50={r.mtf.mtf_50_freq_cymm:.1f}cy/mm | "
-            f"neut={r.colorimetry.neutral_srgb_max_spread:.4f}{s1_note} ({r.elapsed_seconds:.2f}s)"
+            f"neut={r.colorimetry.neutral_srgb_max_spread:.4f}{extra_note}{s1_note} "
+            f"({r.elapsed_seconds:.2f}s)"
         )
     for p in written:
         print(f"  -> {p}")

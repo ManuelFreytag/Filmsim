@@ -128,6 +128,34 @@ def format_markdown_report(
                 f"{sf.selwyn_g_od_um:.4f} |"
             )
 
+        if r.granularity.nps_coarse_to_fine_ratio > 0.0:
+            lines.extend(
+                [
+                    "",
+                    (
+                        f"- **Grain Texture (Radial NPS, `OD^2·um^2`):** "
+                        f"10-40 cy/mm = `{r.granularity.nps_low_10_40:.4f}`, "
+                        f"40-100 cy/mm = `{r.granularity.nps_mid_40_100:.4f}`, "
+                        f"100-250 cy/mm = `{r.granularity.nps_high_100_250:.4f}`, "
+                        f"coarse/fine = **{r.granularity.nps_coarse_to_fine_ratio:.2f}x**"
+                    ),
+                ]
+            )
+        if r.granularity.multi_density_rms:
+            lines.extend(
+                [
+                    "",
+                    "| Tone Zone | Target Net D | Measured Net D | ISO 10508 RMS | Exposure |",
+                    "| :--- | ---: | ---: | ---: | ---: |",
+                ]
+            )
+            for pt in r.granularity.multi_density_rms:
+                lines.append(
+                    f"| {pt.label} | {pt.target_net_density:.2f} | "
+                    f"{pt.measured_net_density_visual:.3f} | **{pt.rms_visual:.2f}** | "
+                    f"{pt.exposure_linear:.4f} |"
+                )
+
         lines.extend(
             [
                 "",
@@ -156,6 +184,72 @@ def format_markdown_report(
                     f"{r.mtf.mtf_50_freq_rgb_cymm[1]:.1f} / "
                     f"{r.mtf.mtf_50_freq_rgb_cymm[2]:.1f} cy/mm)"
                 ),
+            ]
+        )
+
+        if r.halation is not None:
+            hal = r.halation
+            lines.extend(
+                [
+                    "",
+                    "#### HDR Specular Halation Profile (Point Source on Black)",
+                    "",
+                    (
+                        f"- **Specular Core / Far BG (Visual):** "
+                        f"core D = **{hal.core_density_visual:.3f}** "
+                        f"(`E={hal.peak_exposure:.1f}`), "
+                        f"bg D = **{hal.bg_density_visual:.3f}** "
+                        f"(`E={hal.background_exposure:.2f}`)"
+                    ),
+                    (
+                        f"- **Optical Halo Excess (30-100 um ring):** "
+                        f"R/G/B = `({hal.optical_halo_excess_rgb_30_100[0]:.2e}, "
+                        f"{hal.optical_halo_excess_rgb_30_100[1]:.2e}, "
+                        f"{hal.optical_halo_excess_rgb_30_100[2]:.2e})`, "
+                        f"R/B ratio = **{hal.optical_halo_r_to_b_ratio:.2f}x**, "
+                        f"red half-reach = **{hal.optical_halo_half_reach_um:.1f} um**"
+                    ),
+                    (
+                        f"- **Slide Halo Density Lift (30-100 um ring):** "
+                        f"Visual = **{hal.halo_density_lift_visual_30_100:+.4f} OD** "
+                        f"(C/M/Y = `{hal.halo_density_lift_cmy_30_100[0]:+.4f}` / "
+                        f"`{hal.halo_density_lift_cmy_30_100[1]:+.4f}` / "
+                        f"`{hal.halo_density_lift_cmy_30_100[2]:+.4f}` OD)"
+                    ),
+                ]
+            )
+
+        if r.spatial_chemistry is not None:
+            sc = r.spatial_chemistry
+            lines.extend(
+                [
+                    "",
+                    "#### 2D Spatial Chemistry & Inter-Image Boundary Check (Stage 3 Isolated)",
+                    "",
+                    (
+                        f"- **Dark/Bright Seam (4-28 um vs. 280-600 um):** "
+                        f"dark shift = `{sc.dark_edge_density_shift_od:+.4f} OD` "
+                        f"({sc.dark_edge_d_visual:.3f} vs {sc.dark_interior_d_visual:.3f}), "
+                        f"bright shift = `{sc.bright_edge_density_shift_od:+.4f} OD` "
+                        f"({sc.bright_edge_d_visual:.3f} vs {sc.bright_interior_d_visual:.3f}), "
+                        f"**border contrast boost = `{sc.border_contrast_boost_od:+.4f} OD`**, "
+                        f"dev activity delta = `{sc.dev_activity_edge_delta:.4f}`"
+                    ),
+                    (
+                        f"- **Red/Green Seam (IIE Cross-Layer Shift):** "
+                        f"max CMY shift = `{sc.chroma_max_edge_shift_od:.4f} OD`, "
+                        f"red-side C/M/Y = `({sc.red_side_cmy_edge_shift_od[0]:+.4f}, "
+                        f"{sc.red_side_cmy_edge_shift_od[1]:+.4f}, "
+                        f"{sc.red_side_cmy_edge_shift_od[2]:+.4f})`, "
+                        f"green-side C/M/Y = `({sc.green_side_cmy_edge_shift_od[0]:+.4f}, "
+                        f"{sc.green_side_cmy_edge_shift_od[1]:+.4f}, "
+                        f"{sc.green_side_cmy_edge_shift_od[2]:+.4f})`"
+                    ),
+                ]
+            )
+
+        lines.extend(
+            [
                 "",
                 "### D. Synthetic ColorChecker & Neutral-Axis Colorimetry Audit",
                 "",

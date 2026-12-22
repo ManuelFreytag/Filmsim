@@ -9,6 +9,7 @@ import numpy as np
 from scipy.signal import fftconvolve
 
 from src.benchmark.specs import (
+    DensityGranularityPoint,
     FormatSelwynResult,
     GranularityResult,
     HDCharacteristicResult,
@@ -214,6 +215,126 @@ def circular_aperture_kernel(diameter_um: float, pixel_pitch_um: float) -> np.nd
     return disk / float(np.sum(disk))
 
 
+def _measure_radial_nps_bands(
+    d_vis_hires: np.ndarray, sample_pitch_um: float
+) -> tuple[float, float, float, float]:
+    """Compute windowed 2D Noise Power Spectrum (OD^2 * um^2) averaged in 3 frequency bands.
+
+    Bands cover clumping/mottle (10-40 cy/mm), visible grain (40-100 cy/mm), and fine micro-grain
+    (100-250 cy/mm), plus the coarse-to-fine power ratio (`low / high`).
+    """
+    h, w = d_vis_hires.shape
+    delta = d_vis_hires.astype(np.float64) - float(np.mean(d_vis_hires, dtype=np.float64))
+    window_2d = np.hanning(h)[:, None] * np.hanning(w)[None, :]
+    w_norm = float(np.sum(window_2d * window_2d))
+    spec = np.fft.rfft2(delta * window_2d)
+    nps_2d = ((sample_pitch_um * sample_pitch_um) / max(w_norm, 1e-12)) * (
+        spec.real * spec.real + spec.imag * spec.imag
+    )
+
+    pitch_mm = sample_pitch_um * 1e-3
+    fy_cymm = np.fft.fftfreq(h, d=pitch_mm)[:, None]
+    fx_cymm = np.fft.rfftfreq(w, d=pitch_mm)[None, :]
+    f_r = np.hypot(fy_cymm, fx_cymm)
+
+    def _band_mean(f_lo: float, f_hi: float) -> float:
+        mask = (f_r >= f_lo) & (f_r < f_hi)
+        return float(np.mean(nps_2d[mask])) if np.any(mask) else 0.0
+
+    nps_low = _band_mean(10.0, 40.0)
+    nps_mid = _band_mean(40.0, 100.0)
+    nps_high = _band_mean(100.0, 250.0)
+    ratio = nps_low / max(nps_high, 1e-12)
+    return nps_low, nps_mid, nps_high, ratio
+
+
+def _sample_aperture_rms_at_net_density(
+    stock: FilmStock,
+    densitometer,
+    calibrated: CalibratedCrystalParams,
+    disk: np.ndarray,
+    *,
+    label: str,
+    target_net_d: float,
+    initial_exposure: float,
+    sample_pitch_um: float,
+    patch_px: int,
+    origin_um: float,
+    seed: int,
+    push_stops: float,
+    agitation: AgitationMode,
+) -> DensityGranularityPoint:
+    """Tune exposure near `target_net_d` and measure 48 um circular-aperture RMS granularity."""
+    exp_val = max(float(initial_exposure), 1e-5)
+    probe_px = 256
+    for _ in range(4):
+        actinic_vec = np.array([exp_val, exp_val, exp_val], dtype=np.float32)
+        dev_val, inh_val = solve_uniform_chemistry(
+            actinic_vec,
+            stock,
+            calibrated.base_sensitivities_rgb,
+            pixel_pitch_um=6.0,
+            push_stops=push_stops,
+            agitation=agitation,
+        )
+        probe_cmy = simulate_crystals_and_dye_clouds(
+            actinic_exposure=mx.full((probe_px, probe_px, 3), exp_val, dtype=mx.float32),
+            dev_activity=mx.full((probe_px, probe_px), dev_val, dtype=mx.float32),
+            iodide_inhibition=mx.array(np.broadcast_to(inh_val, (probe_px, probe_px, 3)).copy()),
+            stock=stock,
+            calibrated=calibrated,
+            origin_x_um=origin_um,
+            origin_y_um=origin_um,
+            pixel_pitch_um=sample_pitch_um,
+            samples_per_pixel=1,
+            seed=seed,
+        )
+        probe_t = float(
+            np.mean(densitometer.visual_transmittance(np.asarray(probe_cmy)), dtype=np.float64)
+        )
+        err = (-math.log10(max(probe_t, 1e-8)) - densitometer.d_min_visual) - target_net_d
+        if abs(err) < 0.01:
+            break
+        delta_log10 = float(np.clip(err / 1.4, -0.45, 0.45))
+        exp_val *= float(10.0**delta_log10)
+
+    actinic_vec = np.array([exp_val, exp_val, exp_val], dtype=np.float32)
+    dev_val, inh_val = solve_uniform_chemistry(
+        actinic_vec,
+        stock,
+        calibrated.base_sensitivities_rgb,
+        pixel_pitch_um=6.0,
+        push_stops=push_stops,
+        agitation=agitation,
+    )
+    cmy_mx = simulate_crystals_and_dye_clouds(
+        actinic_exposure=mx.full((patch_px, patch_px, 3), exp_val, dtype=mx.float32),
+        dev_activity=mx.full((patch_px, patch_px), dev_val, dtype=mx.float32),
+        iodide_inhibition=mx.array(np.broadcast_to(inh_val, (patch_px, patch_px, 3)).copy()),
+        stock=stock,
+        calibrated=calibrated,
+        origin_x_um=origin_um + 1000.0,
+        origin_y_um=origin_um + 1000.0,
+        pixel_pitch_um=sample_pitch_um,
+        samples_per_pixel=1,
+        seed=seed,
+    )
+    cmy_np = np.array(cmy_mx, dtype=np.float32, copy=True)
+    del cmy_mx
+    mx.clear_cache()
+
+    t_vis_map = densitometer.visual_transmittance(cmy_np)
+    t_vis_ap = fftconvolve(t_vis_map.astype(np.float64), disk, mode="valid")
+    d_vis_ap = -np.log10(np.maximum(t_vis_ap, 1e-8))
+    return DensityGranularityPoint(
+        label=label,
+        target_net_density=float(target_net_d),
+        measured_net_density_visual=float(np.mean(d_vis_ap) - densitometer.d_min_visual),
+        rms_visual=1000.0 * float(np.std(d_vis_ap)),
+        exposure_linear=float(exp_val),
+    )
+
+
 def measure_iso10508_granularity(
     stock: FilmStock,
     lightbox_tables: LightboxTables,
@@ -228,12 +349,15 @@ def measure_iso10508_granularity(
     seed: int = 20261215,
     push_stops: float = 0.0,
     agitation: AgitationMode = "rotary",
+    hd: HDCharacteristicResult | None = None,
 ) -> GranularityResult:
-    """Measure ISO 10508 diffuse RMS granularity (48.0 um circular aperture) and Selwyn scaling.
+    """Measure ISO 10508 diffuse RMS granularity, radial NPS texture, and Selwyn scaling.
 
     Fine-tunes exposure at `sample_pitch_um` so sub-micron Callier clumping lands at net D = 1.00,
-    convolves Beer-Lambert visual transmittance with a circular aperture via 2D FFT, and reports
-    `RMS = 1000 * sigma_D` alongside Selwyn format scaling across `apsc`, `35mm`, and `645`.
+    computes radial 2D Noise Power Spectrum bands before aperture smoothing, convolves Beer-Lambert
+    visual transmittance with a 48.0 um circular aperture via 2D FFT, optionally evaluates highlight
+    (net D = 0.30) and shadow (net D = 2.00) RMS when `hd` is supplied, and reports Selwyn format
+    scaling across `apsc`, `35mm`, and `645`.
     """
     densitometer = build_spectral_densitometer(stock, lightbox_tables)
 
@@ -299,6 +423,10 @@ def measure_iso10508_granularity(
 
     disk = circular_aperture_kernel(aperture_diameter_um, sample_pitch_um)
     t_vis_map = densitometer.visual_transmittance(cmy_hires)
+    d_vis_hires = -np.log10(np.maximum(t_vis_map.astype(np.float64), 1e-8))
+    nps_low, nps_mid, nps_high, nps_ratio = _measure_radial_nps_bands(d_vis_hires, sample_pitch_um)
+    del d_vis_hires
+
     t_vis_ap = fftconvolve(t_vis_map.astype(np.float64), disk, mode="valid")
     d_vis_ap = -np.log10(np.maximum(t_vis_ap, 1e-8))
     measured_net_d = float(np.mean(d_vis_ap) - densitometer.d_min_visual)
@@ -312,6 +440,53 @@ def measure_iso10508_granularity(
         d_ch_ap = -np.log10(np.maximum(t_ch_ap, 1e-8))
         rms_cmy_list.append(1000.0 * float(np.std(d_ch_ap)))
     del cmy_hires, t_vis_map, t_vis_ap, d_vis_ap
+
+    multi_density_points: list[DensityGranularityPoint] = []
+    if hd is not None:
+        lh_arr = np.asarray(hd.log10_h, dtype=np.float64)
+        vis_arr = np.asarray(hd.density_visual, dtype=np.float64)
+        sub_patch_px = max(min(patch_size_px, 512), disk.shape[0] + 64)
+
+        lh_hi = _log_h_at_density(lh_arr, vis_arr, densitometer.d_min_visual + 0.30)
+        hi_pt = _sample_aperture_rms_at_net_density(
+            stock,
+            densitometer,
+            calibrated,
+            disk,
+            label="highlight",
+            target_net_d=0.30,
+            initial_exposure=MIDGRAY_EXPOSURE * (10.0**lh_hi),
+            sample_pitch_um=sample_pitch_um,
+            patch_px=sub_patch_px,
+            origin_um=14000.0,
+            seed=seed,
+            push_stops=push_stops,
+            agitation=agitation,
+        )
+        mid_pt = DensityGranularityPoint(
+            label="midtone",
+            target_net_density=1.00,
+            measured_net_density_visual=measured_net_d,
+            rms_visual=rms_visual,
+            exposure_linear=exp_d1,
+        )
+        lh_sh = _log_h_at_density(lh_arr, vis_arr, densitometer.d_min_visual + 2.00)
+        sh_pt = _sample_aperture_rms_at_net_density(
+            stock,
+            densitometer,
+            calibrated,
+            disk,
+            label="shadow",
+            target_net_d=2.00,
+            initial_exposure=MIDGRAY_EXPOSURE * (10.0**lh_sh),
+            sample_pitch_um=sample_pitch_um,
+            patch_px=sub_patch_px,
+            origin_um=16000.0,
+            seed=seed,
+            push_stops=push_stops,
+            agitation=agitation,
+        )
+        multi_density_points = [hi_pt, mid_pt, sh_pt]
 
     selwyn_results: list[FormatSelwynResult] = []
     for fmt in ("apsc", "35mm", "645"):
@@ -366,4 +541,9 @@ def measure_iso10508_granularity(
         selwyn_formats=tuple(selwyn_results),
         selwyn_ratio_apsc_to_35mm=by_fmt["apsc"] / sigma_35,
         selwyn_ratio_645_to_35mm=by_fmt["645"] / sigma_35,
+        nps_low_10_40=nps_low,
+        nps_mid_40_100=nps_mid,
+        nps_high_100_250=nps_high,
+        nps_coarse_to_fine_ratio=nps_ratio,
+        multi_density_rms=tuple(multi_density_points),
     )

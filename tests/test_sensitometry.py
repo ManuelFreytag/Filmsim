@@ -14,9 +14,11 @@ from src.benchmark import (
     default_benchmarks_dir,
     load_reference_specs,
     measure_colorimetry_audit,
+    measure_halation_profile,
     measure_hd_curve,
     measure_iso10508_granularity,
     measure_slanted_edge_mtf,
+    measure_spatial_chemistry_boundary,
 )
 from src.cli import main as cli_main
 from src.pipeline import E6Pipeline
@@ -449,3 +451,88 @@ def test_stand_agitation_boosts_mackie_mtf_without_shifting_midgray() -> None:
         > mtf_inter.mackie_boost_over_optics_5_15
         > mtf_rot.mackie_boost_over_optics_5_15
     )
+
+
+def test_nps_texture_and_multi_density_granularity() -> None:
+    """Verify radial NPS bands capture dye-cloud roll-off and multi-density RMS spans tones."""
+    pipe = E6Pipeline.from_stock("provia_100f")
+    hd = measure_hd_curve(
+        pipe.stock,
+        pipe.spectral_tables,
+        pipe.lightbox_tables,
+        pipe.calibrated_crystals,
+        patch_px=32,
+        samples_per_pixel=4,
+        seed=606,
+    )
+    gran = measure_iso10508_granularity(
+        pipe.stock,
+        pipe.lightbox_tables,
+        pipe.calibrated_crystals,
+        exposure_at_net_d1=hd.exposure_at_net_d1,
+        patch_size_px=768,
+        selwyn_patch_px=128,
+        selwyn_samples=8,
+        seed=606,
+        hd=hd,
+    )
+
+    assert gran.nps_low_10_40 > 0.0
+    assert gran.nps_mid_40_100 > 0.0
+    assert gran.nps_high_100_250 > 0.0
+    assert gran.nps_low_10_40 > gran.nps_high_100_250
+    assert gran.nps_coarse_to_fine_ratio > 1.0
+
+    assert [pt.label for pt in gran.multi_density_rms] == ["highlight", "midtone", "shadow"]
+    for pt in gran.multi_density_rms:
+        assert abs(pt.measured_net_density_visual - pt.target_net_density) < 0.12
+        assert pt.rms_visual > 0.5
+
+
+def test_hdr_halation_profile_and_red_dominance() -> None:
+    """Verify HDR point light produces clean core shoulder and red-dominant optical halo ring."""
+    pipe = E6Pipeline.from_stock("provia_100f")
+    hal = measure_halation_profile(
+        pipe.stock,
+        pipe.spectral_tables,
+        pipe.lightbox_tables,
+        pipe.calibrated_crystals,
+        samples_per_pixel=8,
+        seed=707,
+    )
+
+    assert hal.core_density_visual < 0.35
+    assert hal.bg_density_visual > 3.0
+    assert hal.optical_halo_excess_rgb_30_100[0] > 0.0
+    assert hal.optical_halo_r_to_b_ratio > 1.0
+    assert hal.optical_halo_half_reach_um > 15.0
+    assert len(hal.radii_um) == len(hal.optical_excess_rgb_profile) > 8
+
+
+def test_spatial_chemistry_boundary_mackie_and_iie() -> None:
+    """Verify isolated Stage 3 2D chemistry produces border contrast boost and IIE edge shifts."""
+    pipe = E6Pipeline.from_stock("provia_100f")
+    sc_rot = measure_spatial_chemistry_boundary(
+        pipe.stock,
+        pipe.spectral_tables,
+        pipe.lightbox_tables,
+        pipe.calibrated_crystals,
+        samples_per_pixel=8,
+        seed=808,
+        agitation="rotary",
+    )
+    sc_stand = measure_spatial_chemistry_boundary(
+        pipe.stock,
+        pipe.spectral_tables,
+        pipe.lightbox_tables,
+        pipe.calibrated_crystals,
+        samples_per_pixel=8,
+        seed=808,
+        agitation="stand",
+    )
+
+    assert sc_rot.border_contrast_boost_od > 0.0
+    assert sc_rot.dev_activity_edge_delta > 0.005
+    assert sc_stand.dev_activity_edge_delta > sc_rot.dev_activity_edge_delta
+    assert sc_stand.border_contrast_boost_od > sc_rot.border_contrast_boost_od
+    assert sc_rot.chroma_max_edge_shift_od > 0.0

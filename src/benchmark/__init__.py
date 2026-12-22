@@ -10,7 +10,11 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from src.benchmark.acutance import measure_slanted_edge_mtf
+from src.benchmark.acutance import (
+    measure_halation_profile,
+    measure_slanted_edge_mtf,
+    measure_spatial_chemistry_boundary,
+)
 from src.benchmark.colorimetry import (
     measure_colorimetry_audit,
     measure_spectral_upsampling_ground_truth,
@@ -33,11 +37,14 @@ from src.benchmark.specs import (
     ColorPatchAudit,
     ColorProbe,
     DatasheetReference,
+    DensityGranularityPoint,
     FormatSelwynResult,
     GranularityResult,
+    HalationProfileResult,
     HDCharacteristicResult,
     ReferenceSpecs,
     SlantedEdgeMTFResult,
+    SpatialChemistryBoundaryResult,
     SpectralUpsamplingAuditResult,
     SpectralUpsamplingSetAudit,
     StockBenchmarkReport,
@@ -104,6 +111,7 @@ def benchmark_stock(
         seed=seed,
         push_stops=push_stops,
         agitation=agitation,
+        hd=hd,
     )
     mtf = measure_slanted_edge_mtf(
         stock,
@@ -117,6 +125,26 @@ def benchmark_stock(
         edge_angle_deg=preset.mtf_edge_angle_deg,
         samples_per_pixel=preset.mtf_samples_per_pixel,
         crystal_realizations=preset.mtf_crystal_realizations,
+        seed=seed,
+        push_stops=push_stops,
+        agitation=agitation,
+    )
+    halation = measure_halation_profile(
+        stock,
+        tables,
+        lightbox_tables,
+        calibrated,
+        samples_per_pixel=preset.color_samples_per_pixel,
+        seed=seed,
+        push_stops=push_stops,
+        agitation=agitation,
+    )
+    spatial_chemistry = measure_spatial_chemistry_boundary(
+        stock,
+        tables,
+        lightbox_tables,
+        calibrated,
+        samples_per_pixel=preset.color_samples_per_pixel,
         seed=seed,
         push_stops=push_stops,
         agitation=agitation,
@@ -147,6 +175,8 @@ def benchmark_stock(
         mtf=mtf,
         colorimetry=colorimetry,
         elapsed_seconds=time.perf_counter() - t0,
+        halation=halation,
+        spatial_chemistry=spatial_chemistry,
     )
 
 
@@ -195,11 +225,14 @@ __all__ = [
     "ColorProbe",
     "ColorimetryAuditResult",
     "DatasheetReference",
+    "DensityGranularityPoint",
     "FormatSelwynResult",
     "GranularityResult",
     "HDCharacteristicResult",
+    "HalationProfileResult",
     "ReferenceSpecs",
     "SlantedEdgeMTFResult",
+    "SpatialChemistryBoundaryResult",
     "SpectralUpsamplingAuditResult",
     "SpectralUpsamplingSetAudit",
     "StockBenchmarkReport",
@@ -213,9 +246,11 @@ __all__ = [
     "generate_synthetic_test_target",
     "load_reference_specs",
     "measure_colorimetry_audit",
+    "measure_halation_profile",
     "measure_hd_curve",
     "measure_iso10508_granularity",
     "measure_slanted_edge_mtf",
+    "measure_spatial_chemistry_boundary",
     "measure_spectral_upsampling_ground_truth",
     "render_hd_curves_svg",
     "render_mtf_curves_svg",

@@ -105,8 +105,19 @@ class FormatSelwynResult:
 
 
 @dataclass(frozen=True)
+class DensityGranularityPoint:
+    """ISO 10508 diffuse RMS granularity sampled at a single target net density level."""
+
+    label: str
+    target_net_density: float
+    measured_net_density_visual: float
+    rms_visual: float
+    exposure_linear: float
+
+
+@dataclass(frozen=True)
 class GranularityResult:
-    """ISO 10508 diffuse RMS granularity (48.0 um aperture) and Selwyn format scaling."""
+    """ISO 10508 diffuse RMS granularity (48.0 um aperture), NPS texture, and Selwyn scaling."""
 
     aperture_diameter_um: float
     sample_pitch_um: float
@@ -119,6 +130,11 @@ class GranularityResult:
     selwyn_formats: tuple[FormatSelwynResult, ...]
     selwyn_ratio_apsc_to_35mm: float
     selwyn_ratio_645_to_35mm: float
+    nps_low_10_40: float = 0.0
+    nps_mid_40_100: float = 0.0
+    nps_high_100_250: float = 0.0
+    nps_coarse_to_fine_ratio: float = 0.0
+    multi_density_rms: tuple[DensityGranularityPoint, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -213,6 +229,43 @@ class ColorimetryAuditResult:
 
 
 @dataclass(frozen=True)
+class HalationProfileResult:
+    """Radial HDR specular halation and highlight-shoulder readout for a point light on black."""
+
+    pixel_pitch_um: float
+    point_radius_um: float
+    peak_exposure: float
+    background_exposure: float
+    core_density_visual: float
+    bg_density_visual: float
+    optical_halo_excess_rgb_30_100: tuple[float, float, float]
+    optical_halo_r_to_b_ratio: float
+    optical_halo_half_reach_um: float
+    halo_density_lift_visual_30_100: float
+    halo_density_lift_cmy_30_100: tuple[float, float, float]
+    radii_um: tuple[float, ...]
+    optical_excess_rgb_profile: tuple[tuple[float, float, float], ...]
+
+
+@dataclass(frozen=True)
+class SpatialChemistryBoundaryResult:
+    """2D First-Developer Mackie-line and inter-image boundary check without optical blur."""
+
+    pixel_pitch_um: float
+    dark_interior_d_visual: float
+    dark_edge_d_visual: float
+    bright_interior_d_visual: float
+    bright_edge_d_visual: float
+    dark_edge_density_shift_od: float
+    bright_edge_density_shift_od: float
+    border_contrast_boost_od: float
+    dev_activity_edge_delta: float
+    chroma_max_edge_shift_od: float
+    red_side_cmy_edge_shift_od: tuple[float, float, float]
+    green_side_cmy_edge_shift_od: tuple[float, float, float]
+
+
+@dataclass(frozen=True)
 class StockBenchmarkReport:
     """Complete quantitative sensitometry, granularity, MTF, and colorimetry report."""
 
@@ -228,6 +281,8 @@ class StockBenchmarkReport:
     mtf: SlantedEdgeMTFResult
     colorimetry: ColorimetryAuditResult
     elapsed_seconds: float
+    halation: HalationProfileResult | None = None
+    spatial_chemistry: SpatialChemistryBoundaryResult | None = None
 
 
 @dataclass(frozen=True)

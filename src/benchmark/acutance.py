@@ -9,7 +9,12 @@ import numpy as np
 from scipy.signal.windows import tukey
 
 from src.benchmark.sensitometry import invert_hd_density_to_exposure
-from src.benchmark.specs import HDCharacteristicResult, SlantedEdgeMTFResult
+from src.benchmark.specs import (
+    HalationProfileResult,
+    HDCharacteristicResult,
+    SlantedEdgeMTFResult,
+    SpatialChemistryBoundaryResult,
+)
 from src.physics.chemistry import AgitationMode, solve_e6_first_developer_chemistry
 from src.physics.crystals import CalibratedCrystalParams, simulate_crystals_and_dye_clouds
 from src.physics.lightbox import LightboxTables, build_spectral_densitometer
@@ -248,4 +253,257 @@ def measure_slanted_edge_mtf(
             _find_mtf_threshold_freq(freqs_cymm, mtf_b, 0.50),
         ),
         optics_energy_conservation_err=energy_err,
+    )
+
+
+def measure_halation_profile(
+    stock: FilmStock,
+    tables: SpectralTables,
+    lightbox_tables: LightboxTables,
+    calibrated: CalibratedCrystalParams,
+    *,
+    size_px: int = 256,
+    pixel_pitch_um: float = 4.0,
+    point_radius_um: float = 12.0,
+    peak_exposure: float = 6.0,
+    background_exposure: float = 0.01,
+    samples_per_pixel: int = 8,
+    seed: int = 20261215,
+    push_stops: float = 0.0,
+    agitation: AgitationMode = "rotary",
+) -> HalationProfileResult:
+    """Measure radial HDR specular halation glow and highlight-shoulder roll-off on dark ground.
+
+    Reports both noise-free Stage 2 optical scatter excess (R/G/B radial profile and red half-reach
+    radius) and developed Stage 4 slide density lift in the `30-100 um` halo ring.
+    """
+    densitometer = build_spectral_densitometer(stock, lightbox_tables)
+    cy = 0.5 * (size_px - 1)
+    cx = 0.5 * (size_px - 1)
+    yy, xx = np.meshgrid(
+        np.arange(size_px, dtype=np.float64),
+        np.arange(size_px, dtype=np.float64),
+        indexing="ij",
+    )
+    r_um = np.hypot(xx - cx, yy - cy) * pixel_pitch_um
+
+    scene = np.full((size_px, size_px, 3), background_exposure, dtype=np.float32)
+    scene[r_um <= point_radius_um] = float(peak_exposure)
+
+    actinic_0 = apply_actinic_spectral_lut(scene, tables)
+    actinic_opt = apply_emulsion_optics(actinic_0, stock.optics, pixel_pitch_um=pixel_pitch_um)
+    dev_act, iodide_inh = solve_e6_first_developer_chemistry(
+        actinic_opt,
+        stock=stock,
+        base_sensitivities_rgb=calibrated.base_sensitivities_rgb,
+        pixel_pitch_um=pixel_pitch_um,
+        push_stops=push_stops,
+        agitation=agitation,
+    )
+    cmy_mx = simulate_crystals_and_dye_clouds(
+        actinic_exposure=actinic_opt,
+        dev_activity=dev_act,
+        iodide_inhibition=iodide_inh,
+        stock=stock,
+        calibrated=calibrated,
+        origin_x_um=22000.0,
+        origin_y_um=22000.0,
+        pixel_pitch_um=pixel_pitch_um,
+        samples_per_pixel=samples_per_pixel,
+        seed=seed,
+    )
+    mx.eval(actinic_opt, cmy_mx)
+    opt_np = np.array(actinic_opt, dtype=np.float64, copy=True)
+    cmy_np = np.array(cmy_mx, dtype=np.float32, copy=True)
+    del actinic_0, actinic_opt, dev_act, iodide_inh, cmy_mx
+    mx.clear_cache()
+
+    far_mask = r_um >= 380.0
+    core_mask = r_um <= min(8.0, point_radius_um)
+    ring_mask = (r_um >= 30.0) & (r_um <= 100.0)
+
+    bg_opt = np.mean(opt_np[far_mask], axis=0)
+    excess_opt = opt_np - bg_opt[None, None, :]
+    ring_excess = np.mean(excess_opt[ring_mask], axis=0)
+    r_to_b = float(ring_excess[0] / max(float(ring_excess[2]), 1e-9))
+
+    bin_edges = np.arange(0.0, 241.0, 15.0, dtype=np.float64)
+    bin_centers: list[float] = []
+    profile_rgb: list[tuple[float, float, float]] = []
+    for i in range(bin_edges.size - 1):
+        b_mask = (r_um >= bin_edges[i]) & (r_um < bin_edges[i + 1])
+        if np.any(b_mask):
+            vals = np.mean(excess_opt[b_mask], axis=0)
+            bin_centers.append(float(0.5 * (bin_edges[i] + bin_edges[i + 1])))
+            profile_rgb.append((float(vals[0]), float(vals[1]), float(vals[2])))
+
+    # Half-reach radius for the red optical halo tail starting beyond the specular disc rim
+    tail_r = np.array([r for r in bin_centers if r >= 30.0], dtype=np.float64)
+    tail_red = np.array(
+        [p[0] for r, p in zip(bin_centers, profile_rgb, strict=True) if r >= 30.0],
+        dtype=np.float64,
+    )
+    half_reach_um = 0.0
+    if tail_r.size >= 2 and tail_red[0] > 1e-9:
+        half_target = 0.5 * float(tail_red[0])
+        below = np.where(tail_red <= half_target)[0]
+        if below.size == 0:
+            half_reach_um = float(tail_r[-1])
+        else:
+            i1 = int(below[0])
+            if i1 == 0:
+                half_reach_um = float(tail_r[0])
+            else:
+                i0 = i1 - 1
+                v0, v1 = float(tail_red[i0]), float(tail_red[i1])
+                r0, r1 = float(tail_r[i0]), float(tail_r[i1])
+                frac = (half_target - v0) / (v1 - v0) if abs(v1 - v0) > 1e-12 else 0.0
+                half_reach_um = r0 + frac * (r1 - r0)
+
+    d_vis = densitometer.visual_density(cmy_np)
+    d_min_vec = np.array(stock.d_min_rgb, dtype=np.float64)
+    cmy_total = cmy_np.astype(np.float64) + d_min_vec[None, None, :]
+    core_d = float(np.mean(d_vis[core_mask]))
+    bg_d = float(np.mean(d_vis[far_mask]))
+    halo_lift_vis = bg_d - float(np.mean(d_vis[ring_mask]))
+    bg_cmy = np.mean(cmy_total[far_mask], axis=0)
+    halo_lift_cmy = bg_cmy - np.mean(cmy_total[ring_mask], axis=0)
+
+    return HalationProfileResult(
+        pixel_pitch_um=pixel_pitch_um,
+        point_radius_um=point_radius_um,
+        peak_exposure=peak_exposure,
+        background_exposure=background_exposure,
+        core_density_visual=core_d,
+        bg_density_visual=bg_d,
+        optical_halo_excess_rgb_30_100=(
+            float(ring_excess[0]),
+            float(ring_excess[1]),
+            float(ring_excess[2]),
+        ),
+        optical_halo_r_to_b_ratio=r_to_b,
+        optical_halo_half_reach_um=half_reach_um,
+        halo_density_lift_visual_30_100=float(halo_lift_vis),
+        halo_density_lift_cmy_30_100=(
+            float(halo_lift_cmy[0]),
+            float(halo_lift_cmy[1]),
+            float(halo_lift_cmy[2]),
+        ),
+        radii_um=tuple(bin_centers),
+        optical_excess_rgb_profile=tuple(profile_rgb),
+    )
+
+
+def measure_spatial_chemistry_boundary(
+    stock: FilmStock,
+    tables: SpectralTables,
+    lightbox_tables: LightboxTables,
+    calibrated: CalibratedCrystalParams,
+    *,
+    width_px: int = 512,
+    height_px: int = 128,
+    pixel_pitch_um: float = 4.0,
+    samples_per_pixel: int = 8,
+    seed: int = 20261215,
+    push_stops: float = 0.0,
+    agitation: AgitationMode = "rotary",
+) -> SpatialChemistryBoundaryResult:
+    """Measure pure Stage 3 2D Mackie-line and inter-image boundary shifts across adjacent fields.
+
+    Skips Stage 2 optical scatter intentionally so edge-vs-interior density and CMY shifts reflect
+    only lateral First-Developer exhaustion and cross-layer iodide diffusion.
+    """
+    densitometer = build_spectral_densitometer(stock, lightbox_tables)
+    mid_x = width_px // 2
+    xs = np.arange(width_px, dtype=np.float64)
+    dist_left_um = (mid_x - xs) * pixel_pitch_um
+    dist_right_um = (xs - mid_x) * pixel_pitch_um
+
+    left_edge = (dist_left_um >= 4.0) & (dist_left_um <= 28.0)
+    left_int = (dist_left_um >= 280.0) & (dist_left_um <= 600.0)
+    right_edge = (dist_right_um >= 4.0) & (dist_right_um <= 28.0)
+    right_int = (dist_right_um >= 280.0) & (dist_right_um <= 600.0)
+
+    exp_scale = float(2.0 ** (-push_stops))
+    d_min_vec = np.array(stock.d_min_rgb, dtype=np.float64)
+
+    def _run_pair(
+        left_rgb: tuple[float, float, float],
+        right_rgb: tuple[float, float, float],
+        origin_um: float,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        scene = np.empty((height_px, width_px, 3), dtype=np.float32)
+        scene[:, :mid_x, :] = np.array(left_rgb, dtype=np.float32) * exp_scale
+        scene[:, mid_x:, :] = np.array(right_rgb, dtype=np.float32) * exp_scale
+
+        actinic = apply_actinic_spectral_lut(scene, tables)
+        dev_act, iodide_inh = solve_e6_first_developer_chemistry(
+            actinic,
+            stock=stock,
+            base_sensitivities_rgb=calibrated.base_sensitivities_rgb,
+            pixel_pitch_um=pixel_pitch_um,
+            push_stops=push_stops,
+            agitation=agitation,
+        )
+        cmy_mx = simulate_crystals_and_dye_clouds(
+            actinic_exposure=actinic,
+            dev_activity=dev_act,
+            iodide_inhibition=iodide_inh,
+            stock=stock,
+            calibrated=calibrated,
+            origin_x_um=origin_um,
+            origin_y_um=origin_um,
+            pixel_pitch_um=pixel_pitch_um,
+            samples_per_pixel=samples_per_pixel,
+            seed=seed,
+        )
+        mx.eval(dev_act, cmy_mx)
+        dev_np = np.array(dev_act, dtype=np.float64, copy=True)
+        cmy_np = np.array(cmy_mx, dtype=np.float32, copy=True)
+        del actinic, dev_act, iodide_inh, cmy_mx
+        mx.clear_cache()
+        d_vis = densitometer.visual_density(cmy_np)
+        cmy_total = cmy_np.astype(np.float64) + d_min_vec[None, None, :]
+        return dev_np, d_vis, cmy_total
+
+    lum_dev, lum_d_vis, _ = _run_pair((0.04, 0.04, 0.04), (0.72, 0.72, 0.72), origin_um=26000.0)
+    dark_int_d = float(np.mean(lum_d_vis[:, left_int]))
+    dark_edge_d = float(np.mean(lum_d_vis[:, left_edge]))
+    bright_int_d = float(np.mean(lum_d_vis[:, right_int]))
+    bright_edge_d = float(np.mean(lum_d_vis[:, right_edge]))
+    dev_edge_delta = float(
+        abs(np.mean(lum_dev[:, left_edge]) - np.mean(lum_dev[:, left_int]))
+        + abs(np.mean(lum_dev[:, right_edge]) - np.mean(lum_dev[:, right_int]))
+    )
+
+    _, _, rg_cmy = _run_pair((0.75, 0.04, 0.04), (0.04, 0.75, 0.04), origin_um=30000.0)
+    red_shift = np.mean(rg_cmy[:, left_edge, :], axis=(0, 1)) - np.mean(
+        rg_cmy[:, left_int, :], axis=(0, 1)
+    )
+    green_shift = np.mean(rg_cmy[:, right_edge, :], axis=(0, 1)) - np.mean(
+        rg_cmy[:, right_int, :], axis=(0, 1)
+    )
+    chroma_max_shift = float(max(np.max(np.abs(red_shift)), np.max(np.abs(green_shift))))
+
+    return SpatialChemistryBoundaryResult(
+        pixel_pitch_um=pixel_pitch_um,
+        dark_interior_d_visual=dark_int_d,
+        dark_edge_d_visual=dark_edge_d,
+        bright_interior_d_visual=bright_int_d,
+        bright_edge_d_visual=bright_edge_d,
+        dark_edge_density_shift_od=dark_edge_d - dark_int_d,
+        bright_edge_density_shift_od=bright_edge_d - bright_int_d,
+        border_contrast_boost_od=(dark_edge_d - bright_edge_d) - (dark_int_d - bright_int_d),
+        dev_activity_edge_delta=dev_edge_delta,
+        chroma_max_edge_shift_od=chroma_max_shift,
+        red_side_cmy_edge_shift_od=(
+            float(red_shift[0]),
+            float(red_shift[1]),
+            float(red_shift[2]),
+        ),
+        green_side_cmy_edge_shift_od=(
+            float(green_shift[0]),
+            float(green_shift[1]),
+            float(green_shift[2]),
+        ),
     )
