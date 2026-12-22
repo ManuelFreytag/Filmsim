@@ -1,6 +1,32 @@
 # Release Process
 
-`filmsim` uses [PEP 440](https://peps.python.org/pep-0440/) versions in `pyproject.toml` paired with matching annotated Git tags (`v<version>`), and tracks release notes in [`CHANGELOG.md`](../CHANGELOG.md) following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+`filmsim` uses [PEP 440](https://peps.python.org/pep-0440/) versions in `pyproject.toml` paired with matching annotated Git tags (`v<version>`), and maintains a user-facing **Release History** in [`CHANGELOG.md`](../CHANGELOG.md).
+
+## Writing the Release History
+
+[`CHANGELOG.md`](../CHANGELOG.md) is written for **photographers and users**, not as a commit log for developers. Each release entry should read cleanly both in the repository and verbatim as GitHub Release notes.
+
+- **Lead with user impact:** Explain what users can now do or how their photos, workflow, or speed improved—in plain English.
+- **Avoid internal jargon:** Leave out source file paths, class/function names, internal refactors, package reorganizations, variable renames, dead-code cleanups, test-suite plumbing, and `.gitignore`/tooling tweaks unless a user directly feels the change.
+- **Keep only user-facing names:** Mention stock names, CLI flags, or option values when a user actually types or selects them (for example, `provia_100f`, `--push`, `--color-space p3`).
+- **Be honest and accurate:** Ground every bullet in actual changes since the last tag, without inventing features, benchmarks, or claims.
+
+Suggested structure for each release (omit any empty section):
+
+```markdown
+## [<version>] - YYYY-MM-DD
+
+One or two plain-English sentences summarizing what this release brings.
+
+### Highlights
+- **Short title:** What's new and why it helps your photos.
+
+### Improvements & Fixes
+- Plain-English description of noticeable quality, accuracy, speed, or bug fixes.
+
+### Good to Know
+- Breaking CLI/behavior changes, new downloads, or caveats users should know before updating.
+```
 
 ## Versioning Scheme
 
@@ -18,7 +44,7 @@
 ## Release Checklist
 
 1. **Check Git state.** Ensure you are on `main`, synced with `origin/main`, and have no unintended uncommitted changes (`git status`).
-2. **Review changes since the last tag.** Inspect `git log <last-tag>..HEAD --oneline` (or `git log --oneline` for `v0.1.0a1`) and make sure user-visible changes are summarized under `## [Unreleased]` in `CHANGELOG.md` using `Added`, `Changed`, `Fixed`, `Removed`.
+2. **Draft user-facing release notes.** Inspect `git log <last-tag>..HEAD --oneline` (or `git log --oneline` for `v0.1.0a1`) and translate user-visible changes into plain-English notes under `## [Unreleased]` in `CHANGELOG.md` following the guidelines above. Skip internal refactors and housekeeping.
 3. **Run verification gates.**
    ```bash
    uv run pytest -q
@@ -35,7 +61,7 @@
    uv version --bump alpha   # beta | rc | stable | patch | minor | major
    ```
 5. **Finalize `CHANGELOG.md`.**
-   - Move items from `## [Unreleased]` into a new `## [<version>] - YYYY-MM-DD` section (leave an empty `## [Unreleased]` heading above it).
+   - Move the drafted summary and bullets from `## [Unreleased]` into a new `## [<version>] - YYYY-MM-DD` section (leave an empty `## [Unreleased]` heading above it).
    - Update the footer reference links:
      ```markdown
      [Unreleased]: https://github.com/ManuelFreytag/Filmsim/compare/v<version>...HEAD
@@ -48,7 +74,7 @@
    git commit -m "release: v<version>"
    git tag -a v<version> -m "v<version>"
    ```
-7. **Publish (explicit approval step).** Review `git show --stat HEAD` and the changelog section, then push the commit and tag and create the GitHub Release (use `--prerelease` for `a`, `b`, or `rc` versions):
+7. **Publish (explicit approval step).** Review `git show --stat HEAD` and the release history section (which doubles directly as the GitHub Release notes), then push the commit and tag and create the GitHub Release (use `--prerelease` for `a`, `b`, or `rc` versions):
    ```bash
    git push origin main v<version>
    gh release create v<version> --title "v<version>" --notes-file <notes.md> --prerelease
