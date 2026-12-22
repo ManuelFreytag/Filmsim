@@ -262,11 +262,11 @@ def measure_halation_profile(
     lightbox_tables: LightboxTables,
     calibrated: CalibratedCrystalParams,
     *,
-    size_px: int = 256,
-    pixel_pitch_um: float = 4.0,
-    point_radius_um: float = 12.0,
-    peak_exposure: float = 6.0,
-    background_exposure: float = 0.01,
+    size_px: int = 384,
+    pixel_pitch_um: float = 5.0,
+    point_radius_um: float = 40.0,
+    peak_exposure: float = 12.0,
+    background_exposure: float = 0.015,
     samples_per_pixel: int = 8,
     seed: int = 20261215,
     push_stops: float = 0.0,
@@ -274,8 +274,9 @@ def measure_halation_profile(
 ) -> HalationProfileResult:
     """Measure radial HDR specular halation glow and highlight-shoulder roll-off on dark ground.
 
-    Reports both noise-free Stage 2 optical scatter excess (R/G/B radial profile and red half-reach
-    radius) and developed Stage 4 slide density lift in the `30-100 um` halo ring.
+    Reports both noise-free Stage 2 optical scatter excess (R/G/B radial profile past the disc
+    rim and red half-decay distance past the 30 um inner rim) and developed Stage 4 slide density
+    lift in the `30-100 um` rim-referenced halo ring.
     """
     densitometer = build_spectral_densitometer(stock, lightbox_tables)
     cy = 0.5 * (size_px - 1)
@@ -289,6 +290,13 @@ def measure_halation_profile(
 
     scene = np.full((size_px, size_px, 3), background_exposure, dtype=np.float32)
     scene[r_um <= point_radius_um] = float(peak_exposure)
+
+    bg_opt_ref = np.asarray(
+        apply_actinic_spectral_lut(
+            np.full((1, 1, 3), background_exposure, dtype=np.float32), tables
+        ),
+        dtype=np.float64,
+    )[0, 0]
 
     actinic_0 = apply_actinic_spectral_lut(scene, tables)
     actinic_opt = apply_emulsion_optics(actinic_0, stock.optics, pixel_pitch_um=pixel_pitch_um)
@@ -318,26 +326,26 @@ def measure_halation_profile(
     del actinic_0, actinic_opt, dev_act, iodide_inh, cmy_mx
     mx.clear_cache()
 
-    far_mask = r_um >= 380.0
-    core_mask = r_um <= min(8.0, point_radius_um)
-    ring_mask = (r_um >= 30.0) & (r_um <= 100.0)
+    far_mask = r_um >= 750.0
+    core_mask = r_um <= min(20.0, 0.5 * point_radius_um)
+    r_from_rim_um = r_um - point_radius_um
+    ring_mask = (r_from_rim_um >= 30.0) & (r_from_rim_um <= 100.0)
 
-    bg_opt = np.mean(opt_np[far_mask], axis=0)
-    excess_opt = opt_np - bg_opt[None, None, :]
+    excess_opt = opt_np - bg_opt_ref[None, None, :]
     ring_excess = np.mean(excess_opt[ring_mask], axis=0)
     r_to_b = float(ring_excess[0] / max(float(ring_excess[2]), 1e-9))
 
-    bin_edges = np.arange(0.0, 241.0, 15.0, dtype=np.float64)
+    bin_edges = np.arange(0.0, 301.0, 15.0, dtype=np.float64)
     bin_centers: list[float] = []
     profile_rgb: list[tuple[float, float, float]] = []
     for i in range(bin_edges.size - 1):
-        b_mask = (r_um >= bin_edges[i]) & (r_um < bin_edges[i + 1])
+        b_mask = (r_from_rim_um >= bin_edges[i]) & (r_from_rim_um < bin_edges[i + 1])
         if np.any(b_mask):
             vals = np.mean(excess_opt[b_mask], axis=0)
             bin_centers.append(float(0.5 * (bin_edges[i] + bin_edges[i + 1])))
             profile_rgb.append((float(vals[0]), float(vals[1]), float(vals[2])))
 
-    # Half-reach radius for the red optical halo tail starting beyond the specular disc rim
+    # Red optical half-decay distance past the 30 um inner rim
     tail_r = np.array([r for r in bin_centers if r >= 30.0], dtype=np.float64)
     tail_red = np.array(
         [p[0] for r, p in zip(bin_centers, profile_rgb, strict=True) if r >= 30.0],
@@ -348,17 +356,17 @@ def measure_halation_profile(
         half_target = 0.5 * float(tail_red[0])
         below = np.where(tail_red <= half_target)[0]
         if below.size == 0:
-            half_reach_um = float(tail_r[-1])
+            half_reach_um = float(tail_r[-1]) - float(tail_r[0])
         else:
             i1 = int(below[0])
             if i1 == 0:
-                half_reach_um = float(tail_r[0])
+                half_reach_um = 0.0
             else:
                 i0 = i1 - 1
                 v0, v1 = float(tail_red[i0]), float(tail_red[i1])
                 r0, r1 = float(tail_r[i0]), float(tail_r[i1])
                 frac = (half_target - v0) / (v1 - v0) if abs(v1 - v0) > 1e-12 else 0.0
-                half_reach_um = r0 + frac * (r1 - r0)
+                half_reach_um = (r0 + frac * (r1 - r0)) - float(tail_r[0])
 
     d_vis = densitometer.visual_density(cmy_np)
     d_min_vec = np.array(stock.d_min_rgb, dtype=np.float64)
@@ -416,12 +424,13 @@ def measure_spatial_chemistry_boundary(
     densitometer = build_spectral_densitometer(stock, lightbox_tables)
     mid_x = width_px // 2
     xs = np.arange(width_px, dtype=np.float64)
-    dist_left_um = (mid_x - xs) * pixel_pitch_um
-    dist_right_um = (xs - mid_x) * pixel_pitch_um
+    seam_x = float(mid_x) - 0.5
+    dist_left_um = (seam_x - xs) * pixel_pitch_um
+    dist_right_um = (xs - seam_x) * pixel_pitch_um
 
-    left_edge = (dist_left_um >= 4.0) & (dist_left_um <= 28.0)
+    left_edge = (dist_left_um >= 2.0) & (dist_left_um <= 28.0)
     left_int = (dist_left_um >= 280.0) & (dist_left_um <= 600.0)
-    right_edge = (dist_right_um >= 4.0) & (dist_right_um <= 28.0)
+    right_edge = (dist_right_um >= 2.0) & (dist_right_um <= 28.0)
     right_int = (dist_right_um >= 280.0) & (dist_right_um <= 600.0)
 
     exp_scale = float(2.0 ** (-push_stops))

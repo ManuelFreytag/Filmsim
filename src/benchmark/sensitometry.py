@@ -445,7 +445,7 @@ def measure_iso10508_granularity(
     if hd is not None:
         lh_arr = np.asarray(hd.log10_h, dtype=np.float64)
         vis_arr = np.asarray(hd.density_visual, dtype=np.float64)
-        sub_patch_px = max(min(patch_size_px, 512), disk.shape[0] + 64)
+        sub_patch_px = max(patch_size_px, disk.shape[0] + 64)
 
         lh_hi = _log_h_at_density(lh_arr, vis_arr, densitometer.d_min_visual + 0.30)
         hi_pt = _sample_aperture_rms_at_net_density(
@@ -458,7 +458,7 @@ def measure_iso10508_granularity(
             initial_exposure=MIDGRAY_EXPOSURE * (10.0**lh_hi),
             sample_pitch_um=sample_pitch_um,
             patch_px=sub_patch_px,
-            origin_um=14000.0,
+            origin_um=15000.0,
             seed=seed,
             push_stops=push_stops,
             agitation=agitation,
@@ -481,7 +481,7 @@ def measure_iso10508_granularity(
             initial_exposure=MIDGRAY_EXPOSURE * (10.0**lh_sh),
             sample_pitch_um=sample_pitch_um,
             patch_px=sub_patch_px,
-            origin_um=16000.0,
+            origin_um=18000.0,
             seed=seed,
             push_stops=push_stops,
             agitation=agitation,

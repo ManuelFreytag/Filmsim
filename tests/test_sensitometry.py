@@ -487,10 +487,12 @@ def test_nps_texture_and_multi_density_granularity() -> None:
     for pt in gran.multi_density_rms:
         assert abs(pt.measured_net_density_visual - pt.target_net_density) < 0.12
         assert pt.rms_visual > 0.5
+    hi_pt, _, sh_pt = gran.multi_density_rms
+    assert sh_pt.rms_visual > hi_pt.rms_visual
 
 
 def test_hdr_halation_profile_and_red_dominance() -> None:
-    """Verify HDR point light produces clean core shoulder and red-dominant optical halo ring."""
+    """Verify HDR specular disc produces clean core shoulder and red-dominant slide halo lift."""
     pipe = E6Pipeline.from_stock("provia_100f")
     hal = measure_halation_profile(
         pipe.stock,
@@ -504,8 +506,12 @@ def test_hdr_halation_profile_and_red_dominance() -> None:
     assert hal.core_density_visual < 0.35
     assert hal.bg_density_visual > 3.0
     assert hal.optical_halo_excess_rgb_30_100[0] > 0.0
-    assert hal.optical_halo_r_to_b_ratio > 1.0
-    assert hal.optical_halo_half_reach_um > 15.0
+    assert hal.optical_halo_r_to_b_ratio > 4.0
+    assert hal.optical_halo_half_reach_um > 60.0
+    assert hal.halo_density_lift_visual_30_100 > 0.04
+    c_lift, m_lift, y_lift = hal.halo_density_lift_cmy_30_100
+    assert c_lift > m_lift > y_lift
+    assert c_lift > 0.08
     assert len(hal.radii_um) == len(hal.optical_excess_rgb_profile) > 8
 
 
@@ -531,8 +537,11 @@ def test_spatial_chemistry_boundary_mackie_and_iie() -> None:
         agitation="stand",
     )
 
+    assert sc_rot.dark_edge_density_shift_od > 0.0
+    assert sc_rot.bright_edge_density_shift_od < 0.0
     assert sc_rot.border_contrast_boost_od > 0.0
     assert sc_rot.dev_activity_edge_delta > 0.005
+    assert sc_stand.dark_edge_density_shift_od > sc_rot.dark_edge_density_shift_od
     assert sc_stand.dev_activity_edge_delta > sc_rot.dev_activity_edge_delta
     assert sc_stand.border_contrast_boost_od > sc_rot.border_contrast_boost_od
     assert sc_rot.chroma_max_edge_shift_od > 0.0

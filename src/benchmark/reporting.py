@@ -202,15 +202,15 @@ def format_markdown_report(
                         f"(`E={hal.background_exposure:.2f}`)"
                     ),
                     (
-                        f"- **Optical Halo Excess (30-100 um ring):** "
+                        f"- **Optical Halo Excess (30-100 um from rim):** "
                         f"R/G/B = `({hal.optical_halo_excess_rgb_30_100[0]:.2e}, "
                         f"{hal.optical_halo_excess_rgb_30_100[1]:.2e}, "
                         f"{hal.optical_halo_excess_rgb_30_100[2]:.2e})`, "
                         f"R/B ratio = **{hal.optical_halo_r_to_b_ratio:.2f}x**, "
-                        f"red half-reach = **{hal.optical_halo_half_reach_um:.1f} um**"
+                        f"red half-decay = **{hal.optical_halo_half_reach_um:.1f} um**"
                     ),
                     (
-                        f"- **Slide Halo Density Lift (30-100 um ring):** "
+                        f"- **Slide Halo Density Lift (30-100 um from rim):** "
                         f"Visual = **{hal.halo_density_lift_visual_30_100:+.4f} OD** "
                         f"(C/M/Y = `{hal.halo_density_lift_cmy_30_100[0]:+.4f}` / "
                         f"`{hal.halo_density_lift_cmy_30_100[1]:+.4f}` / "
@@ -227,7 +227,7 @@ def format_markdown_report(
                     "#### 2D Spatial Chemistry & Inter-Image Boundary Check (Stage 3 Isolated)",
                     "",
                     (
-                        f"- **Dark/Bright Seam (4-28 um vs. 280-600 um):** "
+                        f"- **Dark/Bright Seam (2-28 um vs. 280-600 um):** "
                         f"dark shift = `{sc.dark_edge_density_shift_od:+.4f} OD` "
                         f"({sc.dark_edge_d_visual:.3f} vs {sc.dark_interior_d_visual:.3f}), "
                         f"bright shift = `{sc.bright_edge_density_shift_od:+.4f} OD` "
