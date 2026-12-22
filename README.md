@@ -2,9 +2,11 @@
 
 A physics-based analog film simulator, local desktop Proof of Concept inspired by [AaronFilm](https://www.aanalog.co/products/#aaronfilm), [Spektrafilm](https://github.com/andreavolpato/spektrafilm), [Filmulator](https://github.com/CarVac/filmulator-gui), and Newson et al. (2017). Instead of tone curves and digital grain overlays, `filmsim` simulates **16–23 billion procedural silver-halide ($\text{AgBrI}$) microcrystals** per 35mm frame.
 
+The goal of this is repo is to be a realistic simulation which recreates the physical process of analog photography. It should create a digital picture which is faithful to the characteristics, traits and feel of the original filmstock. However, ultimately a creative tool and it still takes many assumptions.
+
 I do this for fun and will focus on Apple Silicon GPUs (**Apple MLX + inline JIT Metal kernels**) and Fuji simulations, because thats what I use.
 
-> **Disclaimer:** This is an unofficial, open-source tool designed to approximate Fujifilm film looks; not affiliated with Fujifilm Corporation
+> **Disclaimer:** This is an unofficial, open-source tool designed to approximate film looks; Film-stock is inspired by Fujifilm, this repo is not affiliated with Fujifilm Corporation
 
 ## How a Photo Moves Through the Virtual Darkroom
 
