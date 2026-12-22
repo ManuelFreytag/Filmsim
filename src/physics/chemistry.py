@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from typing import Literal
 
 import mlx.core as mx
 import numpy as np
+from scipy.special import ive
 
 from src.utils.stocks import FilmStock
 
@@ -110,27 +112,64 @@ def _expected_first_dev_fraction(
 
 
 def _downsample_2x(field: mx.array) -> mx.array:
-    """Area-downsample a 2D/3D field by 2x for fast continuum PDE solving."""
+    """Area-downsample a 2D/3D field by 2x, edge-padding odd dimensions to keep pitch isotropic."""
     height, width = field.shape[0], field.shape[1]
-    height_even, width_even = (height // 2) * 2, (width // 2) * 2
-    if height_even < 8 or width_even < 8:
-        return field
-    trimmed = field[:height_even, :width_even]
-    return 0.25 * (
-        trimmed[0::2, 0::2] + trimmed[1::2, 0::2] + trimmed[0::2, 1::2] + trimmed[1::2, 1::2]
-    )
+    if height % 2 == 1:
+        field = mx.concatenate([field, field[-1:]], axis=0)
+    if width % 2 == 1:
+        field = mx.concatenate([field, field[:, -1:]], axis=1)
+    return 0.25 * (field[0::2, 0::2] + field[1::2, 0::2] + field[0::2, 1::2] + field[1::2, 1::2])
+
+
+def _downsample_for_diffusion(
+    field: mx.array, pixel_pitch_um: float, eff_diffusion_um: float
+) -> tuple[mx.array, float, int]:
+    """Adaptively power-of-2 downsample a field for continuum PDE solving.
+
+    Targets `coarse_pitch_um <= eff_diffusion_um / 4.0` while keeping `min(H, W) >= 32` so
+    diffusion stays resolved without unnecessary fine-grid cost. Returns `(coarse, pitch, stride)`.
+    """
+    if eff_diffusion_um <= 0.0:
+        return field, pixel_pitch_um, 1
+
+    max_coarse_pitch_um = eff_diffusion_um / 4.0
+    coarse = field
+    coarse_pitch_um = float(pixel_pitch_um)
+    stride = 1
+    while (
+        min(coarse.shape[0], coarse.shape[1]) >= 32
+        and (2.0 * coarse_pitch_um) <= max_coarse_pitch_um
+    ):
+        coarse = _downsample_2x(coarse)
+        coarse_pitch_um *= 2.0
+        stride *= 2
+    return coarse, coarse_pitch_um, stride
 
 
 def _upsample_bilinear(
-    field: mx.array, target_height: int, target_width: int, strip_rows: int = 1024
+    field: mx.array,
+    target_height: int,
+    target_width: int,
+    *,
+    stride: int = 1,
+    strip_rows: int = 1024,
 ) -> mx.array:
     """Smoothly upsample a continuum chemical field back to full image resolution in row strips."""
     src_height, src_width = field.shape[0], field.shape[1]
     if src_height == target_height and src_width == target_width:
         return field
 
-    y_coords = np.linspace(0.0, src_height - 1.0, target_height, dtype=np.float32)
-    x_coords = np.linspace(0.0, src_width - 1.0, target_width, dtype=np.float32)
+    scale = float(max(1, stride))
+    y_coords = np.clip(
+        (np.arange(target_height, dtype=np.float32) + 0.5) / scale - 0.5,
+        0.0,
+        float(src_height - 1),
+    )
+    x_coords = np.clip(
+        (np.arange(target_width, dtype=np.float32) + 0.5) / scale - 0.5,
+        0.0,
+        float(src_width - 1),
+    )
     y0 = np.floor(y_coords).astype(np.int32)
     x0 = np.floor(x_coords).astype(np.int32)
     y1 = np.minimum(y0 + 1, src_height - 1)
@@ -159,13 +198,182 @@ def _upsample_bilinear(
     return out
 
 
-def _laplacian_reflect(grid: mx.array) -> mx.array:
-    """Compute 5-point discrete 2D Laplacian with zero-flux Neumann (reflect) boundaries."""
-    up = mx.concatenate([grid[0:1], grid[:-1]], axis=0)
-    down = mx.concatenate([grid[1:], grid[-1:]], axis=0)
-    left = mx.concatenate([grid[:, 0:1], grid[:, :-1]], axis=1)
-    right = mx.concatenate([grid[:, 1:], grid[:, -1:]], axis=1)
-    return (up + down + left + right) - 4.0 * grid
+def _discrete_gaussian_kernel_1d(sigma_px: float) -> np.ndarray:
+    """Build Lindeberg's exact 1D discrete Gaussian kernel `exp(-t) * I_|k|(t)` with `t = sigma^2`.
+
+    Preserves exact discrete variance `sigma_px**2`, strict positivity, and the semigroup property
+    across all pixel scales without any CFL stability limit or small-sigma sampling bias.
+    """
+    if sigma_px <= 1e-6:
+        return np.array([1.0], dtype=np.float32)
+    radius = max(1, int(math.ceil(3.5 * sigma_px + 0.5)))
+    offsets = np.arange(-radius, radius + 1, dtype=np.int64)
+    weights = ive(np.abs(offsets), sigma_px * sigma_px)
+    return (weights / np.sum(weights)).astype(np.float32)
+
+
+def _neumann_pad_indices(size: int, pad: int) -> np.ndarray:
+    """Compute half-sample symmetric (zero-flux Neumann) reflection indices for arbitrary pad."""
+    idx = np.arange(-pad, size + pad, dtype=np.int32)
+    period = 2 * size
+    folded = np.mod(idx, period)
+    return np.where(folded < size, folded, period - 1 - folded).astype(np.int32)
+
+
+def _convolve_1d_neumann(
+    grid: mx.array,
+    weights: mx.array,
+    radius: int,
+    axis: int,
+    take_indices: mx.array | None = None,
+) -> mx.array:
+    """Apply a symmetric 1D kernel along `axis` (0 or 1) with zero-flux Neumann boundaries."""
+    if radius == 0:
+        return grid
+
+    size = grid.shape[axis]
+    if take_indices is not None:
+        padded = mx.take(grid, take_indices, axis=axis)
+    elif axis == 0:
+        padded = mx.concatenate([grid[:radius][::-1], grid, grid[-radius:][::-1]], axis=0)
+    else:
+        padded = mx.concatenate(
+            [grid[:, :radius][:, ::-1], grid, grid[:, -radius:][:, ::-1]],
+            axis=1,
+        )
+
+    if axis == 0:
+        acc = weights[radius] * padded[radius : radius + size]
+        for k in range(1, radius + 1):
+            acc = acc + weights[radius - k] * (
+                padded[radius - k : radius - k + size] + padded[radius + k : radius + k + size]
+            )
+        return acc
+
+    acc = weights[radius] * padded[:, radius : radius + size]
+    for k in range(1, radius + 1):
+        acc = acc + weights[radius - k] * (
+            padded[:, radius - k : radius - k + size] + padded[:, radius + k : radius + k + size]
+        )
+    return acc
+
+
+def _diffuse_field_2d(
+    grid: mx.array,
+    weights: mx.array,
+    radius: int,
+    n_passes: int = 1,
+    idx_y: mx.array | None = None,
+    idx_x: mx.array | None = None,
+    collapse_to_mean: bool = False,
+) -> mx.array:
+    """Apply isotropic 2D separable discrete-Gaussian diffusion with Neumann boundaries."""
+    if collapse_to_mean:
+        return mx.broadcast_to(mx.mean(grid, axis=(0, 1), keepdims=True), grid.shape)
+    if radius == 0:
+        return grid
+    out = grid
+    for _ in range(n_passes):
+        out = _convolve_1d_neumann(out, weights, radius, axis=1, take_indices=idx_x)
+        out = _convolve_1d_neumann(out, weights, radius, axis=0, take_indices=idx_y)
+    return out
+
+
+_StepCacheKey = tuple[int, int, bool, int, int, bool, bool, bool, bool, bool]
+_COMPILED_STEP_CACHE: dict[_StepCacheKey, Callable[..., tuple[mx.array, mx.array]]] = {}
+
+
+def _get_compiled_pde_step(key: _StepCacheKey) -> Callable[..., tuple[mx.array, mx.array]]:
+    """Return a cached `@mx.compile` reaction-diffusion step for a fixed kernel-radius signature."""
+    if key in _COMPILED_STEP_CACHE:
+        return _COMPILED_STEP_CACHE[key]
+
+    (
+        r_dev,
+        n_pass_dev,
+        collapse_dev,
+        r_inh,
+        n_pass_inh,
+        collapse_inh,
+        use_take_y_dev,
+        use_take_x_dev,
+        use_take_y_inh,
+        use_take_x_inh,
+    ) = key
+
+    @mx.compile
+    def _step(
+        dev: mx.array,
+        inh: mx.array,
+        demand_rgb: mx.array,
+        iie_mat: mx.array,
+        w_dev: mx.array,
+        w_inh: mx.array,
+        dt_arr: mx.array,
+        exh_arr: mx.array,
+        agit_arr: mx.array,
+        idx_y_dev: mx.array,
+        idx_x_dev: mx.array,
+        idx_y_inh: mx.array,
+        idx_x_inh: mx.array,
+    ) -> tuple[mx.array, mx.array]:
+        active_rate = demand_rgb * (dev[:, :, None] / (1.0 + inh))
+        mean_rate = mx.mean(active_rate, axis=-1)
+
+        dev_next = mx.clip(
+            dev + dt_arr * (-exh_arr * mean_rate + agit_arr * (1.0 - dev)),
+            0.35,
+            1.15,
+        )
+        cross_release = active_rate @ iie_mat
+        inh_next = mx.maximum(inh + dt_arr * (cross_release - 0.55 * inh), 0.0)
+
+        dev_diff = _diffuse_field_2d(
+            dev_next,
+            w_dev,
+            r_dev,
+            n_passes=n_pass_dev,
+            idx_y=idx_y_dev if use_take_y_dev else None,
+            idx_x=idx_x_dev if use_take_x_dev else None,
+            collapse_to_mean=collapse_dev,
+        )
+        inh_diff = _diffuse_field_2d(
+            inh_next,
+            w_inh,
+            r_inh,
+            n_passes=n_pass_inh,
+            idx_y=idx_y_inh if use_take_y_inh else None,
+            idx_x=idx_x_inh if use_take_x_inh else None,
+            collapse_to_mean=collapse_inh,
+        )
+        return dev_diff, inh_diff
+
+    _COMPILED_STEP_CACHE[key] = _step
+    return _step
+
+
+def _prepare_diffusion_kernel(
+    sigma_step_px: float,
+    coarse_height: int,
+    coarse_width: int,
+) -> tuple[mx.array, int, int, bool, mx.array, mx.array, bool, bool]:
+    """Configure discrete-Gaussian kernel, semigroup pass count, and Neumann pad indices."""
+    dummy_idx = mx.zeros((1,), dtype=mx.int32)
+    if sigma_step_px <= 1e-6:
+        return mx.array([1.0], dtype=mx.float32), 0, 1, False, dummy_idx, dummy_idx, False, False
+
+    if sigma_step_px > 2.5 * float(max(coarse_height, coarse_width)):
+        return mx.array([1.0], dtype=mx.float32), 0, 1, True, dummy_idx, dummy_idx, False, False
+
+    n_passes = 1 if sigma_step_px <= 3.5 else max(1, int(math.ceil((sigma_step_px / 3.0) ** 2)))
+    kernel_np = _discrete_gaussian_kernel_1d(sigma_step_px / math.sqrt(float(n_passes)))
+    radius = (kernel_np.size - 1) // 2
+
+    use_take_y = radius > coarse_height
+    use_take_x = radius > coarse_width
+    idx_y = mx.array(_neumann_pad_indices(coarse_height, radius)) if use_take_y else dummy_idx
+    idx_x = mx.array(_neumann_pad_indices(coarse_width, radius)) if use_take_x else dummy_idx
+    return mx.array(kernel_np), radius, n_passes, False, idx_y, idx_x, use_take_y, use_take_x
 
 
 def _uniform_midgray_equilibrium(
@@ -263,50 +471,88 @@ def solve_e6_first_developer_chemistry(
             mx.zeros((height, width, 3), dtype=mx.float32),
         )
 
-    coarse_exp = _downsample_2x(actinic_exposure)
+    eff_diffusion_um = (
+        max(0.0, float(chem.developer_diffusion_um)) * diffusion_scale * math.sqrt(dev_time_factor)
+    )
+    coarse_exp, coarse_pitch_um, stride = _downsample_for_diffusion(
+        actinic_exposure, pixel_pitch_um, eff_diffusion_um
+    )
     coarse_height, coarse_width, _ = coarse_exp.shape
-    coarse_pitch_um = pixel_pitch_um * (float(width) / float(coarse_width))
 
     effective_exp = coarse_exp * speed_mult if push != 0.0 else coarse_exp
     demand_rgb = _expected_first_dev_fraction(effective_exp, stock, base_sensitivities_rgb)
     mx.eval(demand_rgb)
     del coarse_exp, effective_exp
 
-    # Dimensionless explicit diffusion coefficient (clamped <= 0.20 for strict 2D CFL stability)
-    eff_diffusion_um = chem.developer_diffusion_um * diffusion_scale * math.sqrt(dev_time_factor)
-    total_var_um2 = eff_diffusion_um**2
-    kappa_per_step = min(
-        0.20, total_var_um2 / max(chem.diffusion_steps * (coarse_pitch_um**2), 1.0)
+    # Exact per-step diffusion radius: N * sigma_step^2 = eff_diffusion_um^2 = 2 * D * T
+    sigma_step_dev_px = (eff_diffusion_um / math.sqrt(float(chem.diffusion_steps))) / max(
+        coarse_pitch_um, 1e-6
     )
-    dt = dev_time_factor / float(chem.diffusion_steps)
+    sigma_step_inh_px = math.sqrt(0.8) * sigma_step_dev_px
+
+    (
+        w_dev,
+        r_dev,
+        n_pass_dev,
+        collapse_dev,
+        idx_y_dev,
+        idx_x_dev,
+        use_take_y_dev,
+        use_take_x_dev,
+    ) = _prepare_diffusion_kernel(sigma_step_dev_px, coarse_height, coarse_width)
+    (
+        w_inh,
+        r_inh,
+        n_pass_inh,
+        collapse_inh,
+        idx_y_inh,
+        idx_x_inh,
+        use_take_y_inh,
+        use_take_x_inh,
+    ) = _prepare_diffusion_kernel(sigma_step_inh_px, coarse_height, coarse_width)
+
+    step_fn = _get_compiled_pde_step(
+        (
+            r_dev,
+            n_pass_dev,
+            collapse_dev,
+            r_inh,
+            n_pass_inh,
+            collapse_inh,
+            use_take_y_dev,
+            use_take_x_dev,
+            use_take_y_inh,
+            use_take_x_inh,
+        )
+    )
+
+    dt_arr = mx.array(dev_time_factor / float(chem.diffusion_steps), dtype=mx.float32)
+    exh_arr = mx.array(float(chem.exhaustion_strength) * exhaustion_scale, dtype=mx.float32)
+    agit_arr = mx.array(float(chem.agitation_rate) * agitation_scale, dtype=mx.float32)
 
     dev = mx.ones((coarse_height, coarse_width), dtype=mx.float32)
     inh = mx.zeros((coarse_height, coarse_width, 3), dtype=mx.float32)
     iie_mat = mx.array(np.array(chem.inter_image_matrix, dtype=np.float32).T)  # (3_src, 3_dst)
 
-    exhaustion = float(chem.exhaustion_strength) * exhaustion_scale
-    agitation_rate = float(chem.agitation_rate) * agitation_scale
-
     for step in range(chem.diffusion_steps):
-        # Active silver reduction rate in First Developer
-        active_rate = demand_rgb * (dev[:, :, None] / (1.0 + inh))
-        mean_rate = mx.mean(active_rate, axis=-1)
-
-        lap_dev = _laplacian_reflect(dev)
-        dev = (
-            dev
-            + kappa_per_step * lap_dev
-            + dt * (-exhaustion * mean_rate + agitation_rate * (1.0 - dev))
+        dev, inh = step_fn(
+            dev,
+            inh,
+            demand_rgb,
+            iie_mat,
+            w_dev,
+            w_inh,
+            dt_arr,
+            exh_arr,
+            agit_arr,
+            idx_y_dev,
+            idx_x_dev,
+            idx_y_inh,
+            idx_x_inh,
         )
-        dev = mx.clip(dev, 0.35, 1.15)
-
-        # Cross-layer iodide release & diffusion
-        cross_release = active_rate @ iie_mat
-        lap_inh = _laplacian_reflect(inh)
-        inh = inh + (0.8 * kappa_per_step) * lap_inh + dt * (cross_release - 0.55 * inh)
-        inh = mx.maximum(inh, 0.0)
-        if (step + 1) % 8 == 0:
+        if (step + 1) % 4 == 0:
             mx.eval(dev, inh)
+    mx.eval(dev, inh)
 
     # Normalize developer activity against the exact finite-time 18% mid-gray ODE equilibrium so
     # calibrated mid-gray density stays invariant while preserving local Mackie-line contrast.
@@ -340,8 +586,8 @@ def solve_e6_first_developer_chemistry(
     mx.eval(dev_out, differential_inh)
     del demand_rgb, dev, inh, dev_normalized
 
-    full_dev = _upsample_bilinear(dev_out, height, width)
+    full_dev = _upsample_bilinear(dev_out, height, width, stride=stride)
     del dev_out
-    full_inh = _upsample_bilinear(differential_inh, height, width)
+    full_inh = _upsample_bilinear(differential_inh, height, width, stride=stride)
     del differential_inh
     return full_dev, full_inh
