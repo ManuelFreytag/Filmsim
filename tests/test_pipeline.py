@@ -394,21 +394,30 @@ def test_e6_darkroom_controls_cli_validation_and_yaml_cleanup() -> None:
         assert "display_gamma_adaptation" not in raw.get("lightbox", {})
 
 
+# Exact 10%-to-90% transition width of a unit-sigma Gaussian CDF: 2 * Phi^-1(0.90)
+_GAUSSIAN_10_TO_90_SIGMA_RATIO = 2.56310313
+
+
 def _measure_step_transition_width_um(profile_1d: np.ndarray, pixel_pitch_um: float) -> float:
     """Measure interpolated 10%-90% transition width (um) across a 1D step profile."""
-    n = profile_1d.size
-    edge_band = max(4, n // 8)
-    left_val = float(np.mean(profile_1d[:edge_band]))
-    right_val = float(np.mean(profile_1d[-edge_band:]))
-    norm = (profile_1d.astype(np.float64) - left_val) / (right_val - left_val)
+    sample_count = profile_1d.size
+    edge_band = max(4, sample_count // 8)
+    left_value = float(np.mean(profile_1d[:edge_band]))
+    right_value = float(np.mean(profile_1d[-edge_band:]))
+    normalized = (profile_1d.astype(np.float64) - left_value) / (right_value - left_value)
 
     def _crossing(level: float) -> float:
-        idx = int(np.argmax(norm >= level))
-        if idx == 0:
+        crossing_idx = int(np.argmax(normalized >= level))
+        if crossing_idx == 0:
             return 0.0
-        v0, v1 = float(norm[idx - 1]), float(norm[idx])
-        frac = (level - v0) / (v1 - v0) if abs(v1 - v0) > 1e-12 else 0.0
-        return (idx - 1) + frac
+        prev_value = float(normalized[crossing_idx - 1])
+        next_value = float(normalized[crossing_idx])
+        fraction = (
+            (level - prev_value) / (next_value - prev_value)
+            if abs(next_value - prev_value) > 1e-12
+            else 0.0
+        )
+        return (crossing_idx - 1) + fraction
 
     return (_crossing(0.90) - _crossing(0.10)) * pixel_pitch_um
 
@@ -432,22 +441,35 @@ def test_chemistry_discrete_gaussian_variance_and_pure_diffusion_accuracy() -> N
         width_px = int(round(physical_width_um / pitch_um))
         width_px += width_px % 2
         height_px = 16
-        step_img = np.zeros((height_px, width_px), dtype=np.float32)
-        step_img[:, width_px // 2 :] = 1.0
+        step_image = np.zeros((height_px, width_px), dtype=np.float32)
+        step_image[:, width_px // 2 :] = 1.0
 
         sigma_step_px = (target_sigma_um / math.sqrt(float(steps))) / pitch_um
         kernel_np = _discrete_gaussian_kernel_1d(sigma_step_px)
         radius = (kernel_np.size - 1) // 2
-        idx_y = mx.array(_neumann_pad_indices(height_px, radius)) if radius > height_px else None
-        idx_x = mx.array(_neumann_pad_indices(width_px, radius)) if radius > width_px else None
-        w_mx = mx.array(kernel_np)
+        row_pad_indices = (
+            mx.array(_neumann_pad_indices(height_px, radius)) if radius > height_px else None
+        )
+        col_pad_indices = (
+            mx.array(_neumann_pad_indices(width_px, radius)) if radius > width_px else None
+        )
+        kernel_weights = mx.array(kernel_np)
 
-        field = mx.array(step_img)
+        field = mx.array(step_image)
         for _ in range(steps):
-            field = _diffuse_field_2d(field, w_mx, radius, n_passes=1, idx_y=idx_y, idx_x=idx_x)
+            field = _diffuse_field_2d(
+                field,
+                kernel_weights,
+                radius,
+                passes=1,
+                row_pad_indices=row_pad_indices,
+                col_pad_indices=col_pad_indices,
+            )
         mx.eval(field)
         profile = np.asarray(field)[height_px // 2]
-        measured_sigma_um = _measure_step_transition_width_um(profile, pitch_um) / 2.56310313
+        measured_sigma_um = (
+            _measure_step_transition_width_um(profile, pitch_um) / _GAUSSIAN_10_TO_90_SIGMA_RATIO
+        )
         assert abs(measured_sigma_um - target_sigma_um) / target_sigma_um < 0.025
 
 
@@ -455,7 +477,7 @@ def test_chemistry_diffusion_resolution_invariance() -> None:
     """Verify Stage 3 developer diffusion length is resolution-invariant in micrometers."""
     pipeline = E6Pipeline.from_stock("provia_100f")
     stock = pipeline.stock
-    sens = pipeline.calibrated_crystals.base_sensitivities_rgb
+    base_sensitivities = pipeline.calibrated_crystals.base_sensitivities_rgb
 
     physical_width_um = 1536.0
     widths_um: list[float] = []
@@ -466,21 +488,23 @@ def test_chemistry_diffusion_resolution_invariance() -> None:
         scene = np.full((height_px, width_px, 3), 0.04, dtype=np.float32)
         scene[:, width_px // 2 :, :] = 0.72
 
-        dev_act, _ = solve_e6_first_developer_chemistry(
-            mx.array(scene), stock, sens, pixel_pitch_um=pitch_um, agitation="rotary"
+        developer_activity, _ = solve_e6_first_developer_chemistry(
+            mx.array(scene), stock, base_sensitivities, pixel_pitch_um=pitch_um, agitation="rotary"
         )
-        profile = np.asarray(dev_act)[height_px // 2]
-        w_um = _measure_step_transition_width_um(profile, pitch_um)
-        widths_um.append(w_um)
-        implied_sigma_um = w_um / 2.56310313
+        profile = np.asarray(developer_activity)[height_px // 2]
+        transition_width_um = _measure_step_transition_width_um(profile, pitch_um)
+        widths_um.append(transition_width_um)
+        implied_sigma_um = transition_width_um / _GAUSSIAN_10_TO_90_SIGMA_RATIO
         assert 48.0 < implied_sigma_um < 66.0
 
-    rel_spread = (max(widths_um) - min(widths_um)) / float(np.mean(widths_um))
-    assert rel_spread < 0.03
+    relative_spread = (max(widths_um) - min(widths_um)) / float(np.mean(widths_um))
+    assert relative_spread < 0.03
 
     # Odd dimensions preserve exact output shape and uniform 18% mid-gray unity
-    odd_mid = mx.full((65, 257, 3), 0.18, dtype=mx.float32)
-    dev_odd, inh_odd = solve_e6_first_developer_chemistry(odd_mid, stock, sens, pixel_pitch_um=5.77)
+    odd_midgray = mx.full((65, 257, 3), 0.18, dtype=mx.float32)
+    dev_odd, inh_odd = solve_e6_first_developer_chemistry(
+        odd_midgray, stock, base_sensitivities, pixel_pitch_um=5.77
+    )
     assert dev_odd.shape == (65, 257)
     assert inh_odd.shape == (65, 257, 3)
     np.testing.assert_allclose(np.asarray(dev_odd), 1.0, atol=1e-3)
@@ -491,73 +515,79 @@ def test_chemistry_diffusion_radius_responds_to_stock_agitation_and_push() -> No
     """Verify stock diffusion radius, agitation, and push modulate physical diffusion length."""
     pipeline = E6Pipeline.from_stock("provia_100f")
     stock = pipeline.stock
-    sens = pipeline.calibrated_crystals.base_sensitivities_rgb
+    base_sensitivities = pipeline.calibrated_crystals.base_sensitivities_rgb
     pitch_um = 5.77
     height_px, width_px = 64, 266
 
-    lum_step = np.full((height_px, width_px, 3), 0.04, dtype=np.float32)
-    lum_step[:, width_px // 2 :, :] = 0.72
-    lum_mx = mx.array(lum_step)
+    luminance_step = np.full((height_px, width_px, 3), 0.04, dtype=np.float32)
+    luminance_step[:, width_px // 2 :, :] = 0.72
+    luminance_step_mx = mx.array(luminance_step)
 
     # 1. Scaling stock.chemistry.developer_diffusion_um scales measured transition width
     stock_short = replace(stock, chemistry=replace(stock.chemistry, developer_diffusion_um=45.0))
     stock_long = replace(stock, chemistry=replace(stock.chemistry, developer_diffusion_um=90.0))
     dev_short, _ = solve_e6_first_developer_chemistry(
-        lum_mx, stock_short, sens, pixel_pitch_um=pitch_um
+        luminance_step_mx, stock_short, base_sensitivities, pixel_pitch_um=pitch_um
     )
     dev_long, _ = solve_e6_first_developer_chemistry(
-        lum_mx, stock_long, sens, pixel_pitch_um=pitch_um
+        luminance_step_mx, stock_long, base_sensitivities, pixel_pitch_um=pitch_um
     )
-    w_short = _measure_step_transition_width_um(np.asarray(dev_short)[height_px // 2], pitch_um)
-    w_long = _measure_step_transition_width_um(np.asarray(dev_long)[height_px // 2], pitch_um)
-    assert 1.70 <= (w_long / w_short) <= 2.30
+    short_width_um = _measure_step_transition_width_um(
+        np.asarray(dev_short)[height_px // 2], pitch_um
+    )
+    long_width_um = _measure_step_transition_width_um(
+        np.asarray(dev_long)[height_px // 2], pitch_um
+    )
+    assert 1.70 <= (long_width_um / short_width_um) <= 2.30
 
     # 2. Agitation regimes strictly widen lateral diffusion: stand > intermittent > rotary
-    ag_widths: dict[str, float] = {}
+    agitation_widths_um: dict[str, float] = {}
     for mode in VALID_AGITATION_MODES:
-        dev_ag, _ = solve_e6_first_developer_chemistry(
-            lum_mx, stock, sens, pixel_pitch_um=pitch_um, agitation=mode
+        dev_agitation, _ = solve_e6_first_developer_chemistry(
+            luminance_step_mx, stock, base_sensitivities, pixel_pitch_um=pitch_um, agitation=mode
         )
-        ag_widths[mode] = _measure_step_transition_width_um(
-            np.asarray(dev_ag)[height_px // 2], pitch_um
+        agitation_widths_um[mode] = _measure_step_transition_width_um(
+            np.asarray(dev_agitation)[height_px // 2], pitch_um
         )
-    assert ag_widths["stand"] > ag_widths["intermittent"] + 10.0
-    assert ag_widths["intermittent"] > ag_widths["rotary"] + 10.0
+    assert agitation_widths_um["stand"] > agitation_widths_um["intermittent"] + 10.0
+    assert agitation_widths_um["intermittent"] > agitation_widths_um["rotary"] + 10.0
 
     # 3. Push processing widens iodide-inhibition diffusion horizon with sqrt(dev_time_factor)
-    rg_step = np.empty((height_px, width_px, 3), dtype=np.float32)
-    rg_step[:, : width_px // 2, :] = np.array([0.75, 0.04, 0.04], dtype=np.float32)
-    rg_step[:, width_px // 2 :, :] = np.array([0.04, 0.75, 0.04], dtype=np.float32)
-    rg_mx = mx.array(rg_step)
+    red_green_step = np.empty((height_px, width_px, 3), dtype=np.float32)
+    red_green_step[:, : width_px // 2, :] = np.array([0.75, 0.04, 0.04], dtype=np.float32)
+    red_green_step[:, width_px // 2 :, :] = np.array([0.04, 0.75, 0.04], dtype=np.float32)
+    red_green_step_mx = mx.array(red_green_step)
 
-    push_widths: list[float] = []
+    push_widths_um: list[float] = []
     for push in (-1.0, 0.0, 1.0, 2.0):
         _, inh_push = solve_e6_first_developer_chemistry(
-            rg_mx, stock, sens, pixel_pitch_um=pitch_um, push_stops=push
+            red_green_step_mx, stock, base_sensitivities, pixel_pitch_um=pitch_um, push_stops=push
         )
         inh_profile = np.asarray(inh_push)[height_px // 2, :, 1]
-        push_widths.append(_measure_step_transition_width_um(inh_profile, pitch_um))
-    assert push_widths[0] < push_widths[1] < push_widths[2] < push_widths[3]
+        push_widths_um.append(_measure_step_transition_width_um(inh_profile, pitch_um))
+    assert push_widths_um[0] < push_widths_um[1] < push_widths_um[2] < push_widths_um[3]
 
 
 def test_chemistry_zero_diffusion_and_tiny_patch_safety() -> None:
     """Verify zero diffusion and sub-kernel tiny patches remain stable and mid-gray invariant."""
     pipeline = E6Pipeline.from_stock("provia_100f")
     stock = pipeline.stock
-    sens = pipeline.calibrated_crystals.base_sensitivities_rgb
+    base_sensitivities = pipeline.calibrated_crystals.base_sensitivities_rgb
 
-    stock_nodiff = replace(stock, chemistry=replace(stock.chemistry, developer_diffusion_um=0.0))
-    mid_exp = mx.full((32, 32, 3), 0.18, dtype=mx.float32)
-    dev_mid, inh_mid = solve_e6_first_developer_chemistry(
-        mid_exp, stock_nodiff, sens, pixel_pitch_um=5.77
+    stock_no_diffusion = replace(
+        stock, chemistry=replace(stock.chemistry, developer_diffusion_um=0.0)
     )
-    np.testing.assert_allclose(np.asarray(dev_mid), 1.0, atol=1e-3)
-    assert float(np.max(np.abs(np.asarray(inh_mid)))) < 1e-4
+    midgray_exposure = mx.full((32, 32, 3), 0.18, dtype=mx.float32)
+    dev_midgray, inh_midgray = solve_e6_first_developer_chemistry(
+        midgray_exposure, stock_no_diffusion, base_sensitivities, pixel_pitch_um=5.77
+    )
+    np.testing.assert_allclose(np.asarray(dev_midgray), 1.0, atol=1e-3)
+    assert float(np.max(np.abs(np.asarray(inh_midgray)))) < 1e-4
 
-    step_exp = np.full((32, 64, 3), 0.04, dtype=np.float32)
-    step_exp[:, 32:, :] = 0.72
+    step_exposure = np.full((32, 64, 3), 0.04, dtype=np.float32)
+    step_exposure[:, 32:, :] = 0.72
     dev_step, _ = solve_e6_first_developer_chemistry(
-        mx.array(step_exp), stock_nodiff, sens, pixel_pitch_um=5.77
+        mx.array(step_exposure), stock_no_diffusion, base_sensitivities, pixel_pitch_um=5.77
     )
     row = np.asarray(dev_step)[16]
     assert np.all(np.isfinite(row))
@@ -567,10 +597,10 @@ def test_chemistry_zero_diffusion_and_tiny_patch_safety() -> None:
     assert row[0] > row[-1] + 0.05
 
     # Tiny patches where kernel radius exceeds grid size or triggers equilibrium mean collapse
-    tiny_mid = mx.full((8, 8, 3), 0.18, dtype=mx.float32)
+    tiny_midgray = mx.full((8, 8, 3), 0.18, dtype=mx.float32)
     for pitch_um in (1.0, 0.14):
         dev_tiny, inh_tiny = solve_e6_first_developer_chemistry(
-            tiny_mid, stock, sens, pixel_pitch_um=pitch_um
+            tiny_midgray, stock, base_sensitivities, pixel_pitch_um=pitch_um
         )
         np.testing.assert_allclose(np.asarray(dev_tiny), 1.0, atol=1e-3)
         assert float(np.max(np.abs(np.asarray(inh_tiny)))) < 1e-4
