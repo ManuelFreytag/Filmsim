@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from functools import lru_cache
 from typing import Literal
 
 import mlx.core as mx
+import mlx.nn as nn
 import numpy as np
 from scipy.special import ive
 
@@ -26,26 +27,9 @@ _AGITATION_PROFILES: dict[AgitationMode, tuple[float, float, float]] = {
     "stand": (0.06, 2.15, 1.25),
 }
 
-
-@dataclass(frozen=True)
-class _DiffusionSignature:
-    """Hashable static kernel layout used to cache compiled MLX diffusion steps."""
-
-    radius: int
-    passes: int
-    collapse_to_mean: bool
-    use_row_index_pad: bool
-    use_col_index_pad: bool
-
-
-@dataclass(frozen=True)
-class _DiffusionKernelConfig:
-    """Prepared 1D separable discrete-Gaussian weights and Neumann padding metadata."""
-
-    weights: mx.array
-    signature: _DiffusionSignature
-    row_pad_indices: mx.array
-    col_pad_indices: mx.array
+_DEV_ACTIVITY_MIN = 0.35
+_DEV_ACTIVITY_MAX = 1.15
+_INHIBITOR_DECAY_RATE = 0.55
 
 
 def validate_agitation_mode(agitation: str) -> AgitationMode:
@@ -66,40 +50,21 @@ def validate_push_stops(push_stops: float) -> float:
     return value
 
 
-def _poisson_tail_cutoff(threshold: int) -> float:
-    """Compute saturation cutoff above which P(N >= threshold) == 1 in float32."""
-    min_photons = max(1, int(threshold))
-    return max(18.0, float(min_photons) + 6.0 * math.sqrt(float(min_photons)) + 6.0)
-
-
-def _poisson_tail_mx(expected_photons: mx.array, threshold: int) -> mx.array:
+def _poisson_tail(expected_photons: mx.array, threshold: int) -> mx.array:
     """Evaluate exact T-photon latent-image probability P(N >= threshold) on MLX arrays."""
     min_photons = max(1, int(threshold))
+    saturation_cutoff = max(18.0, float(min_photons) + 6.0 * math.sqrt(float(min_photons)) + 6.0)
     nonnegative_photons = mx.maximum(expected_photons, 0.0)
-    saturation_cutoff = _poisson_tail_cutoff(min_photons)
     clamped_photons = mx.minimum(nonnegative_photons, saturation_cutoff)
+
     term = mx.ones_like(clamped_photons)
     cumulative_series = mx.ones_like(clamped_photons)
     for photon_count in range(1, min_photons):
         term = term * (clamped_photons / float(photon_count))
         cumulative_series = cumulative_series + term
+
     developed_probability = mx.clip(1.0 - mx.exp(-clamped_photons) * cumulative_series, 0.0, 1.0)
     return mx.where(nonnegative_photons >= saturation_cutoff, 1.0, developed_probability)
-
-
-def _poisson_tail_np(expected_photons: np.ndarray, threshold: int) -> np.ndarray:
-    """Evaluate exact T-photon latent-image probability P(N >= threshold) on NumPy arrays."""
-    min_photons = max(1, int(threshold))
-    nonnegative_photons = np.maximum(expected_photons, 0.0)
-    saturation_cutoff = _poisson_tail_cutoff(min_photons)
-    clamped_photons = np.minimum(nonnegative_photons, saturation_cutoff)
-    term = np.ones_like(clamped_photons, dtype=np.float64)
-    cumulative_series = np.ones_like(clamped_photons, dtype=np.float64)
-    for photon_count in range(1, min_photons):
-        term = term * (clamped_photons / float(photon_count))
-        cumulative_series = cumulative_series + term
-    developed_probability = np.clip(1.0 - np.exp(-clamped_photons) * cumulative_series, 0.0, 1.0)
-    return np.where(nonnegative_photons >= saturation_cutoff, 1.0, developed_probability)
 
 
 def _expected_first_dev_fraction(
@@ -130,20 +95,11 @@ def _expected_first_dev_fraction(
             * float(sublayer.sensitivity_factor),
             0.0,
         )
-        developed_fraction = _poisson_tail_mx(expected_photons, threshold)
-        total_fraction = total_fraction + float(sublayer.weight) * developed_fraction
+        total_fraction = total_fraction + float(sublayer.weight) * _poisson_tail(
+            expected_photons, threshold
+        )
 
     return total_fraction
-
-
-def _downsample_2x(field: mx.array) -> mx.array:
-    """Area-downsample a 2D/3D field by 2x, edge-padding odd dimensions to keep pitch isotropic."""
-    height, width = field.shape[0], field.shape[1]
-    if height % 2 == 1:
-        field = mx.concatenate([field, field[-1:]], axis=0)
-    if width % 2 == 1:
-        field = mx.concatenate([field, field[:, -1:]], axis=1)
-    return 0.25 * (field[0::2, 0::2] + field[1::2, 0::2] + field[0::2, 1::2] + field[1::2, 1::2])
 
 
 def _downsample_for_diffusion(
@@ -165,7 +121,13 @@ def _downsample_for_diffusion(
         min(coarse.shape[0], coarse.shape[1]) >= 32
         and (2.0 * coarse_pitch_um) <= max_coarse_pitch_um
     ):
-        coarse = _downsample_2x(coarse)
+        if coarse.shape[0] % 2 == 1:
+            coarse = mx.concatenate([coarse, coarse[-1:]], axis=0)
+        if coarse.shape[1] % 2 == 1:
+            coarse = mx.concatenate([coarse, coarse[:, -1:]], axis=1)
+        coarse = 0.25 * (
+            coarse[0::2, 0::2] + coarse[1::2, 0::2] + coarse[0::2, 1::2] + coarse[1::2, 1::2]
+        )
         coarse_pitch_um *= 2.0
         stride *= 2
     return coarse, coarse_pitch_um, stride
@@ -177,61 +139,16 @@ def _upsample_bilinear(
     target_width: int,
     *,
     stride: int = 1,
-    strip_rows: int = 1024,
 ) -> mx.array:
-    """Smoothly upsample a continuum chemical field back to full image resolution in row strips."""
-    src_height, src_width = field.shape[0], field.shape[1]
-    if src_height == target_height and src_width == target_width:
+    """Bilinearly upsample a 2D or 3D coarse field back to `(target_height, target_width)`."""
+    if stride <= 1 and field.shape[:2] == (target_height, target_width):
         return field
-
-    scale = float(max(1, stride))
-    row_coords = np.clip(
-        (np.arange(target_height, dtype=np.float32) + 0.5) / scale - 0.5,
-        0.0,
-        float(src_height - 1),
-    )
-    col_coords = np.clip(
-        (np.arange(target_width, dtype=np.float32) + 0.5) / scale - 0.5,
-        0.0,
-        float(src_width - 1),
-    )
-    row_floor = np.floor(row_coords).astype(np.int32)
-    col_floor = np.floor(col_coords).astype(np.int32)
-    row_ceil = np.minimum(row_floor + 1, src_height - 1)
-    col_ceil = np.minimum(col_floor + 1, src_width - 1)
-
-    row_weights_all = row_coords - row_floor
-    col_weights_np = (
-        (col_coords - col_floor).reshape(1, -1, 1)
-        if field.ndim == 3
-        else (col_coords - col_floor)[None, :]
-    )
-    col_weights = mx.array(col_weights_np)
-    col_floor_mx = mx.array(col_floor)
-    col_ceil_mx = mx.array(col_ceil)
-
-    strips: list[mx.array] = []
-    for row_start in range(0, target_height, strip_rows):
-        row_end = min(row_start + strip_rows, target_height)
-        row_weights_slice = row_weights_all[row_start:row_end]
-        row_weights = mx.array(
-            row_weights_slice.reshape(-1, 1, 1) if field.ndim == 3 else row_weights_slice[:, None]
-        )
-        top_row = field[mx.array(row_floor[row_start:row_end])]
-        bottom_row = field[mx.array(row_ceil[row_start:row_end])]
-        top_interp = (1.0 - col_weights) * top_row[:, col_floor_mx] + col_weights * top_row[
-            :, col_ceil_mx
-        ]
-        bottom_interp = (1.0 - col_weights) * bottom_row[
-            :, col_floor_mx
-        ] + col_weights * bottom_row[:, col_ceil_mx]
-        strip = (1.0 - row_weights) * top_interp + row_weights * bottom_interp
-        mx.eval(strip)
-        strips.append(strip)
-
-    upsampled = mx.concatenate(strips, axis=0) if len(strips) > 1 else strips[0]
-    mx.eval(upsampled)
-    return upsampled
+    is_2d = field.ndim == 2
+    batched = field[None, :, :, None] if is_2d else field[None, ...]
+    upsampled = nn.Upsample(scale_factor=float(stride), mode="linear")(batched)
+    cropped = upsampled[0, :target_height, :target_width, 0 if is_2d else slice(None)]
+    mx.eval(cropped)
+    return cropped
 
 
 def _discrete_gaussian_kernel_1d(sigma_px: float) -> np.ndarray:
@@ -248,52 +165,26 @@ def _discrete_gaussian_kernel_1d(sigma_px: float) -> np.ndarray:
     return (weights / np.sum(weights)).astype(np.float32)
 
 
-def _neumann_pad_indices(size: int, pad: int) -> np.ndarray:
-    """Compute half-sample symmetric (zero-flux Neumann) reflection indices for arbitrary pad."""
-    padded_positions = np.arange(-pad, size + pad, dtype=np.int32)
-    period = 2 * size
-    wrapped_positions = np.mod(padded_positions, period)
-    return np.where(
-        wrapped_positions < size, wrapped_positions, period - 1 - wrapped_positions
-    ).astype(np.int32)
-
-
-def _convolve_1d_neumann(
-    grid: mx.array,
-    weights: mx.array,
-    radius: int,
-    axis: int,
-    pad_indices: mx.array | None = None,
-) -> mx.array:
-    """Apply a symmetric 1D kernel along `axis` (0 or 1) with zero-flux Neumann boundaries."""
+def _convolve_1d_neumann(grid: mx.array, weights: mx.array, axis: int) -> mx.array:
+    """Apply a symmetric 1D kernel along spatial `axis` (0 or 1) with zero-flux Neumann edges."""
+    radius = weights.shape[0] // 2
     if radius == 0:
         return grid
 
+    pad_width = [(0, 0)] * grid.ndim
+    pad_width[axis] = (radius, radius)
+    padded = mx.pad(grid, pad_width, mode="symmetric")
     size = grid.shape[axis]
-    if pad_indices is not None:
-        padded = mx.take(grid, pad_indices, axis=axis)
-    elif axis == 0:
-        padded = mx.concatenate([grid[:radius][::-1], grid, grid[-radius:][::-1]], axis=0)
-    else:
-        padded = mx.concatenate(
-            [grid[:, :radius][:, ::-1], grid, grid[:, -radius:][:, ::-1]],
-            axis=1,
-        )
 
-    if axis == 0:
-        weighted_sum = weights[radius] * padded[radius : radius + size]
-        for offset in range(1, radius + 1):
-            weighted_sum = weighted_sum + weights[radius - offset] * (
-                padded[radius - offset : radius - offset + size]
-                + padded[radius + offset : radius + offset + size]
-            )
-        return weighted_sum
+    def _slice(start: int) -> mx.array:
+        indices = [slice(None)] * grid.ndim
+        indices[axis] = slice(start, start + size)
+        return padded[tuple(indices)]
 
-    weighted_sum = weights[radius] * padded[:, radius : radius + size]
+    weighted_sum = weights[radius] * _slice(radius)
     for offset in range(1, radius + 1):
         weighted_sum = weighted_sum + weights[radius - offset] * (
-            padded[:, radius - offset : radius - offset + size]
-            + padded[:, radius + offset : radius + offset + size]
+            _slice(radius - offset) + _slice(radius + offset)
         )
     return weighted_sum
 
@@ -301,40 +192,43 @@ def _convolve_1d_neumann(
 def _diffuse_field_2d(
     grid: mx.array,
     weights: mx.array,
-    radius: int,
     passes: int = 1,
-    row_pad_indices: mx.array | None = None,
-    col_pad_indices: mx.array | None = None,
     collapse_to_mean: bool = False,
 ) -> mx.array:
     """Apply isotropic 2D separable discrete-Gaussian diffusion with Neumann boundaries."""
     if collapse_to_mean:
         return mx.broadcast_to(mx.mean(grid, axis=(0, 1), keepdims=True), grid.shape)
-    if radius == 0:
+    if passes <= 0 or weights.shape[0] <= 1:
         return grid
     diffused = grid
     for _ in range(passes):
-        diffused = _convolve_1d_neumann(
-            diffused, weights, radius, axis=1, pad_indices=col_pad_indices
-        )
-        diffused = _convolve_1d_neumann(
-            diffused, weights, radius, axis=0, pad_indices=row_pad_indices
-        )
+        diffused = _convolve_1d_neumann(diffused, weights, axis=1)
+        diffused = _convolve_1d_neumann(diffused, weights, axis=0)
     return diffused
 
 
-_StepCacheKey = tuple[_DiffusionSignature, _DiffusionSignature]
-_COMPILED_STEP_CACHE: dict[_StepCacheKey, Callable[..., tuple[mx.array, mx.array]]] = {}
+def _prepare_diffusion_kernel(
+    sigma_step_px: float, max_grid_dim: int
+) -> tuple[mx.array, int, bool]:
+    """Build 1D discrete-Gaussian weights, semigroup pass count, and mean-collapse flag."""
+    if sigma_step_px <= 1e-6:
+        return mx.array([1.0], dtype=mx.float32), 0, False
+    if sigma_step_px > 2.5 * float(max_grid_dim):
+        return mx.array([1.0], dtype=mx.float32), 0, True
+
+    passes = 1 if sigma_step_px <= 3.5 else max(1, int(math.ceil((sigma_step_px / 3.0) ** 2)))
+    kernel_np = _discrete_gaussian_kernel_1d(sigma_step_px / math.sqrt(float(passes)))
+    return mx.array(kernel_np), passes, False
 
 
-def _get_compiled_pde_step(
-    developer_signature: _DiffusionSignature,
-    inhibitor_signature: _DiffusionSignature,
+@lru_cache(maxsize=32)
+def _compile_pde_step(
+    dev_passes: int,
+    dev_collapse: bool,
+    inh_passes: int,
+    inh_collapse: bool,
 ) -> Callable[..., tuple[mx.array, mx.array]]:
-    """Return a cached `@mx.compile` reaction-diffusion step for a fixed kernel signature pair."""
-    cache_key = (developer_signature, inhibitor_signature)
-    if cache_key in _COMPILED_STEP_CACHE:
-        return _COMPILED_STEP_CACHE[cache_key]
+    """Return a cached `@mx.compile` reaction-diffusion step for fixed diffusion pass counts."""
 
     @mx.compile
     def _step(
@@ -347,10 +241,6 @@ def _get_compiled_pde_step(
         time_step: mx.array,
         exhaustion_rate: mx.array,
         agitation_rate: mx.array,
-        developer_row_pad_indices: mx.array,
-        developer_col_pad_indices: mx.array,
-        inhibitor_row_pad_indices: mx.array,
-        inhibitor_col_pad_indices: mx.array,
     ) -> tuple[mx.array, mx.array]:
         active_rate = silver_demand_rgb * (
             developer_activity[:, :, None] / (1.0 + iodide_inhibition)
@@ -361,110 +251,25 @@ def _get_compiled_pde_step(
             developer_activity
             + time_step
             * (-exhaustion_rate * mean_rate + agitation_rate * (1.0 - developer_activity)),
-            0.35,
-            1.15,
+            _DEV_ACTIVITY_MIN,
+            _DEV_ACTIVITY_MAX,
         )
         cross_release = active_rate @ inter_image_matrix
         next_inhibitor = mx.maximum(
-            iodide_inhibition + time_step * (cross_release - 0.55 * iodide_inhibition),
+            iodide_inhibition
+            + time_step * (cross_release - _INHIBITOR_DECAY_RATE * iodide_inhibition),
             0.0,
         )
 
         diffused_developer = _diffuse_field_2d(
-            next_developer,
-            developer_weights,
-            developer_signature.radius,
-            passes=developer_signature.passes,
-            row_pad_indices=(
-                developer_row_pad_indices if developer_signature.use_row_index_pad else None
-            ),
-            col_pad_indices=(
-                developer_col_pad_indices if developer_signature.use_col_index_pad else None
-            ),
-            collapse_to_mean=developer_signature.collapse_to_mean,
+            next_developer, developer_weights, passes=dev_passes, collapse_to_mean=dev_collapse
         )
         diffused_inhibitor = _diffuse_field_2d(
-            next_inhibitor,
-            inhibitor_weights,
-            inhibitor_signature.radius,
-            passes=inhibitor_signature.passes,
-            row_pad_indices=(
-                inhibitor_row_pad_indices if inhibitor_signature.use_row_index_pad else None
-            ),
-            col_pad_indices=(
-                inhibitor_col_pad_indices if inhibitor_signature.use_col_index_pad else None
-            ),
-            collapse_to_mean=inhibitor_signature.collapse_to_mean,
+            next_inhibitor, inhibitor_weights, passes=inh_passes, collapse_to_mean=inh_collapse
         )
         return diffused_developer, diffused_inhibitor
 
-    _COMPILED_STEP_CACHE[cache_key] = _step
     return _step
-
-
-def _prepare_diffusion_kernel(
-    sigma_step_px: float,
-    coarse_height: int,
-    coarse_width: int,
-) -> _DiffusionKernelConfig:
-    """Configure discrete-Gaussian kernel, semigroup pass count, and Neumann pad indices."""
-    dummy_indices = mx.zeros((1,), dtype=mx.int32)
-    identity_weights = mx.array([1.0], dtype=mx.float32)
-
-    if sigma_step_px <= 1e-6:
-        return _DiffusionKernelConfig(
-            weights=identity_weights,
-            signature=_DiffusionSignature(
-                radius=0,
-                passes=1,
-                collapse_to_mean=False,
-                use_row_index_pad=False,
-                use_col_index_pad=False,
-            ),
-            row_pad_indices=dummy_indices,
-            col_pad_indices=dummy_indices,
-        )
-
-    if sigma_step_px > 2.5 * float(max(coarse_height, coarse_width)):
-        return _DiffusionKernelConfig(
-            weights=identity_weights,
-            signature=_DiffusionSignature(
-                radius=0,
-                passes=1,
-                collapse_to_mean=True,
-                use_row_index_pad=False,
-                use_col_index_pad=False,
-            ),
-            row_pad_indices=dummy_indices,
-            col_pad_indices=dummy_indices,
-        )
-
-    passes = 1 if sigma_step_px <= 3.5 else max(1, int(math.ceil((sigma_step_px / 3.0) ** 2)))
-    kernel_np = _discrete_gaussian_kernel_1d(sigma_step_px / math.sqrt(float(passes)))
-    radius = (kernel_np.size - 1) // 2
-
-    use_row_index_pad = radius > coarse_height
-    use_col_index_pad = radius > coarse_width
-    row_pad_indices = (
-        mx.array(_neumann_pad_indices(coarse_height, radius))
-        if use_row_index_pad
-        else dummy_indices
-    )
-    col_pad_indices = (
-        mx.array(_neumann_pad_indices(coarse_width, radius)) if use_col_index_pad else dummy_indices
-    )
-    return _DiffusionKernelConfig(
-        weights=mx.array(kernel_np),
-        signature=_DiffusionSignature(
-            radius=radius,
-            passes=passes,
-            collapse_to_mean=False,
-            use_row_index_pad=use_row_index_pad,
-            use_col_index_pad=use_col_index_pad,
-        ),
-        row_pad_indices=row_pad_indices,
-        col_pad_indices=col_pad_indices,
-    )
 
 
 def _uniform_midgray_equilibrium(
@@ -484,23 +289,12 @@ def _uniform_midgray_equilibrium(
     and achromatic neutrality across all agitation and push/pull regimes.
     """
     chemistry = stock.chemistry
-    mean_areas = np.array(
-        [np.pi * (layer.mean_radius_um**2) for layer in stock.crystals.layers_rgb],
+    demand = np.asarray(
+        _expected_first_dev_fraction(
+            mx.full((1, 1, 3), midgray_exposure, dtype=mx.float32), stock, base_sensitivities_rgb
+        ),
         dtype=np.float64,
-    )
-    sensitivity_vector = np.array(base_sensitivities_rgb, dtype=np.float64)
-    threshold = stock.crystals.photon_threshold
-    demand = np.zeros(3, dtype=np.float64)
-    for sublayer in stock.crystals.sublayers:
-        expected_photons = np.maximum(
-            midgray_exposure
-            * sensitivity_vector
-            * (mean_areas * (sublayer.radius_factor**2))
-            * float(sublayer.sensitivity_factor),
-            0.0,
-        )
-        demand += float(sublayer.weight) * _poisson_tail_np(expected_photons, threshold)
-
+    )[0, 0]
     mean_demand_midgray = float(np.mean(demand))
     if chemistry.diffusion_steps <= 0:
         return 1.0, np.zeros(3, dtype=np.float64), mean_demand_midgray
@@ -519,17 +313,18 @@ def _uniform_midgray_equilibrium(
             np.clip(
                 developer_activity
                 + time_step * (-exhaustion * mean_rate + agitation * (1.0 - developer_activity)),
-                0.35,
-                1.15,
+                _DEV_ACTIVITY_MIN,
+                _DEV_ACTIVITY_MAX,
             )
         )
         cross_release = active_rate @ inter_image_matrix
         iodide_inhibition = np.maximum(
-            iodide_inhibition + time_step * (cross_release - 0.55 * iodide_inhibition),
+            iodide_inhibition
+            + time_step * (cross_release - _INHIBITOR_DECAY_RATE * iodide_inhibition),
             0.0,
         )
 
-    return max(developer_activity, 0.35), iodide_inhibition, mean_demand_midgray
+    return max(developer_activity, _DEV_ACTIVITY_MIN), iodide_inhibition, mean_demand_midgray
 
 
 def solve_e6_first_developer_chemistry(
@@ -588,14 +383,15 @@ def solve_e6_first_developer_chemistry(
         eff_diffusion_um / math.sqrt(float(chemistry.diffusion_steps))
     ) / max(coarse_pitch_um, 1e-6)
     sigma_step_inhibitor_px = math.sqrt(0.8) * sigma_step_developer_px
+    max_coarse_dim = max(coarse_height, coarse_width)
 
-    developer_kernel = _prepare_diffusion_kernel(
-        sigma_step_developer_px, coarse_height, coarse_width
+    dev_weights, dev_passes, dev_collapse = _prepare_diffusion_kernel(
+        sigma_step_developer_px, max_coarse_dim
     )
-    inhibitor_kernel = _prepare_diffusion_kernel(
-        sigma_step_inhibitor_px, coarse_height, coarse_width
+    inh_weights, inh_passes, inh_collapse = _prepare_diffusion_kernel(
+        sigma_step_inhibitor_px, max_coarse_dim
     )
-    step_fn = _get_compiled_pde_step(developer_kernel.signature, inhibitor_kernel.signature)
+    step_fn = _compile_pde_step(dev_passes, dev_collapse, inh_passes, inh_collapse)
 
     time_step = mx.array(dev_time_factor / float(chemistry.diffusion_steps), dtype=mx.float32)
     exhaustion_rate = mx.array(
@@ -615,15 +411,11 @@ def solve_e6_first_developer_chemistry(
             iodide_inhibition,
             silver_demand_rgb,
             inter_image_matrix,
-            developer_kernel.weights,
-            inhibitor_kernel.weights,
+            dev_weights,
+            inh_weights,
             time_step,
             exhaustion_rate,
             agitation_rate,
-            developer_kernel.row_pad_indices,
-            developer_kernel.col_pad_indices,
-            inhibitor_kernel.row_pad_indices,
-            inhibitor_kernel.col_pad_indices,
         )
         if (step + 1) % 4 == 0:
             mx.eval(developer_activity, iodide_inhibition)

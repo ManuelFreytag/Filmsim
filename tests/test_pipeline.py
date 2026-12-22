@@ -18,7 +18,6 @@ from src.physics.chemistry import (
     VALID_AGITATION_MODES,
     _diffuse_field_2d,
     _discrete_gaussian_kernel_1d,
-    _neumann_pad_indices,
     solve_e6_first_developer_chemistry,
 )
 from src.physics.crystals import calibrate_stock_crystals, simulate_crystals_and_dye_clouds
@@ -445,26 +444,11 @@ def test_chemistry_discrete_gaussian_variance_and_pure_diffusion_accuracy() -> N
         step_image[:, width_px // 2 :] = 1.0
 
         sigma_step_px = (target_sigma_um / math.sqrt(float(steps))) / pitch_um
-        kernel_np = _discrete_gaussian_kernel_1d(sigma_step_px)
-        radius = (kernel_np.size - 1) // 2
-        row_pad_indices = (
-            mx.array(_neumann_pad_indices(height_px, radius)) if radius > height_px else None
-        )
-        col_pad_indices = (
-            mx.array(_neumann_pad_indices(width_px, radius)) if radius > width_px else None
-        )
-        kernel_weights = mx.array(kernel_np)
+        kernel_weights = mx.array(_discrete_gaussian_kernel_1d(sigma_step_px))
 
         field = mx.array(step_image)
         for _ in range(steps):
-            field = _diffuse_field_2d(
-                field,
-                kernel_weights,
-                radius,
-                passes=1,
-                row_pad_indices=row_pad_indices,
-                col_pad_indices=col_pad_indices,
-            )
+            field = _diffuse_field_2d(field, kernel_weights)
         mx.eval(field)
         profile = np.asarray(field)[height_px // 2]
         measured_sigma_um = (
