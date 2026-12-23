@@ -32,7 +32,8 @@ def format_markdown_report(
         "",
         f"- **Generated (UTC):** `{suite.generated_utc}`",
         f"- **Seed:** `{suite.seed}` | **Mode:** `{'fast' if suite.fast_mode else 'full'}` | "
-        f"**Upsampler:** `{suite.upsampler}`",
+        f"**Upsampler:** `{suite.upsampler}` | "
+        f"**Push:** `{suite.push_stops:+.1f} EV` | **Agitation:** `{suite.agitation}`",
         "- **Plots:** `sensitometry_hd_curves.svg`, `sensitometry_mtf_curves.svg`",
         "",
         "## 1. Executive Summary vs. Fujifilm Datasheets",
@@ -60,6 +61,9 @@ def format_markdown_report(
         gamma_note = (
             f"Datasheet target gamma {ref.gamma_low:.2f}-{ref.gamma_high:.2f}" if ref else ""
         )
+        n_hd = len(r.hd.log10_h)
+        hd_lo = r.hd.log10_h[0] if n_hd else -3.0
+        hd_hi = r.hd.log10_h[-1] if n_hd else 1.5
         lines.extend(
             [
                 "",
@@ -69,7 +73,10 @@ def format_markdown_report(
                 "",
                 f"*Completed in {r.elapsed_seconds:.2f} s.*",
                 "",
-                "### A. Per-Channel H&D Characteristic Curves (41 Steps, -3.0 to +1.5 log10 H)",
+                (
+                    f"### A. Per-Channel H&D Characteristic Curves "
+                    f"({n_hd} Steps, {hd_lo:+.1f} to {hd_hi:+.1f} log10 H)"
+                ),
                 "",
                 "| Channel | D_min | Mid-Gray (0 EV) | D_max | Mid-Scale Gamma | Notes |",
                 "| :--- | ---: | ---: | ---: | ---: | :--- |",
@@ -410,7 +417,17 @@ def _svg_legend(
 def render_hd_curves_svg(suite: BenchmarkSuiteReport) -> str:
     """Generate a lightweight pure-SVG side-by-side H&D characteristic curve chart."""
     svg, total_h = _svg_header(max(1, len(suite.stocks)))
-    x_min, x_max = -3.0, 1.5
+    all_log_h = [v for r in suite.stocks for v in r.hd.log10_h]
+    if all_log_h:
+        x_min, x_max = min(all_log_h), max(all_log_h)
+        if x_max <= x_min:
+            x_min -= 1.0
+            x_max += 1.0
+    else:
+        x_min, x_max = -3.0, 1.5
+    tick_start = math.ceil(x_min - 1e-9)
+    tick_end = math.floor(x_max + 1e-9)
+    x_ticks = [float(t) for t in range(tick_start, tick_end + 1)] or [x_min, x_max]
     y_min, y_max = 0.0, 4.0
 
     for p_idx, report in enumerate(suite.stocks):
@@ -443,15 +460,21 @@ def render_hd_curves_svg(suite: BenchmarkSuiteReport) -> str:
             f'height="{y_03 - y_25:.1f}" fill="#f3f4f6" opacity="0.6" />'
         )
 
-        for x_tick in (-3.0, -2.0, -1.0, 0.0, 1.0):
+        for x_tick in x_ticks:
             gx = map_x(x_tick)
-            stroke = "#9ca3af" if x_tick == 0.0 else "#e5e7eb"
-            dash = ' stroke-dasharray="3,3"' if x_tick == 0.0 else ""
+            is_zero = abs(x_tick) < 1e-9
+            stroke = "#9ca3af" if is_zero else "#e5e7eb"
+            dash = ' stroke-dasharray="3,3"' if is_zero else ""
             svg.append(
                 f'<line x1="{gx:.1f}" y1="{py0}" x2="{gx:.1f}" y2="{py0 + _SVG_PLOT_H}" '
                 f'stroke="{stroke}" stroke-width="1"{dash} />'
             )
-            label = f"{x_tick:+.0f}" if x_tick != 0.0 else "0 (18%)"
+            if is_zero:
+                label = "0 (18%)"
+            elif abs(x_tick - round(x_tick)) < 1e-6:
+                label = f"{x_tick:+.0f}"
+            else:
+                label = f"{x_tick:+.1f}"
             svg.append(
                 f'<text x="{gx:.1f}" y="{py0 + _SVG_PLOT_H + 15}" text-anchor="middle" '
                 f'class="axis">{label}</text>'

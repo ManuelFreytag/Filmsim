@@ -48,12 +48,12 @@ colorchecker_24_names:
 
 # High-saturation linear D65 sRGB probes for gamut clipping and hue-twist audits
 saturated_primary_probes:
-  - { name: "Vivid Red", rgb: [0.75, 0.03, 0.02] }
-  - { name: "Emerald Green", rgb: [0.03, 0.65, 0.06] }
-  - { name: "Cobalt Blue", rgb: [0.03, 0.06, 0.72] }
-  - { name: "Canary Yellow", rgb: [0.80, 0.72, 0.02] }
-  - { name: "Electric Cyan", rgb: [0.02, 0.62, 0.72] }
-  - { name: "Deep Magenta", rgb: [0.65, 0.04, 0.55] }
+  - { name: "Vivid Red", rgb: [2.00, 0.00, 0.00] }
+  - { name: "Emerald Green", rgb: [0.00, 0.25, 0.00] }
+  - { name: "Cobalt Blue", rgb: [0.00, 0.00, 2.00] }
+  - { name: "Canary Yellow", rgb: [0.35, 0.35, 0.00] }
+  - { name: "Electric Cyan", rgb: [0.00, 0.25, 0.25] }
+  - { name: "Deep Magenta", rgb: [0.40, 0.00, 0.40] }
 
 # Benchmark execution presets (full datasheet verification vs fast CI/iteration mode)
 presets:

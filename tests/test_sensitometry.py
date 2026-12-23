@@ -10,8 +10,15 @@ from pathlib import Path
 import numpy as np
 
 from src.benchmark import (
+    BenchmarkSuiteReport,
+    ColorimetryAuditResult,
+    GranularityResult,
+    HDCharacteristicResult,
+    SlantedEdgeMTFResult,
+    StockBenchmarkReport,
     circular_aperture_kernel,
     default_benchmarks_dir,
+    format_markdown_report,
     load_reference_specs,
     measure_colorimetry_audit,
     measure_halation_profile,
@@ -19,6 +26,7 @@ from src.benchmark import (
     measure_iso10508_granularity,
     measure_slanted_edge_mtf,
     measure_spatial_chemistry_boundary,
+    render_hd_curves_svg,
 )
 from src.cli import main as cli_main
 from src.pipeline import E6Pipeline
@@ -232,7 +240,8 @@ def test_colorimetry_audit_neutral_axis_and_velvia_chroma() -> None:
     assert p_col.neutral_srgb_max_spread < 0.04
     assert 0.38 <= float(np.mean(p_col.midgray_srgb)) <= 0.56
     assert 0.0 <= p_col.colorchecker_gamut_clip_rate <= 1.0
-    assert 0.0 <= p_col.primary_gamut_clip_rate <= 1.0
+    assert p_col.primary_gamut_clip_rate > 0.0
+    assert v_col.primary_gamut_clip_rate > 0.0
     # Smooth CIE Lab hue-preserving gamut compression eliminates sRGB clipping hue twists
     assert p_col.primary_max_clipping_hue_twist_deg < 0.5
     assert v_col.primary_max_clipping_hue_twist_deg < 0.5
@@ -241,6 +250,12 @@ def test_colorimetry_audit_neutral_axis_and_velvia_chroma() -> None:
     assert v_col.colorchecker_mean_chroma_ratio > p_col.colorchecker_mean_chroma_ratio + 0.10
     p_by_name = {patch.name: patch for patch in p_col.patches}
     v_by_name = {patch.name: patch for patch in v_col.patches}
+    # In-gamut midgray patch must match unclipped vs display RGB without Jensen density bias
+    np.testing.assert_allclose(
+        p_by_name["Neutral 5 (18%)"].unclipped_slide_linear_srgb,
+        p_by_name["Neutral 5 (18%)"].output_linear_display_rgb,
+        atol=1e-5,
+    )
     assert v_by_name["Blue"].chroma_out > p_by_name["Blue"].chroma_out + 10.0
     assert v_by_name["Cobalt Blue"].chroma_out > p_by_name["Cobalt Blue"].chroma_out + 10.0
     assert v_by_name["Vivid Red"].chroma_out > p_by_name["Vivid Red"].chroma_out + 8.0
@@ -274,6 +289,8 @@ def test_benchmark_cli_writes_json_markdown_and_svg_plots(tmp_path: Path) -> Non
     payload = json.loads(json_path.read_text(encoding="utf-8"))
     assert payload["seed"] == 12345
     assert payload["fast_mode"] is True
+    assert payload["push_stops"] == 0.0
+    assert payload["agitation"] == "rotary"
     stock_keys = [s["stock_key"] for s in payload["stocks"]]
     assert stock_keys == ["provia_100f", "velvia_50"]
 
@@ -281,6 +298,8 @@ def test_benchmark_cli_writes_json_markdown_and_svg_plots(tmp_path: Path) -> Non
     assert "Fujichrome Provia 100F" in md_text
     assert "Fujichrome Velvia 50" in md_text
     assert "ISO 10508" in md_text
+    assert "+0.0 EV" in md_text
+    assert "`rotary`" in md_text
 
     # Confirm both generated SVG plots are valid XML with plotted polyline series
     for svg_path in (hd_svg_path, mtf_svg_path):
@@ -545,3 +564,123 @@ def test_spatial_chemistry_boundary_mackie_and_iie() -> None:
     assert sc_stand.dev_activity_edge_delta > sc_rot.dev_activity_edge_delta
     assert sc_stand.border_contrast_boost_od > sc_rot.border_contrast_boost_od
     assert sc_rot.chroma_max_edge_shift_od > 0.0
+
+
+def test_report_metadata_and_dynamic_hd_svg_bounds() -> None:
+    """Verify suite reports record push/agitation and derive H&D SVG x-bounds from `hd.log10_h`."""
+    log_h = (-4.0, -2.0, 0.0, 2.0)
+    dens = (3.5, 2.2, 0.9, 0.12)
+    hd = HDCharacteristicResult(
+        log10_h=log_h,
+        exposure_linear=(1.8e-5, 1.8e-3, 0.18, 18.0),
+        ev_relative=(-13.29, -6.64, 0.0, 6.64),
+        density_c=dens,
+        density_m=dens,
+        density_y=dens,
+        density_visual=dens,
+        d_min_visual=0.12,
+        d_max_visual=3.5,
+        d_min_cmy=(0.12, 0.12, 0.12),
+        d_max_cmy=(3.5, 3.5, 3.5),
+        midgray_density_visual=0.9,
+        midgray_density_cmy=(0.9, 0.9, 0.9),
+        gamma_midscale=1.8,
+        gamma_midscale_cmy=(1.8, 1.8, 1.8),
+        gamma_max=2.1,
+        exposure_latitude_stops=5.0,
+        log10_h_at_d03=1.2,
+        log10_h_at_d25=-2.4,
+        max_channel_mismatch_od=0.0,
+        exposure_at_net_d1=0.15,
+    )
+    gran = GranularityResult(
+        aperture_diameter_um=48.0,
+        sample_pitch_um=0.25,
+        patch_size_px=256,
+        exposure_at_net_d1=0.15,
+        measured_net_density_visual=1.0,
+        rms_visual=8.0,
+        rms_cmy=(8.0, 8.0, 8.0),
+        datasheet_rms_target=8,
+        selwyn_formats=(),
+        selwyn_ratio_apsc_to_35mm=1.5,
+        selwyn_ratio_645_to_35mm=0.65,
+    )
+    mtf = SlantedEdgeMTFResult(
+        pixel_pitch_um=3.0,
+        edge_angle_deg=5.0,
+        frequencies_cymm=(1.0, 10.0, 50.0),
+        mtf_visual=(1.0, 1.02, 0.5),
+        mtf_red=(1.0, 1.0, 0.4),
+        mtf_green=(1.0, 1.02, 0.5),
+        mtf_blue=(1.0, 1.05, 0.6),
+        mackie_peak_5_15_cymm=1.02,
+        mackie_peak_freq_cymm=10.0,
+        mackie_boost_over_optics_5_15=0.05,
+        mtf_at_10_cymm=1.02,
+        mtf_at_30_cymm=0.75,
+        mtf_at_50_cymm=0.5,
+        mtf_50_freq_cymm=50.0,
+        mtf_50_freq_rgb_cymm=(40.0, 50.0, 60.0),
+        optics_energy_conservation_err=0.0,
+    )
+    col = ColorimetryAuditResult(
+        neutral_ramp_exposures=(0.18,),
+        neutral_actinic_max_rel_spread=0.0,
+        neutral_srgb_max_spread=0.0,
+        neutral_max_chroma_ab=0.0,
+        midgray_srgb=(0.46, 0.46, 0.46),
+        colorchecker_mean_delta_e2000=5.0,
+        colorchecker_mean_chroma_ratio=1.1,
+        colorchecker_mean_abs_hue_shift_deg=2.0,
+        colorchecker_max_abs_hue_shift_deg=5.0,
+        colorchecker_gamut_clip_rate=0.0,
+        primary_max_abs_hue_shift_deg=2.0,
+        primary_max_clipping_hue_twist_deg=0.05,
+        primary_gamut_clip_rate=0.5,
+        patches=(),
+    )
+    stock_report = StockBenchmarkReport(
+        stock_key="provia_100f",
+        stock_name="Fujichrome Provia 100F",
+        stock_code="RDP III",
+        datasheet_ref="AF3-036E",
+        iso=100,
+        d_max_target=3.55,
+        rms_granularity_target=8,
+        hd=hd,
+        granularity=gran,
+        mtf=mtf,
+        colorimetry=col,
+        elapsed_seconds=1.0,
+    )
+    suite = BenchmarkSuiteReport(
+        generated_utc="2026-12-23T00:00:00Z",
+        seed=42,
+        fast_mode=True,
+        stocks=(stock_report,),
+        upsampler="arctic2026",
+        push_stops=1.0,
+        agitation="stand",
+    )
+
+    payload = suite.to_dict()
+    assert payload["push_stops"] == 1.0
+    assert payload["agitation"] == "stand"
+
+    md = format_markdown_report(suite)
+    assert "+1.0 EV" in md
+    assert "`stand`" in md
+    assert "(4 Steps, -4.0 to +2.0 log10 H)" in md
+
+    svg_root = ET.fromstring(render_hd_curves_svg(suite))
+    tick_texts = {el.text for el in svg_root.iter() if el.tag.endswith("text")}
+    assert "-4" in tick_texts
+    assert "+2" in tick_texts
+    assert "0 (18%)" in tick_texts
+    polylines = [el.attrib["points"] for el in svg_root.iter() if el.tag.endswith("polyline")]
+    assert len(polylines) == 4
+    first_pts = [tuple(float(v) for v in pair.split(",")) for pair in polylines[0].split()]
+    # Endpoints of log_h (-4.0 and +2.0) map exactly to the left/right edges of the plot box
+    assert abs(first_pts[0][0] - 58.0) < 0.2
+    assert abs(first_pts[-1][0] - (58.0 + 378.0)) < 0.2

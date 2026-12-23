@@ -214,6 +214,8 @@ def benchmark_stocks(
         fast_mode=fast,
         stocks=reports,
         upsampler=resolved_upsampler,
+        push_stops=push_stops,
+        agitation=agitation,
     )
 
 

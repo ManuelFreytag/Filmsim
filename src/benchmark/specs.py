@@ -7,6 +7,8 @@ from pathlib import Path
 
 import yaml
 
+from src.physics.chemistry import AgitationMode
+
 
 @dataclass(frozen=True)
 class DatasheetReference:
@@ -294,6 +296,8 @@ class BenchmarkSuiteReport:
     fast_mode: bool
     stocks: tuple[StockBenchmarkReport, ...]
     upsampler: str = "arctic2026"
+    push_stops: float = 0.0
+    agitation: AgitationMode = "rotary"
 
     def to_dict(self) -> dict:
         """Convert the full benchmark suite report into a JSON-serializable dict."""

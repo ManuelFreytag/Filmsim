@@ -27,7 +27,6 @@ from src.physics.crystals import CalibratedCrystalParams, simulate_crystals_and_
 from src.physics.lightbox import (
     LightboxTables,
     apply_cmy_spectral_lut,
-    build_spectral_densitometer,
     gamut_map_linear_rgb,
 )
 from src.physics.spectral import (
@@ -315,7 +314,6 @@ def measure_colorimetry_audit(
     and compares exact unclipped Beer-Lambert slide colorimetry against hard-clipped sRGB output.
     """
     ref_specs = specs if specs is not None else load_reference_specs()
-    densitometer = build_spectral_densitometer(stock, lightbox_tables)
 
     neutral_evs = np.linspace(-3.5, 2.5, 15, dtype=np.float64)
     neutral_exposures = MIDGRAY_EXPOSURE * np.power(2.0, neutral_evs)
@@ -378,6 +376,7 @@ def measure_colorimetry_audit(
     unclipped_disp_mx = apply_cmy_spectral_lut(cmy_mx, lightbox_tables)
     lin_disp_mx = gamut_map_linear_rgb(unclipped_disp_mx, color_space="srgb")
     cmy_strip = np.array(cmy_mx, dtype=np.float32, copy=True)
+    unclipped_disp_strip = np.array(unclipped_disp_mx, dtype=np.float32, copy=True)
     lin_disp_strip = np.array(lin_disp_mx, dtype=np.float32, copy=True)
     del cmy_mx, unclipped_disp_mx, lin_disp_mx
     mx.clear_cache()
@@ -393,16 +392,25 @@ def measure_colorimetry_audit(
     for idx, (name, cat, in_rgb) in enumerate(patch_meta):
         x0 = idx * patch_px + margin
         x1 = (idx + 1) * patch_px - margin
-        mean_cmy = np.mean(cmy_strip[margin : patch_px - margin, x0:x1, :], axis=(0, 1))
-        mean_lin_disp = np.mean(lin_disp_strip[margin : patch_px - margin, x0:x1, :], axis=(0, 1))
-        mean_srgb = np.mean(srgb_strip[margin : patch_px - margin, x0:x1, :], axis=(0, 1))
+        mean_cmy = np.mean(
+            cmy_strip[margin : patch_px - margin, x0:x1, :], axis=(0, 1), dtype=np.float64
+        )
+        mean_unclipped = np.mean(
+            unclipped_disp_strip[margin : patch_px - margin, x0:x1, :],
+            axis=(0, 1),
+            dtype=np.float64,
+        )
+        mean_lin_disp = np.mean(
+            lin_disp_strip[margin : patch_px - margin, x0:x1, :], axis=(0, 1), dtype=np.float64
+        )
+        mean_srgb = np.mean(
+            srgb_strip[margin : patch_px - margin, x0:x1, :], axis=(0, 1), dtype=np.float64
+        )
 
-        unclipped_srgb, unclipped_xyz = densitometer.unclipped_lightbox_srgb_and_xyz(mean_cmy)
-        unclipped_srgb_1d = unclipped_srgb[0]
-        clipped_lin_1d = np.clip(mean_lin_disp.astype(np.float64), 0.0, 1.0)
+        clipped_lin_1d = np.clip(mean_lin_disp, 0.0, 1.0)
 
         lab_in = _linear_srgb_to_lab(in_rgb)
-        lab_unclipped = _xyz_d65_to_lab(unclipped_xyz[0])
+        lab_unclipped = _linear_srgb_to_lab(mean_unclipped)
         lab_out = _linear_srgb_to_lab(clipped_lin_1d)
 
         chroma_in = math.hypot(float(lab_in[1]), float(lab_in[2]))
@@ -416,7 +424,7 @@ def measure_colorimetry_audit(
         if name == "Neutral 5 (18%)":
             midgray_srgb = (float(mean_srgb[0]), float(mean_srgb[1]), float(mean_srgb[2]))
 
-        is_out_of_gamut = bool(np.any(unclipped_srgb_1d < -1e-4) or np.any(unclipped_srgb_1d > 1.0))
+        is_out_of_gamut = bool(np.any(mean_unclipped < -1e-4) or np.any(mean_unclipped > 1.0))
         de2000 = float(colour.delta_E(lab_in, lab_out, method="CIE 2000"))
 
         reported_patches.append(
@@ -431,9 +439,9 @@ def measure_colorimetry_audit(
                 ),
                 output_srgb_encoded=(float(mean_srgb[0]), float(mean_srgb[1]), float(mean_srgb[2])),
                 unclipped_slide_linear_srgb=(
-                    float(unclipped_srgb_1d[0]),
-                    float(unclipped_srgb_1d[1]),
-                    float(unclipped_srgb_1d[2]),
+                    float(mean_unclipped[0]),
+                    float(mean_unclipped[1]),
+                    float(mean_unclipped[2]),
                 ),
                 cmy_net_density=(float(mean_cmy[0]), float(mean_cmy[1]), float(mean_cmy[2])),
                 delta_e_2000=de2000,

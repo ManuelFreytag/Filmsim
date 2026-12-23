@@ -137,6 +137,7 @@ def measure_hd_curve(
 
     margin = max(2, patch_px // 8)
     d_min_rgb = np.array(stock.d_min_rgb, dtype=np.float64)
+    neg_ln10 = -math.log(10.0)
     cmy_total = np.empty((n_steps, 3), dtype=np.float64)
     vis_density = np.empty(n_steps, dtype=np.float64)
 
@@ -144,7 +145,12 @@ def measure_hd_curve(
         x0 = idx * patch_px + margin
         x1 = (idx + 1) * patch_px - margin
         patch_net = cmy_net_strip[margin : patch_px - margin, x0:x1, :]
-        cmy_total[idx] = np.mean(patch_net, axis=(0, 1), dtype=np.float64) + d_min_rgb
+        mean_t_cmy = np.mean(
+            np.exp(neg_ln10 * patch_net.astype(np.float64)),
+            axis=(0, 1),
+            dtype=np.float64,
+        )
+        cmy_total[idx] = -np.log10(np.maximum(mean_t_cmy, 1e-8)) + d_min_rgb
         mean_t_vis = float(np.mean(densitometer.visual_transmittance(patch_net), dtype=np.float64))
         vis_density[idx] = -math.log10(max(mean_t_vis, 1e-8))
 
