@@ -23,6 +23,7 @@ from src.physics.chemistry import (
 from src.physics.crystals import (
     _LN10,
     _U_MIN,
+    _build_poisson_cdf_tables,
     _ein_cut,
     calibrate_stock_crystals,
     simulate_crystals_and_dye_clouds,
@@ -853,3 +854,13 @@ def test_crystals_gather_determinism_seamless_tiling_and_coarse_preview() -> Non
     t_cmy = -np.log10(np.maximum(np.mean(np.power(10.0, -coarse_mid), axis=(0, 1)), 1e-9))
     assert float(np.max(np.abs(t_cmy - stock.crystals.midgray_density_target))) < 0.015
     assert float(np.max(t_cmy) - np.min(t_cmy)) < 0.012
+
+
+def test_poisson_cdf_table_guards_overflow_lambdas() -> None:
+    """Verify `_build_poisson_cdf_tables` accepts normal densities and rejects overflowing ones."""
+    offsets, cdfs = _build_poisson_cdf_tables((15.0, 16.0, 14.0))
+    assert len(offsets) == 3
+    assert cdfs.shape == (3 * 128,)
+
+    with pytest.raises(ValueError, match="Poisson CDF"):
+        _build_poisson_cdf_tables((150.0, 15.0, 15.0))

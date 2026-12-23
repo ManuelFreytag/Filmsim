@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -77,6 +78,20 @@ def _normalize_daylight_wb(daylight_wb: Sequence[float]) -> list[float]:
     g2_raw = float(daylight_wb[3]) if len(daylight_wb) >= 4 else 0.0
     g2_norm = (g2_raw / g_ref) if g2_raw > 0.0 else 1.0
     return [r_mul / g_ref, 1.0, b_mul / g_ref, g2_norm]
+
+
+def _is_srgb_uint16_tiff(page: tifffile.TiffPage) -> bool:
+    """Return True if a uint16 TIFF page carries a non-linear sRGB or Display-P3 tag."""
+    icc_tag = page.tags.get("InterColorProfile")
+    if icc_tag is not None and isinstance(icc_tag.value, (bytes, bytearray)):
+        icc_lower = bytes(icc_tag.value).lower()
+        if b"linear" in icc_lower:
+            return False
+        return any(tok in icc_lower for tok in (b"srgb", b"iec61966", b"display p3"))
+    exif_tag = page.tags.get("ExifTag")
+    if exif_tag is not None and isinstance(exif_tag.value, dict):
+        return exif_tag.value.get("ColorSpace") == 1
+    return False
 
 
 def _srgb_to_linear(encoded: np.ndarray) -> np.ndarray:
@@ -207,14 +222,24 @@ def load_linear_scene(
             linear = _decode_raw_with_rawpy(file_path, wb_mode=effective_wb)
             if honor_fuji_dr and fuji_meta.is_fujifilm:
                 fuji_dr_ev = fuji_meta.dr_ev_compensation
-        except Exception:
+        except (rawpy.LibRawError, rawpy.NotSupportedError) as exc:
+            warnings.warn(
+                f"rawpy failed to decode '{file_path.name}' ({exc}); falling back to macOS "
+                f"'sips', which bypasses --wb={effective_wb!r}, DEFAULT_RAW_HEADROOM_GAIN, "
+                "Fujifilm DR EV recovery, and wide-gamut linear RAW decoding.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
             linear = _decode_raw_with_macos_sips(file_path)
     elif suffix in {".tif", ".tiff"}:
-        arr = tifffile.imread(file_path)
+        with tifffile.TiffFile(file_path) as tif:
+            arr = tif.asarray()
+            is_srgb_u16 = arr.dtype == np.uint16 and _is_srgb_uint16_tiff(tif.pages[0])
         if arr.dtype in (np.float32, np.float64):
             linear_srgb = arr.astype(np.float32)
         elif arr.dtype == np.uint16:
-            linear_srgb = arr.astype(np.float32) / 65535.0
+            norm = arr.astype(np.float32) / 65535.0
+            linear_srgb = _srgb_to_linear(norm) if is_srgb_u16 else norm
         else:
             linear_srgb = _srgb_to_linear(arr.astype(np.float32) / 255.0)
         if linear_srgb.ndim == 3 and linear_srgb.shape[2] > 3:

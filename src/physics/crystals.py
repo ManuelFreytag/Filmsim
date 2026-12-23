@@ -174,6 +174,12 @@ def _build_poisson_cdf_tables(
             offsets.append(0)
             continue
         k_offset = max(0, int(math.floor(lam - 6.0 * math.sqrt(lam) - 4.0)))
+        max_k = k_offset + _POISSON_CDF_BINS - 1
+        if max_k > 1023 or float(pdtr(max_k - 1, lam)) < 1.0 - 1e-6:
+            raise ValueError(
+                f"crystals_per_cell={lam:g} exceeds the {_POISSON_CDF_BINS}-bin Poisson CDF "
+                "table range (~100 max per cell)"
+            )
         offsets.append(k_offset)
         ks = np.arange(k_offset, k_offset + _POISSON_CDF_BINS - 1, dtype=np.float64)
         cdfs[ch, :-1] = np.clip(pdtr(ks, lam), 0.0, 1.0).astype(np.float32)

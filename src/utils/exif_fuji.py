@@ -159,7 +159,7 @@ def _decode_uint_scalar(buf: bytes, endian: str, entry: tuple[int, int, bytes]) 
     if count < 1:
         return None
     if field_type == 3:  # SHORT (uint16)
-        if count == 1 or (count == 2 and endian == "<"):
+        if count <= 2:
             return int(struct.unpack_from(endian + "H", raw_val, 0)[0])
         off = int(struct.unpack_from(endian + "I", raw_val, 0)[0])
         if 0 <= off <= len(buf) - 2:

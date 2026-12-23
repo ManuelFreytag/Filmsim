@@ -9,11 +9,18 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 import rawpy
+import tifffile
 
 from src.cli import build_parser
 from src.physics.lightbox import validate_output_color_space
 from src.physics.spectral import REC2020_TO_SRGB
-from src.utils.exif_fuji import FUJI_MAKERNOTE_MAGIC, RAF_MAGIC, parse_fuji_raf_metadata
+from src.utils.exif_fuji import (
+    FUJI_MAKERNOTE_MAGIC,
+    RAF_MAGIC,
+    _decode_uint_scalar,
+    parse_fuji_raf_metadata,
+)
+from src.utils.export import get_icc_profile_bytes
 from src.utils.raw_loader import DEFAULT_RAW_HEADROOM_GAIN, load_linear_scene, validate_wb_mode
 
 
@@ -303,3 +310,64 @@ def test_real_xs20_raf_samples_dr_and_daylight_wb_shift_if_present() -> None:
         np.mean(daylight.linear_rec2020[:, :, 0]) / np.mean(daylight.linear_rec2020[:, :, 2])
     )
     assert abs(rb_as_shot - rb_daylight) > 0.15
+
+
+def test_uint16_tiff_srgb_icc_linearizes_while_untagged_stays_linear(tmp_path: Path) -> None:
+    """Verify sRGB-tagged uint16 TIFFs linearize (`0.50 -> ~0.214`) while untagged stay linear."""
+    u16_mid = np.full((8, 8, 3), int(round(0.5 * 65535)), dtype=np.uint16)
+
+    srgb_tif = tmp_path / "srgb_u16.tif"
+    tifffile.imwrite(
+        srgb_tif, u16_mid, photometric="rgb", iccprofile=get_icc_profile_bytes("srgb")
+    )
+    untagged_tif = tmp_path / "linear_u16.tif"
+    tifffile.imwrite(untagged_tif, u16_mid, photometric="rgb")
+
+    srgb_scene = load_linear_scene(srgb_tif)
+    untagged_scene = load_linear_scene(untagged_tif)
+
+    # Neutral gray is invariant under sRGB -> Rec.2020 (matrix rows sum to 1.0)
+    np.testing.assert_allclose(srgb_scene.linear_rec2020, 0.214041, atol=1e-3)
+    np.testing.assert_allclose(untagged_scene.linear_rec2020, 0.5, atol=1e-3)
+
+
+def test_raw_sips_fallback_warns_only_on_libraw_errors(tmp_path: Path) -> None:
+    """Verify sips fallback warns on LibRaw errors and does not swallow unrelated exceptions."""
+    raf_path = tmp_path / "fallback.RAF"
+    raf_path.write_bytes(_build_synthetic_raf())
+    sips_patch = np.full((8, 8, 3), 0.18, dtype=np.float32)
+
+    with (
+        patch(
+            "src.utils.raw_loader._decode_raw_with_rawpy",
+            side_effect=rawpy.LibRawFileUnsupportedError("unsupported"),
+        ),
+        patch("src.utils.raw_loader._decode_raw_with_macos_sips", return_value=sips_patch),
+        pytest.warns(RuntimeWarning, match="falling back to macOS 'sips'"),
+    ):
+        scene = load_linear_scene(raf_path, wb_mode="daylight")
+    np.testing.assert_allclose(scene.linear_rec2020, sips_patch)
+
+    with (
+        patch(
+            "src.utils.raw_loader._decode_raw_with_rawpy",
+            side_effect=RuntimeError("unexpected bug"),
+        ),
+        pytest.raises(RuntimeError, match="unexpected bug"),
+    ):
+        load_linear_scene(raf_path)
+
+
+def test_cli_rejects_non_positive_samples() -> None:
+    """Verify `--samples <= 0` is rejected on both `develop` and `test-target`."""
+    parser = build_parser()
+    for cmd in (["develop", "samples/"], ["test-target"]):
+        for bad in ("0", "-2"):
+            with pytest.raises(SystemExit):
+                parser.parse_args([*cmd, "--samples", bad])
+
+
+def test_big_endian_short2_inline_decoding() -> None:
+    """Verify big-endian TIFF `SHORT[2]` decodes inline instead of treating bytes as an offset."""
+    raw_val = struct.pack(">2H", 200, 400)
+    assert _decode_uint_scalar(b"", ">", (3, 2, raw_val)) == 200

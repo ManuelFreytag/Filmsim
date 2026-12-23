@@ -48,6 +48,17 @@ def _collect_input_files(target: Path) -> list[Path]:
     raise FileNotFoundError(f"Input path does not exist: {target}")
 
 
+def _parse_positive_int(value: str) -> int:
+    """Parse a strictly positive integer CLI argument (`>= 1`)."""
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"Expected a positive integer, got '{value}'") from exc
+    if parsed < 1:
+        raise argparse.ArgumentTypeError(f"Value must be >= 1, got {parsed}")
+    return parsed
+
+
 def _parse_push_stops(value: str) -> float:
     """Parse and validate `--push` stops within the supported E-6 range [-1.0, +2.0]."""
     try:
@@ -330,7 +341,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     dev.add_argument(
         "--samples",
-        type=int,
+        type=_parse_positive_int,
         default=12,
         help="Sub-pixel Monte Carlo rays per pixel in the Metal crystal kernel (default: 12)",
     )
@@ -395,7 +406,12 @@ def build_parser() -> argparse.ArgumentParser:
     tt.add_argument("--out", default="output", help="Output directory (default: output/)")
     tt.add_argument("--width", type=int, default=1800, help="Synthetic target width")
     tt.add_argument("--height", type=int, default=1200, help="Synthetic target height")
-    tt.add_argument("--samples", type=int, default=12, help="Monte Carlo samples per pixel")
+    tt.add_argument(
+        "--samples",
+        type=_parse_positive_int,
+        default=12,
+        help="Monte Carlo samples per pixel",
+    )
     tt.add_argument("--upsampler", default=DEFAULT_SPECTRAL_UPSAMPLER, help=upsampler_help)
 
     bm = sub.add_parser(
