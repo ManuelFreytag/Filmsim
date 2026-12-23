@@ -38,9 +38,40 @@ from src.physics.spectral import (
 from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 from src.utils.export import linear_to_srgb
 from src.utils.raw_loader import WhiteBalanceMode
-from src.utils.stocks import FILM_FORMATS_MM, FilmStock, load_stock
+from src.utils.stocks import FILM_FORMATS_MM, FilmStock, default_stocks_dir, load_stock
 
-_PIPELINE_CACHE: dict[tuple[str, str], E6Pipeline] = {}
+_CacheToken = str | tuple[str, int, int]
+_PIPELINE_CACHE: dict[tuple[_CacheToken, _CacheToken], E6Pipeline] = {}
+
+
+def _file_cache_token(path: Path) -> tuple[str, int, int]:
+    """Return a `(resolved_path, mtime_ns, size)` cache token for an existing local file."""
+    resolved = path.resolve()
+    stat = resolved.stat()
+    return (str(resolved), stat.st_mtime_ns, stat.st_size)
+
+
+def _stock_cache_token(stock_name_or_path: str | Path) -> _CacheToken:
+    """Return a file-stat cache token for local or built-in stock YAML paths."""
+    candidate = Path(stock_name_or_path).expanduser()
+    if candidate.is_file():
+        return _file_cache_token(candidate)
+    builtin = default_stocks_dir() / f"{stock_name_or_path}.yaml"
+    if builtin.is_file():
+        return _file_cache_token(builtin)
+    return str(stock_name_or_path)
+
+
+def _upsampler_cache_token(upsampler: str | Path) -> _CacheToken:
+    """Return a file-stat cache token for local TOML upsamplers without triggering downloads."""
+    candidate = Path(upsampler).expanduser()
+    if candidate.is_file():
+        return _file_cache_token(candidate)
+    if candidate.is_dir():
+        tomls = sorted(candidate.glob("*.toml"))
+        if len(tomls) == 1:
+            return _file_cache_token(tomls[0])
+    return str(upsampler)
 
 
 @dataclass(frozen=True)
@@ -164,7 +195,7 @@ class E6Pipeline:
         upsampler: str | Path = DEFAULT_SPECTRAL_UPSAMPLER,
     ) -> E6Pipeline:
         """Load, pre-integrate, and calibrate a film stock into a cached `E6Pipeline`."""
-        key = (str(stock_name_or_path), str(upsampler))
+        key = (_stock_cache_token(stock_name_or_path), _upsampler_cache_token(upsampler))
         if key not in _PIPELINE_CACHE:
             stock = load_stock(stock_name_or_path)
             spectral_tables = build_spectral_tables(stock, upsampler=upsampler)

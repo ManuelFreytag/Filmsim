@@ -163,4 +163,3 @@ While Spektrafilm focuses on spectral color-negative and darkroom print workflow
 - **[docs/01-film-physics-and-prior-art.md](./docs/01-film-physics-and-prior-art.md)** — Photochemical pipeline, cellular Poisson crystal math & prior art
 - **[docs/02-physics-and-compute-engines.md](./docs/02-physics-and-compute-engines.md)** — Compute/physics engine benchmark for Apple M2 Pro (16 GB UMA)
 - **[docs/03-poc-architecture-and-tradeoffs.md](./docs/03-poc-architecture-and-tradeoffs.md)** — POC architecture & core engineering tradeoffs
-- **[docs/04-implementation-checklist.md](./docs/04-implementation-checklist.md)** — **Subagent handoff & parallel implementation checklist**

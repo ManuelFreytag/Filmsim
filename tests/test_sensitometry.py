@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 
 from src.benchmark import (
     BenchmarkSuiteReport,
@@ -30,6 +31,7 @@ from src.benchmark import (
 )
 from src.cli import main as cli_main
 from src.pipeline import E6Pipeline
+from src.utils.export import get_icc_profile_bytes
 
 
 def test_reference_specs_yaml_and_circular_aperture_invariants() -> None:
@@ -340,6 +342,10 @@ def test_benchmark_cli_with_target_writes_visual_artifacts_in_out_dir(tmp_path: 
         artifact = tmp_path / name
         assert artifact.is_file(), f"Missing benchmark artifact: {name}"
         assert artifact.stat().st_size > 200
+
+    triptych_path = tmp_path / "synthetic_test_target_provia_100f_microscope_triptych.png"
+    with Image.open(triptych_path) as img:
+        assert img.info.get("icc_profile") == get_icc_profile_bytes("srgb")
 
 
 def test_push_processing_increases_speed_and_contrast_in_sensitometry() -> None:

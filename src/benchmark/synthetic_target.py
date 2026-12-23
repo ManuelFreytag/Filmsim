@@ -13,7 +13,7 @@ from PIL import Image
 
 from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 from src.pipeline import DevelopConfig, E6Pipeline
-from src.utils.export import save_developed_outputs
+from src.utils.export import get_icc_profile_bytes, save_developed_outputs
 from src.utils.raw_loader import load_linear_scene
 
 # 24 classic Macbeth ColorChecker patches approximated in linear D65 sRGB reflectance
@@ -305,7 +305,9 @@ def run_synthetic_target_benchmark(
         )
         triptych_path = out_dir / f"{written_target.stem}_{stock.key}_microscope_triptych.png"
         triptych_u8 = np.round(np.clip(triptych, 0.0, 1.0) * 255.0).astype(np.uint8)
-        Image.fromarray(triptych_u8, mode="RGB").save(triptych_path)
+        Image.fromarray(triptych_u8, mode="RGB").save(
+            triptych_path, icc_profile=get_icc_profile_bytes(cfg.color_space)
+        )
 
         results.append(
             SyntheticTargetStockResult(

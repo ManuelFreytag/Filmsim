@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -31,7 +32,7 @@ from src.physics.crystals import (
 from src.physics.lightbox import build_lightbox_tables
 from src.physics.optics import apply_emulsion_optics
 from src.physics.spectral import apply_actinic_spectral_lut, build_spectral_tables
-from src.pipeline import DevelopConfig, E6Pipeline
+from src.pipeline import DevelopConfig, E6Pipeline, _upsampler_cache_token
 from src.utils.export import save_developed_outputs
 from src.utils.raw_loader import load_linear_scene
 from src.utils.stocks import default_stocks_dir, list_stock_names, load_stock
@@ -864,3 +865,40 @@ def test_poisson_cdf_table_guards_overflow_lambdas() -> None:
 
     with pytest.raises(ValueError, match="Poisson CDF"):
         _build_poisson_cdf_tables((150.0, 15.0, 15.0))
+
+
+def test_pipeline_cache_invalidates_on_local_yaml_and_toml_edits(tmp_path: Path) -> None:
+    """Verify `_PIPELINE_CACHE` invalidates when local YAML or TOML files change on disk."""
+    yaml_path = tmp_path / "custom_provia.yaml"
+    raw_yaml = (default_stocks_dir() / "provia_100f.yaml").read_text(encoding="utf-8")
+    yaml_path.write_text(raw_yaml, encoding="utf-8")
+
+    pipe_a = E6Pipeline.from_stock(yaml_path)
+    pipe_b = E6Pipeline.from_stock(yaml_path)
+    assert pipe_a is pipe_b
+
+    edited = yaml.safe_load(raw_yaml)
+    edited["name"] = "Custom Provia Edited Name"
+    yaml_path.write_text(yaml.safe_dump(edited, sort_keys=False), encoding="utf-8")
+    stat_after = yaml_path.stat()
+    os.utime(yaml_path, ns=(stat_after.st_atime_ns, stat_after.st_mtime_ns + 2_000_000_000))
+
+    pipe_c = E6Pipeline.from_stock(yaml_path)
+    assert pipe_c is not pipe_a
+    assert pipe_c.stock.name == "Custom Provia Edited Name"
+
+    lut_dir = tmp_path / "local_lut"
+    lut_dir.mkdir()
+    toml_path = lut_dir / "custom.toml"
+    toml_path.write_text('identifier = "custom_v1"\n', encoding="utf-8")
+    tok_file_a = _upsampler_cache_token(toml_path)
+    tok_dir_a = _upsampler_cache_token(lut_dir)
+    assert isinstance(tok_file_a, tuple)
+    assert tok_file_a == tok_dir_a
+
+    toml_path.write_text('identifier = "custom_v2_edited"\n', encoding="utf-8")
+    toml_stat = toml_path.stat()
+    os.utime(toml_path, ns=(toml_stat.st_atime_ns, toml_stat.st_mtime_ns + 2_000_000_000))
+    assert _upsampler_cache_token(toml_path) != tok_file_a
+    assert _upsampler_cache_token(lut_dir) != tok_dir_a
+    assert _upsampler_cache_token("arctic2026") == "arctic2026"
