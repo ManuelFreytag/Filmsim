@@ -20,7 +20,13 @@ from src.physics.chemistry import (
     _discrete_gaussian_kernel_1d,
     solve_e6_first_developer_chemistry,
 )
-from src.physics.crystals import calibrate_stock_crystals, simulate_crystals_and_dye_clouds
+from src.physics.crystals import (
+    _LN10,
+    _U_MIN,
+    _ein_cut,
+    calibrate_stock_crystals,
+    simulate_crystals_and_dye_clouds,
+)
 from src.physics.lightbox import build_lightbox_tables
 from src.physics.optics import apply_emulsion_optics
 from src.physics.spectral import apply_actinic_spectral_lut, build_spectral_tables
@@ -588,3 +594,262 @@ def test_chemistry_zero_diffusion_and_tiny_patch_safety() -> None:
         )
         np.testing.assert_allclose(np.asarray(dev_tiny), 1.0, atol=1e-3)
         assert float(np.max(np.abs(np.asarray(inh_tiny)))) < 1e-4
+
+
+def test_crystals_ein_cut_and_analytical_calibration() -> None:
+    """Verify Ein_cut quadrature, LUT round-trip accuracy, and deterministic calibration."""
+    u_nodes = np.linspace(_U_MIN, 1.0, 4096, dtype=np.float64)
+    prev_val = 0.0
+    for x in (1e-4, 0.05, 0.5, 1.0, 2.5, 5.0):
+        val = _ein_cut(x)
+        assert val > prev_val
+        prev_val = val
+        integrand = (1.0 - np.exp(-x * u_nodes)) / u_nodes
+        ref_quad = float(np.trapezoid(integrand, u_nodes))
+        assert abs(val - ref_quad) < 1e-7
+
+    # Small-x asymptotics: Ein_cut(x) -> (1 - U_MIN) * x
+    assert abs(_ein_cut(1e-5) / ((1.0 - _U_MIN) * 1e-5) - 1.0) < 1e-4
+
+    for stock_key in ("provia_100f", "velvia_50"):
+        stock = load_stock(stock_key)
+        cal_a = calibrate_stock_crystals(stock)
+        cal_b = calibrate_stock_crystals(stock)
+        assert cal_a.dye_weights_rgb == cal_b.dye_weights_rgb
+        assert cal_a.base_sensitivities_rgb == cal_b.base_sensitivities_rgb
+        assert all(math.isfinite(w) and w > 0.0 for w in cal_a.dye_weights_rgb)
+        assert all(math.isfinite(s) and s > 0.0 for s in cal_a.base_sensitivities_rgb)
+
+        # Verify 128-bin Ein_cut^-1 LUT round-trips to < 1e-4 OD across [0, y_max]
+        lut = np.asarray(cal_a.ein_inv_lut_mx, dtype=np.float64)
+        inv_step = (lut.size - 1) / cal_a.ein_inv_y_max
+        for frac in np.linspace(0.05, 0.99, 25):
+            y_val = float(frac * cal_a.ein_inv_y_max)
+            t = y_val * inv_step
+            idx = min(int(t), lut.size - 2)
+            amp = lut[idx] + (t - idx) * (lut[idx + 1] - lut[idx])
+            y_recovered = _ein_cut(_LN10 * amp)
+            assert abs(y_recovered - y_val) / _LN10 < 1e-4
+
+
+def test_crystals_density_and_neutral_invariance_across_scales_and_samples() -> None:
+    """Verify Stage 4 transmittance density and neutral balance stay invariant across scales."""
+    macro_configs = (
+        ("apsc_12spp", 3.77, 12, 64),
+        ("35mm_4spp", 5.77, 4, 64),
+        ("35mm_12spp", 5.77, 12, 64),
+        ("35mm_32spp", 5.77, 32, 64),
+        ("645_12spp", 8.97, 12, 64),
+        ("preview_18um", 18.0, 12, 64),
+        ("sparse_750um_gather", 750.0, 8, 48),
+        ("prime_7spp_gather", 5.77, 7, 48),
+    )
+
+    for stock_key in ("provia_100f", "velvia_50"):
+        pipeline = E6Pipeline.from_stock(stock_key)
+        stock = pipeline.stock
+        cal = pipeline.calibrated_crystals
+        target_dmax = stock.d_max_target - float(np.mean(stock.d_min_rgb))
+        target_mid = stock.crystals.midgray_density_target
+
+        for label, pitch_um, spp, sz in macro_configs:
+            for exp_val, target_d, tol_d, tol_spread in (
+                (0.0, target_dmax, 0.025, 0.020),
+                (0.18, target_mid, 0.012, 0.010),
+            ):
+                cmy = np.asarray(
+                    simulate_crystals_and_dye_clouds(
+                        actinic_exposure=mx.full((sz, sz, 3), exp_val, dtype=mx.float32),
+                        dev_activity=mx.ones((sz, sz), dtype=mx.float32),
+                        iodide_inhibition=mx.zeros((sz, sz, 3), dtype=mx.float32),
+                        stock=stock,
+                        calibrated=cal,
+                        origin_x_um=5000.0,
+                        origin_y_um=5000.0,
+                        pixel_pitch_um=pitch_um,
+                        samples_per_pixel=spp,
+                        seed=20261215,
+                    ),
+                    dtype=np.float64,
+                )
+                t_cmy = -np.log10(np.maximum(np.mean(np.power(10.0, -cmy), axis=(0, 1)), 1e-9))
+                max_err = float(np.max(np.abs(t_cmy - target_d)))
+                spread = float(np.max(t_cmy) - np.min(t_cmy))
+                assert max_err < tol_d, f"{stock_key} {label} E={exp_val}: T={t_cmy} vs {target_d}"
+                assert spread < tol_spread, f"{stock_key} {label} E={exp_val}: spread={spread}"
+
+        # Microscope pitch (0.14 um/px, 512x512 = 71.7 um patch): bounded by finite-area grain noise
+        micro_sz = 512
+        for exp_val, target_d, tol_mean, tol_spread in (
+            (0.0, target_dmax, 0.10, 0.16),
+            (0.18, target_mid, 0.035, 0.045),
+        ):
+            cmy = np.asarray(
+                simulate_crystals_and_dye_clouds(
+                    actinic_exposure=mx.full((micro_sz, micro_sz, 3), exp_val, dtype=mx.float32),
+                    dev_activity=mx.ones((micro_sz, micro_sz), dtype=mx.float32),
+                    iodide_inhibition=mx.zeros((micro_sz, micro_sz, 3), dtype=mx.float32),
+                    stock=stock,
+                    calibrated=cal,
+                    origin_x_um=5000.0,
+                    origin_y_um=5000.0,
+                    pixel_pitch_um=0.14,
+                    samples_per_pixel=4,
+                    seed=20261215,
+                ),
+                dtype=np.float64,
+            )
+            t_cmy = -np.log10(np.maximum(np.mean(np.power(10.0, -cmy), axis=(0, 1)), 1e-9))
+            assert abs(float(np.mean(t_cmy)) - target_d) < tol_mean
+            assert float(np.max(t_cmy) - np.min(t_cmy)) < tol_spread
+
+
+def test_crystals_splat_determinism_seamless_tiling_and_odd_dimensions() -> None:
+    """Verify bit-exact determinism, seamless halo dispatch tiling, and odd-dimension safety."""
+    pipeline = E6Pipeline.from_stock("provia_100f")
+    stock = pipeline.stock
+    cal = pipeline.calibrated_crystals
+
+    xs = np.linspace(0.02, 1.5, 128, dtype=np.float32)
+    ys = np.linspace(0.05, 0.95, 128, dtype=np.float32)
+    grad = np.stack(
+        [
+            np.broadcast_to(xs[None, :], (128, 128)),
+            np.broadcast_to(ys[:, None], (128, 128)),
+            0.5 * (xs[None, :] + ys[:, None]),
+        ],
+        axis=-1,
+    ).astype(np.float32)
+    grad_mx = mx.array(grad)
+    dev_mx = mx.ones((128, 128), dtype=mx.float32)
+    inh_mx = mx.zeros((128, 128, 3), dtype=mx.float32)
+
+    run_a = np.asarray(
+        simulate_crystals_and_dye_clouds(
+            grad_mx, dev_mx, inh_mx, stock, cal, 2000.0, 2000.0, 5.77, 12, seed=777, tile_size=128
+        )
+    )
+    run_b = np.asarray(
+        simulate_crystals_and_dye_clouds(
+            grad_mx, dev_mx, inh_mx, stock, cal, 2000.0, 2000.0, 5.77, 12, seed=777, tile_size=128
+        )
+    )
+    run_tiled = np.asarray(
+        simulate_crystals_and_dye_clouds(
+            grad_mx, dev_mx, inh_mx, stock, cal, 2000.0, 2000.0, 5.77, 12, seed=777, tile_size=64
+        )
+    )
+
+    assert np.array_equal(run_a, run_b)
+    assert float(np.max(np.abs(run_a - run_tiled))) < 1e-6
+
+    # Odd dimensions at both macro (SRAM exposure cache) and microscope (global exposure) pitches
+    for h, w, pitch_um, spp, tol in ((65, 257, 5.77, 12, 0.02), (65, 65, 0.14, 4, 0.15)):
+        odd_cmy = np.asarray(
+            simulate_crystals_and_dye_clouds(
+                actinic_exposure=mx.full((h, w, 3), 0.18, dtype=mx.float32),
+                dev_activity=mx.ones((h, w), dtype=mx.float32),
+                iodide_inhibition=mx.zeros((h, w, 3), dtype=mx.float32),
+                stock=stock,
+                calibrated=cal,
+                origin_x_um=3000.0,
+                origin_y_um=3000.0,
+                pixel_pitch_um=pitch_um,
+                samples_per_pixel=spp,
+                seed=888,
+            ),
+            dtype=np.float64,
+        )
+        assert odd_cmy.shape == (h, w, 3)
+        assert np.all(np.isfinite(odd_cmy))
+        t_cmy = -np.log10(np.maximum(np.mean(np.power(10.0, -odd_cmy), axis=(0, 1)), 1e-9))
+        assert abs(float(np.mean(t_cmy)) - stock.crystals.midgray_density_target) < tol
+
+
+def test_crystals_gather_determinism_seamless_tiling_and_coarse_preview() -> None:
+    """Verify bit-exact determinism, seamless tiling, and accuracy on batched & coarse gather."""
+    pipeline = E6Pipeline.from_stock("provia_100f")
+    stock = pipeline.stock
+    cal = pipeline.calibrated_crystals
+
+    xs = np.linspace(0.05, 0.90, 128, dtype=np.float32)
+    ys = np.linspace(0.08, 0.85, 128, dtype=np.float32)
+    grad = np.stack(
+        [
+            np.broadcast_to(xs[None, :], (128, 128)),
+            np.broadcast_to(ys[:, None], (128, 128)),
+            0.5 * (xs[None, :] + ys[:, None]),
+        ],
+        axis=-1,
+    ).astype(np.float32)
+    grad_mx = mx.array(grad)
+    dev_mx = mx.ones((128, 128), dtype=mx.float32)
+    inh_mx = mx.zeros((128, 128, 3), dtype=mx.float32)
+
+    for pitch_um, spp in ((0.14, 4), (50.0, 4)):
+        run_a = np.asarray(
+            simulate_crystals_and_dye_clouds(
+                grad_mx,
+                dev_mx,
+                inh_mx,
+                stock,
+                cal,
+                2000.0,
+                2000.0,
+                pitch_um,
+                spp,
+                seed=909,
+                tile_size=128,
+            )
+        )
+        run_b = np.asarray(
+            simulate_crystals_and_dye_clouds(
+                grad_mx,
+                dev_mx,
+                inh_mx,
+                stock,
+                cal,
+                2000.0,
+                2000.0,
+                pitch_um,
+                spp,
+                seed=909,
+                tile_size=128,
+            )
+        )
+        run_tiled = np.asarray(
+            simulate_crystals_and_dye_clouds(
+                grad_mx,
+                dev_mx,
+                inh_mx,
+                stock,
+                cal,
+                2000.0,
+                2000.0,
+                pitch_um,
+                spp,
+                seed=909,
+                tile_size=64,
+            )
+        )
+        assert np.array_equal(run_a, run_b)
+        assert float(np.max(np.abs(run_a - run_tiled))) < 1e-6
+
+    coarse_mid = np.asarray(
+        simulate_crystals_and_dye_clouds(
+            actinic_exposure=mx.full((64, 64, 3), 0.18, dtype=mx.float32),
+            dev_activity=mx.ones((64, 64), dtype=mx.float32),
+            iodide_inhibition=mx.zeros((64, 64, 3), dtype=mx.float32),
+            stock=stock,
+            calibrated=cal,
+            origin_x_um=5000.0,
+            origin_y_um=5000.0,
+            pixel_pitch_um=50.0,
+            samples_per_pixel=4,
+            seed=20261215,
+        ),
+        dtype=np.float64,
+    )
+    t_cmy = -np.log10(np.maximum(np.mean(np.power(10.0, -coarse_mid), axis=(0, 1)), 1e-9))
+    assert float(np.max(np.abs(t_cmy - stock.crystals.midgray_density_target))) < 0.015
+    assert float(np.max(t_cmy) - np.min(t_cmy)) < 0.012

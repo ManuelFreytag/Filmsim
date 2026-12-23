@@ -428,9 +428,11 @@ def measure_spatial_chemistry_boundary(
     dist_left_um = (seam_x - xs) * pixel_pitch_um
     dist_right_um = (xs - seam_x) * pixel_pitch_um
 
-    left_edge = (dist_left_um >= 2.0) & (dist_left_um <= 28.0)
+    # Start at 6.0 um (pixel edges >= 4.0 um from seam) to stay outside Stage 4 dye-cloud spread
+    # (~3 um) and isolate pure Stage 3 lateral developer exhaustion and iodide diffusion.
+    left_edge = (dist_left_um >= 6.0) & (dist_left_um <= 30.0)
     left_int = (dist_left_um >= 280.0) & (dist_left_um <= 600.0)
-    right_edge = (dist_right_um >= 2.0) & (dist_right_um <= 28.0)
+    right_edge = (dist_right_um >= 6.0) & (dist_right_um <= 30.0)
     right_int = (dist_right_um >= 280.0) & (dist_right_um <= 600.0)
 
     exp_scale = float(2.0 ** (-push_stops))

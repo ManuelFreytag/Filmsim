@@ -227,7 +227,7 @@ def format_markdown_report(
                     "#### 2D Spatial Chemistry & Inter-Image Boundary Check (Stage 3 Isolated)",
                     "",
                     (
-                        f"- **Dark/Bright Seam (2-28 um vs. 280-600 um):** "
+                        f"- **Dark/Bright Seam (6-30 um vs. 280-600 um):** "
                         f"dark shift = `{sc.dark_edge_density_shift_od:+.4f} OD` "
                         f"({sc.dark_edge_d_visual:.3f} vs {sc.dark_interior_d_visual:.3f}), "
                         f"bright shift = `{sc.bright_edge_density_shift_od:+.4f} OD` "
