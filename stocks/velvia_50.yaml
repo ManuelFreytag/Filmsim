@@ -79,7 +79,7 @@ spectral_dyes:
     0.116, 0.115, 0.114, 0.113, 0.112, 0.111, 0.111, 0.110, 0.110,
     0.109, 0.109, 0.109, 0.108, 0.108, 0.108, 0.108, 0.108, 0.108
   ]
-  d_max_target: 3.80
+  d_max_target: 3.53
   yellow:
     peak_nm: 445.0
     sigma_short_nm: 28.0
@@ -145,10 +145,10 @@ crystals:
   photon_threshold: 4
   dye_cloud_sigma_multiplier: 1.60
   midgray_density_target: 0.76         # Richer Velvia 50 midtones + steeper slide contrast
-  sublayers:                           # Narrower sensitivity ratios (0.52x / 1.0x / 1.90x) -> steeper H&D slope!
-    - { name: "slow",   weight: 0.34, radius_factor: 0.76, sensitivity_factor: 0.52 }
-    - { name: "medium", weight: 0.44, radius_factor: 1.00, sensitivity_factor: 1.00 }
-    - { name: "fast",   weight: 0.22, radius_factor: 1.28, sensitivity_factor: 1.90 }
+  sublayers:                           # Full-curve fit to AF3-0221E2 Sec. 19 (Status A)
+    - { name: "slow",   weight: 0.461, radius_factor: 0.76, sensitivity_factor: 0.386 }
+    - { name: "medium", weight: 0.303, radius_factor: 1.00, sensitivity_factor: 1.000 }
+    - { name: "fast",   weight: 0.236, radius_factor: 1.28, sensitivity_factor: 2.015 }
   layers:
     red:   { crystals_per_cell: 15, mean_radius_um: 0.30, lognormal_sigma: 0.21 }
     green: { crystals_per_cell: 16, mean_radius_um: 0.275, lognormal_sigma: 0.20 }
@@ -157,3 +157,18 @@ crystals:
 lightbox:
   illuminant: "D55"
   viewing_flare: 0.0028                # Deep velvety slide blacks
+
+# Digitized H&D characteristic curves from Fujifilm AF3-0221E2 Section 19 (Status A, lux-seconds).
+# Physical mid-gray anchor (-0.619) sits +0.303 log10 H (+1.01 EV) slower than Provia 100F (-0.922),
+# reflecting ISO 50 vs. ISO 100 while camera metering normalizes E = 0.18 during `filmsim develop`.
+characteristic_curves:
+  densitometry: "status_a"
+  source: "Fujifilm AF3-0221E2 Section 19 (Status A)"
+  midgray_log10_h: -0.619
+  log10_h: [
+    -2.80, -2.60, -2.40, -2.20, -2.00, -1.80, -1.60, -1.40, -1.20, -1.00,
+    -0.80, -0.60, -0.40, -0.20,  0.00,  0.20,  0.40,  0.60,  0.80,  1.00
+  ]
+  red:   [3.345, 3.342, 3.334, 3.325, 3.294, 3.223, 2.980, 2.560, 2.040, 1.555, 1.225, 0.920, 0.650, 0.445, 0.292, 0.202, 0.150, 0.145, 0.145, 0.145]
+  green: [3.806, 3.796, 3.777, 3.736, 3.617, 3.421, 2.950, 2.470, 1.950, 1.490, 1.180, 0.895, 0.630, 0.430, 0.275, 0.195, 0.155, 0.152, 0.155, 0.158]
+  blue:  [3.706, 3.694, 3.675, 3.632, 3.525, 3.325, 2.910, 2.400, 1.895, 1.455, 1.160, 0.875, 0.615, 0.415, 0.258, 0.190, 0.155, 0.155, 0.158, 0.160]

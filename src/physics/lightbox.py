@@ -19,10 +19,150 @@ from src.physics.spectral import (
     _bradford_cat_matrix,
     _cie_cmfs_and_illuminant,
 )
-from src.utils.stocks import DyeProfile, FilmStock
+from src.utils.stocks import (
+    DensitometryMode,
+    DyeProfile,
+    FilmStock,
+    validate_densitometry_mode,
+)
 
 OutputColorSpace = Literal["srgb", "p3"]
 VALID_OUTPUT_COLOR_SPACES: tuple[OutputColorSpace, ...] = ("srgb", "p3")
+
+
+def _pack_iso53_band_weights(
+    bands: tuple[tuple[int, tuple[float, ...]], ...],
+) -> np.ndarray:
+    """Place compact 10 nm ISO 5-3 filter segments onto the 36-band 380-730 nm grid."""
+    weights = np.zeros((len(bands), len(WAVELENGTHS_NM)), dtype=np.float64)
+    for ch, (start_nm, vals) in enumerate(bands):
+        idx = (start_nm - 380) // 10
+        weights[ch, idx : idx + len(vals)] = vals
+    return weights / weights.sum(axis=1, keepdims=True)
+
+
+# ISO 5-3:2009 10 nm spectral weighting functions (380-730 nm, 36 bands) for Status A
+# (E-6 slides / RA-4 prints; peaks 620 / 530 / 440 nm) and Status M (C-41 negatives;
+# peaks 640 / 540 / 450 nm). Tiny negative ASTM E308 boundary weights are omitted (0.0)
+# and each row is normalized to sum to 1.0 so transmittance stays strictly positive.
+_ISO53_STATUS_WEIGHTS: dict[str, np.ndarray] = {
+    "status_a": _pack_iso53_band_weights(
+        (
+            (
+                610,
+                (
+                    0.161010,
+                    0.336610,
+                    0.252100,
+                    0.138063,
+                    0.065052,
+                    0.027120,
+                    0.011805,
+                    0.004955,
+                    0.001998,
+                    0.000810,
+                    0.000313,
+                    0.000119,
+                    0.000046,
+                ),
+            ),
+            (
+                510,
+                (
+                    0.028792,
+                    0.190835,
+                    0.313490,
+                    0.257708,
+                    0.141056,
+                    0.053509,
+                    0.012920,
+                    0.001655,
+                    0.000035,
+                ),
+            ),
+            (
+                420,
+                (0.027518, 0.207648, 0.322665, 0.265777, 0.136566, 0.037085, 0.002741),
+            ),
+        )
+    ),
+    "status_m": _pack_iso53_band_weights(
+        (
+            (
+                630,
+                (
+                    0.131111,
+                    0.345923,
+                    0.278694,
+                    0.137739,
+                    0.062147,
+                    0.026578,
+                    0.010816,
+                    0.004392,
+                    0.001701,
+                    0.000648,
+                    0.000251,
+                ),
+            ),
+            (
+                470,
+                (
+                    0.000006,
+                    0.000293,
+                    0.003179,
+                    0.014247,
+                    0.042095,
+                    0.095119,
+                    0.166877,
+                    0.223531,
+                    0.219873,
+                    0.147609,
+                    0.065166,
+                    0.018566,
+                    0.003155,
+                    0.000283,
+                ),
+            ),
+            (
+                420,
+                (
+                    0.034934,
+                    0.106710,
+                    0.183567,
+                    0.244853,
+                    0.221842,
+                    0.136909,
+                    0.055166,
+                    0.013717,
+                    0.002175,
+                    0.000127,
+                ),
+            ),
+        )
+    ),
+}
+
+
+def default_densitometry_for_process(process: str) -> DensitometryMode:
+    """Select the standard ISO 5-3 densitometry response for a photographic film process."""
+    normalized = process.strip().upper().replace("-", "")
+    if normalized == "C41":
+        return "status_m"
+    if normalized in ("BW", "B&W", "MONOCHROME"):
+        return "visual"
+    return "status_a"
+
+
+def get_status_filter_weights(status: DensitometryMode | str) -> np.ndarray:
+    """Return normalized `(3, 36)` ISO 5-3 Status A or Status M filter weights across 380-730 nm."""
+    mode = validate_densitometry_mode(status)
+    if mode not in _ISO53_STATUS_WEIGHTS:
+        raise ValueError(
+            "Visual densitometry weights depend on viewing illuminant; "
+            "use SpectralDensitometer.visual_weights"
+        )
+    return _ISO53_STATUS_WEIGHTS[mode]
+
 
 # CIE 1976 L*a*b* piecewise constants
 _LAB_DELTA = 6.0 / 29.0
@@ -163,30 +303,60 @@ class SpectralDensitometer:
     xyz_to_d65_srgb: np.ndarray
     viewing_flare: float
 
-    def visual_transmittance(self, cmy_net: np.ndarray, chunk_pixels: int = 131_072) -> np.ndarray:
-        """Evaluate flare-free 36-band ISO photopic visual transmittance from net CMY density."""
+    def _project_transmittance(
+        self, cmy_net: np.ndarray, weights_f32: np.ndarray, chunk_pixels: int
+    ) -> np.ndarray:
+        """Project 36-band Beer-Lambert transmittance onto 1D or 2D spectral filter weights."""
         orig_shape = cmy_net.shape[:-1]
         flat = np.asarray(cmy_net, dtype=np.float32).reshape(-1, 3)
-        n_total = flat.shape[0]
-        out = np.empty(n_total, dtype=np.float32)
+        out_tail = weights_f32.shape[1:]
+        out = np.empty((flat.shape[0], *out_tail), dtype=np.float32)
 
         inv_net_dmax = np.float32(1.0 / self.net_dmax)
         d_min_f32 = self.d_min_spectrum.astype(np.float32)
         dyes_f32 = self.weighted_dyes.astype(np.float32)
-        vis_w_f32 = self.visual_weights.astype(np.float32)
         neg_ln10 = np.float32(-math.log(10.0))
 
-        for start in range(0, n_total, chunk_pixels):
-            end = min(start + chunk_pixels, n_total)
+        for start in range(0, flat.shape[0], chunk_pixels):
+            end = min(start + chunk_pixels, flat.shape[0])
             u_batch = flat[start:end] * inv_net_dmax
             d_spec = d_min_f32[None, :] + u_batch @ dyes_f32
-            out[start:end] = np.exp(neg_ln10 * d_spec) @ vis_w_f32
+            out[start:end] = np.exp(neg_ln10 * d_spec) @ weights_f32
 
-        return out.reshape(orig_shape)
+        return out.reshape((*orig_shape, *out_tail))
+
+    def visual_transmittance(self, cmy_net: np.ndarray, chunk_pixels: int = 131_072) -> np.ndarray:
+        """Evaluate flare-free 36-band ISO photopic visual transmittance from net CMY density."""
+        return self._project_transmittance(
+            cmy_net, self.visual_weights.astype(np.float32), chunk_pixels
+        )
 
     def visual_density(self, cmy_net: np.ndarray) -> np.ndarray:
         """Compute flare-free ISO visual optical density `-log10(T_V)` from net CMY density."""
         trans = self.visual_transmittance(cmy_net)
+        return (-np.log10(np.maximum(trans, 1e-8))).astype(np.float64)
+
+    def status_transmittance(
+        self,
+        cmy_net: np.ndarray,
+        status: DensitometryMode | str = "status_a",
+        chunk_pixels: int = 131_072,
+    ) -> np.ndarray:
+        """Evaluate flare-free 36-band ISO 5-3 R/G/B transmittance from net CMY dye density."""
+        mode = validate_densitometry_mode(status)
+        if mode == "visual":
+            t_vis = self.visual_transmittance(cmy_net, chunk_pixels=chunk_pixels)
+            return np.repeat(t_vis[..., None], 3, axis=-1)
+        weights_t = get_status_filter_weights(mode).T.astype(np.float32)
+        return self._project_transmittance(cmy_net, weights_t, chunk_pixels)
+
+    def status_density(
+        self,
+        cmy_net: np.ndarray,
+        status: DensitometryMode | str = "status_a",
+    ) -> np.ndarray:
+        """Compute flare-free ISO 5-3 R/G/B optical density `-log10(T_RGB)` from net CMY."""
+        trans = self.status_transmittance(cmy_net, status=status)
         return (-np.log10(np.maximum(trans, 1e-8))).astype(np.float64)
 
     def unclipped_lightbox_srgb_and_xyz(

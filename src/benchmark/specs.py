@@ -8,6 +8,7 @@ from pathlib import Path
 import yaml
 
 from src.physics.chemistry import AgitationMode
+from src.utils.stocks import DensitometryMode
 
 
 @dataclass(frozen=True)
@@ -67,6 +68,41 @@ class ReferenceSpecs:
 
 
 @dataclass(frozen=True)
+class HDRegionError:
+    """RMS and peak absolute optical-density tracking error over one H&D density band."""
+
+    rms_od: float
+    max_abs_od: float
+    n_points: int
+
+
+@dataclass(frozen=True)
+class HDChannelFitAudit:
+    """Per-channel datasheet H&D curve tracking errors split by tone region."""
+
+    channel: str
+    overall: HDRegionError
+    toe: HDRegionError
+    midscale: HDRegionError
+    shoulder: HDRegionError
+    d_max_measured: float
+    d_max_datasheet: float
+
+
+@dataclass(frozen=True)
+class HDDatasheetFitResult:
+    """Full-curve ISO 5-3 tracking audit against digitized datasheet H&D curves."""
+
+    source: str
+    midgray_log10_h: float
+    channels: tuple[HDChannelFitAudit, HDChannelFitAudit, HDChannelFitAudit]
+    overall_rms_od: float
+    overall_max_abs_od: float
+    datasheet_log10_h: tuple[float, ...]
+    datasheet_density_rgb: tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...]]
+
+
+@dataclass(frozen=True)
 class HDCharacteristicResult:
     """41-step sensitometric H&D characteristic curve measurements for one stock."""
 
@@ -91,6 +127,9 @@ class HDCharacteristicResult:
     log10_h_at_d25: float
     max_channel_mismatch_od: float
     exposure_at_net_d1: float
+    densitometry_mode: DensitometryMode = "status_a"
+    midgray_log10_h: float | None = None
+    datasheet_fit: HDDatasheetFitResult | None = None
 
 
 @dataclass(frozen=True)

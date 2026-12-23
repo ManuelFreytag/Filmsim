@@ -181,7 +181,6 @@ def measure_slanted_edge_mtf(
 
     t_vis_accum = np.zeros((height_px, width_px), dtype=np.float64)
     t_cmy_accum = np.zeros((height_px, width_px, 3), dtype=np.float64)
-    neg_ln10 = -math.log(10.0)
     n_real = max(1, int(crystal_realizations))
 
     for r_idx in range(n_real):
@@ -202,14 +201,15 @@ def measure_slanted_edge_mtf(
         mx.clear_cache()
 
         t_vis_accum += densitometer.visual_transmittance(cmy_np).astype(np.float64)
-        t_cmy_accum += np.exp(neg_ln10 * cmy_np.astype(np.float64))
+        t_cmy_accum += densitometer.status_transmittance(
+            cmy_np, status=hd.densitometry_mode
+        ).astype(np.float64)
 
     del actinic_opt, dev_act, iodide_inh
     mx.clear_cache()
 
     d_vis_img = -np.log10(np.maximum(t_vis_accum / float(n_real), 1e-8))
-    d_min_vec = np.array(stock.d_min_rgb, dtype=np.float64)[None, None, :]
-    d_cmy_img = -np.log10(np.maximum(t_cmy_accum / float(n_real), 1e-8)) + d_min_vec
+    d_cmy_img = -np.log10(np.maximum(t_cmy_accum / float(n_real), 1e-8))
 
     freqs_cymm = np.arange(1.0, 121.0, 1.0, dtype=np.float64)
     lh_arr = np.asarray(hd.log10_h, dtype=np.float64)

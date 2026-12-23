@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
 import mlx.core as mx
 import numpy as np
-from scipy.optimize import brentq
+from scipy.optimize import brentq, minimize
 from scipy.special import exp1, pdtr
 
-from src.utils.stocks import CrystalSpec, FilmStock, LayerCrystalSpec
+from src.physics.chemistry import uniform_first_developer_activity
+from src.physics.lightbox import LightboxTables, build_spectral_densitometer
+from src.utils.stocks import CrystalSpec, CrystalSublayer, FilmStock, LayerCrystalSpec
 
 _LN10 = math.log(10.0)
 _LOG2E = 1.0 / math.log(2.0)
@@ -162,6 +164,9 @@ def _fast_norm_inv_np(u: np.ndarray) -> np.ndarray:
     return np.clip(num / den, -2.4, 2.4)
 
 
+_CALIBRATION_Z_VALS = _fast_norm_inv_np((np.arange(512, dtype=np.float64) + 0.5) / 512.0)
+
+
 def _build_poisson_cdf_tables(
     lambdas: tuple[float, float, float],
 ) -> tuple[tuple[int, int, int], mx.array]:
@@ -236,32 +241,54 @@ def _pack_kernel_tables(
     )
 
 
+def _layer_campbell_areas(
+    layer: LayerCrystalSpec, cryst: CrystalSpec
+) -> tuple[float, np.ndarray, np.ndarray]:
+    """Compute areal crystal density and base log-normal crystal/dye-cloud area quadrature grids."""
+    rho_c = layer.crystals_per_cell / (cryst.cell_size_um**2)
+    base_r_z = layer.mean_radius_um * np.exp(layer.lognormal_sigma * _CALIBRATION_Z_VALS)
+    base_crystal_area = math.pi * (base_r_z**2)
+    base_cloud_area = 2.0 * (cryst.dye_cloud_sigma_multiplier**2) * base_crystal_area
+    return rho_c, base_crystal_area, base_cloud_area
+
+
+def _layer_campbell_density(
+    exposures: np.ndarray,
+    layer: LayerCrystalSpec,
+    cryst: CrystalSpec,
+    dye_w: float,
+    base_sens: float,
+) -> np.ndarray:
+    """Evaluate exact Campbell transmittance-averaged net optical density for one RGB layer."""
+    rho_c, base_crystal_area, base_cloud_area = _layer_campbell_areas(layer, cryst)
+    threshold = max(1, cryst.photon_threshold)
+    exp_col = np.asarray(exposures, dtype=np.float64)[:, None]
+    total = np.zeros(exp_col.shape[0], dtype=np.float64)
+    for sub in cryst.sublayers:
+        rf2 = sub.radius_factor**2
+        tier_ein = _ein_cut(_LN10 * dye_w * sub.radius_factor)
+        mu = exp_col * (base_sens * sub.sensitivity_factor * rf2) * base_crystal_area[None, :]
+        surv = pdtr(threshold - 1, np.maximum(mu, 0.0))
+        total += sub.weight * rf2 * np.mean(surv * base_cloud_area[None, :], axis=1) * tier_ein
+    return (rho_c / _LN10) * total
+
+
 def _solve_channel_calibration(
     layer: LayerCrystalSpec,
     cryst: CrystalSpec,
     net_dmax: float,
-    z_vals: np.ndarray,
 ) -> tuple[float, float]:
     """Solve `(dye_weight, base_sensitivity)` for one RGB layer via Campbell's theorem."""
-    rho_c = layer.crystals_per_cell / (cryst.cell_size_um**2)
+    rho_c, base_crystal_area, base_cloud_area = _layer_campbell_areas(layer, cryst)
+    mean_base_cloud = float(np.mean(base_cloud_area))
     threshold = max(1, cryst.photon_threshold)
-
-    sub_cloud_areas: list[np.ndarray] = []
-    sub_crystal_areas: list[np.ndarray] = []
-    sub_mean_cloud_areas: list[float] = []
-    for sub in cryst.sublayers:
-        r_z = layer.mean_radius_um * sub.radius_factor * np.exp(layer.lognormal_sigma * z_vals)
-        cloud_area_z = 2.0 * math.pi * ((cryst.dye_cloud_sigma_multiplier * r_z) ** 2)
-        sub_cloud_areas.append(cloud_area_z)
-        sub_crystal_areas.append(math.pi * (r_z**2))
-        sub_mean_cloud_areas.append(float(np.mean(cloud_area_z)))
 
     def _dmax_density(weight: float) -> float:
         total = sum(
-            sub.weight * sub_mean_cloud_areas[idx] * _ein_cut(_LN10 * weight * sub.radius_factor)
-            for idx, sub in enumerate(cryst.sublayers)
+            sub.weight * (sub.radius_factor**2) * _ein_cut(_LN10 * weight * sub.radius_factor)
+            for sub in cryst.sublayers
         )
-        return (rho_c / _LN10) * total
+        return (rho_c / _LN10) * mean_base_cloud * total
 
     dye_weight = _solve_monotone_root(_dmax_density, net_dmax, 1e-4, 10.0)
     tier_eins = tuple(_ein_cut(_LN10 * dye_weight * sub.radius_factor) for sub in cryst.sublayers)
@@ -270,9 +297,10 @@ def _solve_channel_calibration(
         eta = math.exp(log_eta)
         total = 0.0
         for idx, sub in enumerate(cryst.sublayers):
-            mu = eta * sub.sensitivity_factor * sub_crystal_areas[idx] * 0.18
+            rf2 = sub.radius_factor**2
+            mu = eta * sub.sensitivity_factor * rf2 * base_crystal_area * 0.18
             surv = pdtr(threshold - 1, np.maximum(mu, 0.0))
-            total += sub.weight * float(np.mean(surv * sub_cloud_areas[idx])) * tier_eins[idx]
+            total += sub.weight * rf2 * float(np.mean(surv * base_cloud_area)) * tier_eins[idx]
         return (rho_c / _LN10) * total
 
     mean_area = max(math.pi * (layer.mean_radius_um**2), 1e-4)
@@ -293,16 +321,15 @@ def calibrate_stock_crystals(stock: FilmStock) -> CalibratedCrystalParams:
 
     Solves the exact infinite-emulsion transmittance-averaged optical density equations at E=0
     (net `D_max`) and E=0.18 (`midgray_density_target`) in float64 quadrature, completely
-    decoupled from `pixel_pitch_um`, `samples_per_pixel`, patch size, and random seed.
+    decoupled from `pixel_pitch_um`, `samples_per_pixel`, patch size, and random seed. Camera
+    metering normalizes E=0.18 (0 EV) to `midgray_density_target`, while physical lux-second
+    film-speed offsets (e.g., ISO 50 vs. ISO 100) live in
+    `stock.characteristic_curves.midgray_log10_h`.
     """
     net_dmax = max(stock.d_max_target - float(np.mean(stock.d_min_rgb)), 1.5)
     cryst = stock.crystals
-    u_grid = (np.arange(512, dtype=np.float64) + 0.5) / 512.0
-    z_vals = _fast_norm_inv_np(u_grid)
 
-    solved = [
-        _solve_channel_calibration(layer, cryst, net_dmax, z_vals) for layer in cryst.layers_rgb
-    ]
+    solved = [_solve_channel_calibration(layer, cryst, net_dmax) for layer in cryst.layers_rgb]
     final_dye_w = (float(solved[0][0]), float(solved[1][0]), float(solved[2][0]))
     final_sens = (float(solved[0][1]), float(solved[1][1]), float(solved[2][1]))
     lp, tp, cdf, pcdf, ein_lut, y_max = _pack_kernel_tables(stock, final_dye_w, final_sens)
@@ -321,6 +348,151 @@ def calibrate_stock_crystals(stock: FilmStock) -> CalibratedCrystalParams:
         ein_inv_lut_mx=ein_lut,
         ein_inv_y_max=y_max,
         estimated_crystals_35mm=total_crystals,
+    )
+
+
+@dataclass(frozen=True)
+class CrystalSublayerFitResult:
+    """Result of fitting crystal speed sub-layers to digitized manufacturer H&D curves."""
+
+    sublayers: tuple[CrystalSublayer, ...]
+    d_max_target: float
+    midgray_log10_h: float
+    rms_od_rgb: tuple[float, float, float]
+    max_abs_od_rgb: tuple[float, float, float]
+
+
+def _predict_analytic_hd_cmy(
+    exposures: np.ndarray,
+    stock: FilmStock,
+    sublayers: tuple[CrystalSublayer, ...],
+    net_dmax: float,
+) -> np.ndarray:
+    """Predict infinite-emulsion net CMY densities across 1D neutral exposures with 0D chemistry."""
+    exp_arr = np.asarray(exposures, dtype=np.float64).reshape(-1)
+    active_cryst = replace(stock.crystals, sublayers=sublayers)
+    active_stock = replace(stock, crystals=active_cryst)
+
+    solved = [
+        _solve_channel_calibration(layer, active_cryst, net_dmax)
+        for layer in active_cryst.layers_rgb
+    ]
+    base_sens_rgb = (float(solved[0][1]), float(solved[1][1]), float(solved[2][1]))
+    eff_exposures = exp_arr * uniform_first_developer_activity(exp_arr, active_stock, base_sens_rgb)
+
+    return np.column_stack(
+        [
+            _layer_campbell_density(eff_exposures, layer, active_cryst, dye_w, base_sens)
+            for layer, (dye_w, base_sens) in zip(active_cryst.layers_rgb, solved, strict=True)
+        ]
+    )
+
+
+def fit_stock_sublayers_to_datasheet(
+    stock: FilmStock,
+    lightbox_tables: LightboxTables,
+    *,
+    maxiter: int = 800,
+) -> CrystalSublayerFitResult:
+    """Fit crystal speed sub-layer parameters to `stock.characteristic_curves` via Nelder-Mead.
+
+    Optimizes sub-layer weights, relative speed sensitivities, physical `midgray_log10_h`, and
+    `net_dmax` against ISO 5-3 spectral densitometry over `0.30 <= D <= 3.00` (with a `0.1`
+    `D_max` anchor weight) while keeping `midgray_density_target` and `radius_factor` anchored to
+    preserve ISO 10508 granularity and neutrality.
+    """
+    cc = stock.characteristic_curves
+    if cc is None:
+        raise ValueError(f"Stock '{stock.key}' has no digitized characteristic_curves to fit")
+    if len(stock.crystals.sublayers) != 3:
+        n_subs = len(stock.crystals.sublayers)
+        raise ValueError(f"fit_stock_sublayers_to_datasheet expects 3 sublayers, got {n_subs}")
+
+    densitometer = build_spectral_densitometer(stock, lightbox_tables)
+    lh_ds = np.asarray(cc.log10_h, dtype=np.float64)
+    d_ds = np.column_stack([np.asarray(ch, dtype=np.float64) for ch in cc.density_rgb])
+    active_mask = (d_ds >= 0.30) & (d_ds <= 3.00)
+    dmax_ref = np.max(d_ds, axis=0)
+    mean_dmin = float(np.mean(stock.d_min_rgb))
+
+    slow0, med0, fast0 = stock.crystals.sublayers
+    x0 = np.array(
+        [
+            slow0.weight,
+            fast0.weight,
+            math.log(max(slow0.sensitivity_factor, 0.05)),
+            math.log(max(fast0.sensitivity_factor, 1.10)),
+            cc.midgray_log10_h,
+            max(stock.d_max_target - mean_dmin, 1.5),
+        ],
+        dtype=np.float64,
+    )
+
+    def _unpack(
+        params: np.ndarray,
+    ) -> tuple[tuple[CrystalSublayer, ...], float, float] | None:
+        w_slow, w_fast = float(params[0]), float(params[1])
+        w_med = 1.0 - w_slow - w_fast
+        sf_slow, sf_fast = math.exp(float(params[2])), math.exp(float(params[3]))
+        midgray_lh, cand_net_dmax = float(params[4]), float(params[5])
+        if not (
+            w_slow >= 0.05
+            and w_fast >= 0.05
+            and w_med >= 0.05
+            and 0.05 <= sf_slow <= 0.90
+            and 1.10 <= sf_fast <= 12.0
+            and (lh_ds[0] + 0.1) <= midgray_lh <= (lh_ds[-1] - 0.1)
+            and 1.8 <= cand_net_dmax <= 4.5
+        ):
+            return None
+        cand_subs = (
+            CrystalSublayer(slow0.name, w_slow, slow0.radius_factor, sf_slow),
+            CrystalSublayer(med0.name, w_med, 1.0, 1.0),
+            CrystalSublayer(fast0.name, w_fast, fast0.radius_factor, sf_fast),
+        )
+        return cand_subs, midgray_lh, cand_net_dmax
+
+    def _predict_status_density(
+        subs: tuple[CrystalSublayer, ...], midgray_lh: float, cand_net_dmax: float
+    ) -> np.ndarray:
+        exposures = 0.18 * np.power(10.0, lh_ds - midgray_lh)
+        cmy_net = _predict_analytic_hd_cmy(exposures, stock, subs, cand_net_dmax)
+        return densitometer.status_density(cmy_net, status=cc.densitometry)
+
+    def _objective(params: np.ndarray) -> float:
+        unpacked = _unpack(params)
+        if unpacked is None:
+            return 1e6
+        cand_subs, midgray_lh, cand_net_dmax = unpacked
+        d_pred = _predict_status_density(cand_subs, midgray_lh, cand_net_dmax)
+        curve_mse = float(np.mean((d_pred[active_mask] - d_ds[active_mask]) ** 2))
+        dmax_pred = densitometer.status_density(
+            np.full((1, 3), cand_net_dmax, dtype=np.float64), status=cc.densitometry
+        )[0]
+        dmax_mse = float(np.mean((dmax_pred - dmax_ref) ** 2))
+        return curve_mse + 0.1 * dmax_mse
+
+    res = minimize(
+        _objective,
+        x0,
+        method="Nelder-Mead",
+        options={"maxiter": int(maxiter), "xatol": 1e-4, "fatol": 1e-6},
+    )
+    unpacked = _unpack(res.x) or _unpack(x0)
+    assert unpacked is not None
+    best_subs, best_midgray_lh, best_net_dmax = unpacked
+    d_pred = _predict_status_density(best_subs, best_midgray_lh, best_net_dmax)
+
+    ch_diffs = [d_pred[active_mask[:, ch], ch] - d_ds[active_mask[:, ch], ch] for ch in range(3)]
+    rms_rgb = tuple(float(np.sqrt(np.mean(d * d))) if d.size else 0.0 for d in ch_diffs)
+    max_rgb = tuple(float(np.max(np.abs(d))) if d.size else 0.0 for d in ch_diffs)
+
+    return CrystalSublayerFitResult(
+        sublayers=best_subs,
+        d_max_target=float(best_net_dmax + mean_dmin),
+        midgray_log10_h=float(best_midgray_lh),
+        rms_od_rgb=(rms_rgb[0], rms_rgb[1], rms_rgb[2]),
+        max_abs_od_rgb=(max_rgb[0], max_rgb[1], max_rgb[2]),
     )
 
 

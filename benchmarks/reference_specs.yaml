@@ -4,19 +4,19 @@
 datasheets:
   provia_100f:
     ref: "AF3-036E"
-    d_min: 0.11
-    d_max: 3.55
+    d_min: 0.09
+    d_max: 3.35
     rms_granularity: 8
-    gamma_low: 1.65
-    gamma_high: 2.00
+    gamma_low: 1.50
+    gamma_high: 1.75
     mtf_50_cymm: 50.0
   velvia_50:
     ref: "AF3-0221E2"
-    d_min: 0.12
-    d_max: 3.80
+    d_min: 0.15
+    d_max: 3.62
     rms_granularity: 9
-    gamma_low: 2.00
-    gamma_high: 2.45
+    gamma_low: 1.50
+    gamma_high: 1.85
     mtf_50_cymm: 60.0
 
 # Canonical Macbeth ColorChecker 24 patch names matching COLORCHECKER_24_LINEAR_SRGB order

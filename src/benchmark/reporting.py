@@ -20,6 +20,12 @@ _SVG_PAD_L, _SVG_PAD_R, _SVG_PAD_T, _SVG_PAD_B = 58, 24, 48, 52
 _SVG_PLOT_W = _SVG_PANEL_W - _SVG_PAD_L - _SVG_PAD_R
 _SVG_PLOT_H = _SVG_PANEL_H - _SVG_PAD_T - _SVG_PAD_B
 
+_DENSITOMETRY_LABELS: dict[str, str] = {
+    "status_a": "Status A",
+    "status_m": "Status M",
+    "visual": "Visual",
+}
+
 
 def format_markdown_report(
     suite: BenchmarkSuiteReport,
@@ -64,6 +70,12 @@ def format_markdown_report(
         n_hd = len(r.hd.log10_h)
         hd_lo = r.hd.log10_h[0] if n_hd else -3.0
         hd_hi = r.hd.log10_h[-1] if n_hd else 1.5
+        dens_label = _DENSITOMETRY_LABELS.get(r.hd.densitometry_mode, r.hd.densitometry_mode)
+        anchor_note = (
+            f" | **Physical 18% gray anchor:** `{r.hd.midgray_log10_h:+.3f} log10 H (lux·s)`"
+            if r.hd.midgray_log10_h is not None
+            else ""
+        )
         lines.extend(
             [
                 "",
@@ -77,6 +89,8 @@ def format_markdown_report(
                     f"### A. Per-Channel H&D Characteristic Curves "
                     f"({n_hd} Steps, {hd_lo:+.1f} to {hd_hi:+.1f} log10 H)"
                 ),
+                "",
+                f"- **Densitometry:** `{dens_label}`{anchor_note}",
                 "",
                 "| Channel | D_min | Mid-Gray (0 EV) | D_max | Mid-Scale Gamma | Notes |",
                 "| :--- | ---: | ---: | ---: | ---: | :--- |",
@@ -103,6 +117,40 @@ def format_markdown_report(
                     f"{r.hd.midgray_density_cmy[2]:.3f} | {r.hd.d_max_cmy[2]:.3f} | "
                     f"{r.hd.gamma_midscale_cmy[2]:.3f} | {gamma_note} |"
                 ),
+            ]
+        )
+        if r.hd.datasheet_fit is not None:
+            fit = r.hd.datasheet_fit
+            lines.extend(
+                [
+                    "",
+                    f"#### Datasheet H&D Curve Tracking (`D = 0.3–3.0`, {dens_label})",
+                    "",
+                    (
+                        f"- **Reference:** {fit.source} | "
+                        f"**Overall RMS / Max:** **{fit.overall_rms_od:.3f} / "
+                        f"{fit.overall_max_abs_od:.3f} OD**"
+                    ),
+                    "",
+                    (
+                        "| Channel | Overall RMS / Max | Toe (0.3–0.8) | Mid-scale (0.8–2.0) | "
+                        "Shoulder (2.0–3.0) | D_max (Meas / Ref) |"
+                    ),
+                    "| :--- | ---: | ---: | ---: | ---: | ---: |",
+                ]
+            )
+            for ch_audit in fit.channels:
+                lines.append(
+                    f"| {ch_audit.channel.capitalize()} | "
+                    f"{ch_audit.overall.rms_od:.3f} / {ch_audit.overall.max_abs_od:.3f} | "
+                    f"{ch_audit.toe.rms_od:.3f} / {ch_audit.toe.max_abs_od:.3f} | "
+                    f"{ch_audit.midscale.rms_od:.3f} / {ch_audit.midscale.max_abs_od:.3f} | "
+                    f"{ch_audit.shoulder.rms_od:.3f} / {ch_audit.shoulder.max_abs_od:.3f} | "
+                    f"{ch_audit.d_max_measured:.2f} / {ch_audit.d_max_datasheet:.2f} |"
+                )
+
+        lines.extend(
+            [
                 "",
                 "### B. ISO 10508 Diffuse RMS Granularity & Selwyn Format Scaling",
                 "",
@@ -515,17 +563,40 @@ def render_hd_curves_svg(suite: BenchmarkSuiteReport) -> str:
                 f'points="{_svg_polyline(xs, ys)}" />'
             )
 
+        legend_items: list[tuple[str, str, str]] = [
+            ("#dc2626", "Cyan (R layer)", ""),
+            ("#16a34a", "Magenta (G layer)", ""),
+            ("#2563eb", "Yellow (B layer)", ""),
+            ("#111827", "Visual (V)", ' stroke-dasharray="4,2"'),
+        ]
+        legend_w = 112
+        if report.hd.datasheet_fit is not None:
+            fit = report.hd.datasheet_fit
+            for ch_vals, color in zip(
+                fit.datasheet_density_rgb, ("#dc2626", "#16a34a", "#2563eb"), strict=True
+            ):
+                pts = [
+                    (lh - fit.midgray_log10_h, d)
+                    for lh, d in zip(fit.datasheet_log10_h, ch_vals, strict=True)
+                    if x_min - 1e-9 <= (lh - fit.midgray_log10_h) <= x_max + 1e-9
+                ]
+                if len(pts) >= 2:
+                    ds_xs = [map_x(p[0]) for p in pts]
+                    ds_ys = [map_y(p[1]) for p in pts]
+                    svg.append(
+                        f'<polyline fill="none" stroke="{color}" stroke-width="1.2" '
+                        f'stroke-dasharray="2,3" opacity="0.75" '
+                        f'points="{_svg_polyline(ds_xs, ds_ys)}" />'
+                    )
+            legend_items.append(("#4b5563", "Datasheet (dotted)", ' stroke-dasharray="2,3"'))
+            legend_w = 122
+
         _svg_legend(
             svg,
-            lx=px0 + _SVG_PLOT_W - 112,
+            lx=px0 + _SVG_PLOT_W - legend_w,
             ly=py0 + 16,
-            width=112,
-            items=[
-                ("#dc2626", "Cyan (R layer)", ""),
-                ("#16a34a", "Magenta (G layer)", ""),
-                ("#2563eb", "Yellow (B layer)", ""),
-                ("#111827", "Visual (V)", ' stroke-dasharray="4,2"'),
-            ],
+            width=legend_w,
+            items=legend_items,
         )
 
     svg.append("</svg>")

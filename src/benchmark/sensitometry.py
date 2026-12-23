@@ -12,13 +12,20 @@ from src.benchmark.specs import (
     DensityGranularityPoint,
     FormatSelwynResult,
     GranularityResult,
+    HDChannelFitAudit,
     HDCharacteristicResult,
+    HDDatasheetFitResult,
+    HDRegionError,
 )
 from src.physics.chemistry import AgitationMode, solve_e6_first_developer_chemistry
 from src.physics.crystals import CalibratedCrystalParams, simulate_crystals_and_dye_clouds
-from src.physics.lightbox import LightboxTables, build_spectral_densitometer
+from src.physics.lightbox import (
+    LightboxTables,
+    build_spectral_densitometer,
+    default_densitometry_for_process,
+)
 from src.physics.spectral import SpectralTables, apply_actinic_spectral_lut
-from src.utils.stocks import FILM_FORMATS_MM, FilmStock
+from src.utils.stocks import FILM_FORMATS_MM, CharacteristicCurvesSpec, FilmStock
 
 # Reference 18% middle-gray linear scene exposure anchored to log10_h = 0.0 (0 EV)
 MIDGRAY_EXPOSURE = 0.18
@@ -73,6 +80,69 @@ def invert_hd_density_to_exposure(
     return MIDGRAY_EXPOSURE * np.power(10.0, log10_h_eff)
 
 
+def _region_error(pred: np.ndarray, ref: np.ndarray, mask: np.ndarray) -> HDRegionError:
+    """Compute RMS and peak absolute density error over a boolean region mask."""
+    count = int(np.sum(mask))
+    if count == 0:
+        return HDRegionError(rms_od=0.0, max_abs_od=0.0, n_points=0)
+    diff = pred[mask] - ref[mask]
+    return HDRegionError(
+        rms_od=float(np.sqrt(np.mean(diff * diff))),
+        max_abs_od=float(np.max(np.abs(diff))),
+        n_points=count,
+    )
+
+
+def _evaluate_hd_datasheet_fit(
+    log10_h: np.ndarray,
+    cmy_total: np.ndarray,
+    cc: CharacteristicCurvesSpec,
+) -> HDDatasheetFitResult:
+    """Evaluate measured R/G/B H&D curves against digitized datasheet points across tone regions."""
+    lh_rel = np.asarray(cc.log10_h, dtype=np.float64) - float(cc.midgray_log10_h)
+    in_span = (lh_rel >= float(log10_h[0]) - 1e-9) & (lh_rel <= float(log10_h[-1]) + 1e-9)
+
+    d_ref = np.column_stack([np.asarray(ch, dtype=np.float64) for ch in cc.density_rgb])
+    d_meas = np.column_stack([np.interp(lh_rel, log10_h, cmy_total[:, ch]) for ch in range(3)])
+    overall_mask = in_span[:, None] & (d_ref >= 0.30) & (d_ref <= 3.00)
+    pooled = _region_error(d_meas, d_ref, overall_mask)
+
+    audits = tuple(
+        HDChannelFitAudit(
+            channel=ch_name,
+            overall=_region_error(d_meas[:, ch], d_ref[:, ch], overall_mask[:, ch]),
+            toe=_region_error(
+                d_meas[:, ch],
+                d_ref[:, ch],
+                in_span & (d_ref[:, ch] >= 0.30) & (d_ref[:, ch] < 0.80),
+            ),
+            midscale=_region_error(
+                d_meas[:, ch],
+                d_ref[:, ch],
+                in_span & (d_ref[:, ch] >= 0.80) & (d_ref[:, ch] < 2.00),
+            ),
+            shoulder=_region_error(
+                d_meas[:, ch],
+                d_ref[:, ch],
+                in_span & (d_ref[:, ch] >= 2.00) & (d_ref[:, ch] <= 3.00),
+            ),
+            d_max_measured=float(np.max(cmy_total[:, ch])),
+            d_max_datasheet=float(np.max(d_ref[:, ch])),
+        )
+        for ch, ch_name in ((0, "red"), (1, "green"), (2, "blue"))
+    )
+
+    return HDDatasheetFitResult(
+        source=cc.source,
+        midgray_log10_h=float(cc.midgray_log10_h),
+        channels=(audits[0], audits[1], audits[2]),
+        overall_rms_od=pooled.rms_od,
+        overall_max_abs_od=pooled.max_abs_od,
+        datasheet_log10_h=cc.log10_h,
+        datasheet_density_rgb=cc.density_rgb,
+    )
+
+
 def measure_hd_curve(
     stock: FilmStock,
     tables: SpectralTables,
@@ -90,10 +160,17 @@ def measure_hd_curve(
     """Expose a 41-step virtual sensitometer wedge and measure per-channel and visual H&D curves.
 
     Evaluates each step under uniform Stage 1 spectral upsampling and isolated Stage 3 chemistry
-    (no inter-step edge bleed), then batches all steps into one Metal crystal dispatch at 35mm
-    pitch (`5.76 um/px`).
+    (no inter-step edge bleed), batches all steps into one Metal crystal dispatch at 35mm pitch
+    (`5.76 um/px`), and evaluates per-channel density through process-appropriate ISO 5-3 spectral
+    densitometry (Status A for E-6/RA-4, Status M for C-41, or visual for B&W). Relative `log10_h`
+    (0 = camera-metered 18% gray `E = 0.18`) maps to physical lux-seconds via
+    `log10_H_phys = midgray_log10_h + log10_h` when `stock.characteristic_curves` is defined.
     """
     densitometer = build_spectral_densitometer(stock, lightbox_tables)
+    cc = stock.characteristic_curves
+    densitometry = (
+        cc.densitometry if cc is not None else default_densitometry_for_process(stock.process)
+    )
     log10_h = np.linspace(log10_h_min, log10_h_max, n_steps, dtype=np.float64)
     exposures = MIDGRAY_EXPOSURE * np.power(10.0, log10_h)
     ev_relative = log10_h / LOG10_2
@@ -136,8 +213,6 @@ def measure_hd_curve(
     mx.clear_cache()
 
     margin = max(2, patch_px // 8)
-    d_min_rgb = np.array(stock.d_min_rgb, dtype=np.float64)
-    neg_ln10 = -math.log(10.0)
     cmy_total = np.empty((n_steps, 3), dtype=np.float64)
     vis_density = np.empty(n_steps, dtype=np.float64)
 
@@ -145,14 +220,17 @@ def measure_hd_curve(
         x0 = idx * patch_px + margin
         x1 = (idx + 1) * patch_px - margin
         patch_net = cmy_net_strip[margin : patch_px - margin, x0:x1, :]
-        mean_t_cmy = np.mean(
-            np.exp(neg_ln10 * patch_net.astype(np.float64)),
-            axis=(0, 1),
-            dtype=np.float64,
-        )
-        cmy_total[idx] = -np.log10(np.maximum(mean_t_cmy, 1e-8)) + d_min_rgb
         mean_t_vis = float(np.mean(densitometer.visual_transmittance(patch_net), dtype=np.float64))
         vis_density[idx] = -math.log10(max(mean_t_vis, 1e-8))
+        if densitometry == "visual":
+            cmy_total[idx] = vis_density[idx]
+        else:
+            mean_t_status = np.mean(
+                densitometer.status_transmittance(patch_net, status=densitometry),
+                axis=(0, 1),
+                dtype=np.float64,
+            )
+            cmy_total[idx] = -np.log10(np.maximum(mean_t_status, 1e-8))
 
     d_c, d_m, d_y = cmy_total[:, 0], cmy_total[:, 1], cmy_total[:, 2]
 
@@ -186,6 +264,13 @@ def measure_hd_curve(
     lh_net_d1 = _log_h_at_density(log10_h, vis_density, densitometer.d_min_visual + 1.00)
     exposure_at_net_d1 = float(MIDGRAY_EXPOSURE * (10.0**lh_net_d1))
 
+    datasheet_fit = (
+        _evaluate_hd_datasheet_fit(log10_h, cmy_total, cc)
+        if (cc is not None and push_stops == 0.0)
+        else None
+    )
+    midgray_lh = float(cc.midgray_log10_h) if cc is not None else None
+
     return HDCharacteristicResult(
         log10_h=tuple(float(v) for v in log10_h),
         exposure_linear=tuple(float(v) for v in exposures),
@@ -208,6 +293,9 @@ def measure_hd_curve(
         log10_h_at_d25=lh_d25,
         max_channel_mismatch_od=max_mismatch,
         exposure_at_net_d1=exposure_at_net_d1,
+        densitometry_mode=densitometry,
+        midgray_log10_h=midgray_lh,
+        datasheet_fit=datasheet_fit,
     )
 
 

@@ -5,11 +5,23 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 
 DEFAULT_SPECTRAL_WAVELENGTHS_NM: tuple[float, ...] = tuple(float(wl) for wl in range(380, 740, 10))
+
+DensitometryMode = Literal["status_a", "status_m", "visual"]
+VALID_DENSITOMETRY_MODES: tuple[DensitometryMode, ...] = ("status_a", "status_m", "visual")
+
+
+def validate_densitometry_mode(mode: DensitometryMode | str) -> DensitometryMode:
+    """Validate a spectral densitometry mode against `VALID_DENSITOMETRY_MODES`."""
+    if mode not in VALID_DENSITOMETRY_MODES:
+        valid = ", ".join(VALID_DENSITOMETRY_MODES)
+        raise ValueError(f"Unknown densitometry mode '{mode}'. Choose from: {valid}")
+    return mode  # type: ignore[return-value]
+
 
 FILM_FORMATS_MM: dict[str, tuple[float, float]] = {
     "35mm": (36.0, 24.0),
@@ -105,6 +117,17 @@ class CrystalSpec:
 
 
 @dataclass(frozen=True)
+class CharacteristicCurvesSpec:
+    """Digitized manufacturer H&D characteristic curves (density vs. log10 H in lux-seconds)."""
+
+    densitometry: DensitometryMode
+    log10_h: tuple[float, ...]
+    density_rgb: tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...]]
+    midgray_log10_h: float
+    source: str = ""
+
+
+@dataclass(frozen=True)
 class FilmStock:
     """Complete physical datasheet specification for a photographic film stock."""
 
@@ -127,6 +150,7 @@ class FilmStock:
     viewing_flare: float
     d_min_wavelengths_nm: tuple[float, ...] | None = None
     d_min_spectrum: tuple[float, ...] | None = None
+    characteristic_curves: CharacteristicCurvesSpec | None = None
 
 
 def default_stocks_dir() -> Path:
@@ -150,10 +174,11 @@ def _parse_tabulated_curve(
     label: str,
     non_negative: bool = False,
     require_positive_peak: bool = False,
+    x_name: str = "wavelengths",
 ) -> tuple[tuple[float, ...], tuple[float, ...]]:
-    """Validate and normalize a tabulated wavelength/value spectral curve from YAML.
+    """Validate and normalize a tabulated 1D curve from stock YAML.
 
-    Ensures finite strictly increasing wavelengths matching the value length, defaulting to
+    Ensures finite strictly increasing x-axis samples matching the value length, defaulting to
     the standard 36-band `380-730 nm` grid when `raw_wavelengths` is omitted for 36 samples.
     """
     values = tuple(float(v) for v in raw_values)
@@ -180,12 +205,12 @@ def _parse_tabulated_curve(
         if len(wavelengths) != len(values):
             raise ValueError(
                 f"Tabulated curve '{label}' length mismatch: "
-                f"{len(wavelengths)} wavelengths vs {len(values)} values"
+                f"{len(wavelengths)} {x_name} vs {len(values)} values"
             )
         if not all(math.isfinite(wl) for wl in wavelengths):
-            raise ValueError(f"Tabulated curve '{label}' contains non-finite wavelengths")
+            raise ValueError(f"Tabulated curve '{label}' contains non-finite {x_name}")
         if any(wavelengths[i] >= wavelengths[i + 1] for i in range(len(wavelengths) - 1)):
-            raise ValueError(f"Tabulated curve '{label}' wavelengths must be strictly increasing")
+            raise ValueError(f"Tabulated curve '{label}' {x_name} must be strictly increasing")
 
     return wavelengths, values
 
@@ -266,6 +291,38 @@ def _parse_dye(
     )
 
 
+def _parse_characteristic_curves(raw: dict[str, Any]) -> CharacteristicCurvesSpec:
+    """Validate and parse digitized R/G/B H&D characteristic curves from stock YAML."""
+    densitometry = validate_densitometry_mode(str(raw["densitometry"]).strip().lower())
+    raw_log10_h = raw["log10_h"]
+    log10_h: tuple[float, ...] = ()
+    channels: list[tuple[float, ...]] = []
+    for channel in ("red", "green", "blue"):
+        log10_h, vals = _parse_tabulated_curve(
+            raw[channel],
+            raw_log10_h,
+            label=f"characteristic_curves.{channel}",
+            non_negative=True,
+            x_name="log10_h",
+        )
+        channels.append(vals)
+
+    midgray_log10_h = float(raw["midgray_log10_h"])
+    if not math.isfinite(midgray_log10_h) or not (log10_h[0] <= midgray_log10_h <= log10_h[-1]):
+        raise ValueError(
+            f"characteristic_curves.midgray_log10_h ({midgray_log10_h}) must lie within "
+            f"[{log10_h[0]}, {log10_h[-1]}]"
+        )
+
+    return CharacteristicCurvesSpec(
+        densitometry=densitometry,
+        log10_h=log10_h,
+        density_rgb=(channels[0], channels[1], channels[2]),
+        midgray_log10_h=midgray_log10_h,
+        source=str(raw.get("source", "")),
+    )
+
+
 def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> FilmStock:
     """Load a FilmStock specification from a stock key (e.g. 'provia_100f') or YAML file path."""
     candidate = Path(name_or_path)
@@ -328,6 +385,12 @@ def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> Film
             non_negative=True,
         )
 
+    char_curves = (
+        _parse_characteristic_curves(data["characteristic_curves"])
+        if data.get("characteristic_curves") is not None
+        else None
+    )
+
     return FilmStock(
         key=yaml_path.stem,
         name=str(data["name"]),
@@ -383,4 +446,5 @@ def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> Film
         viewing_flare=float(light["viewing_flare"]),
         d_min_wavelengths_nm=d_min_wl,
         d_min_spectrum=d_min_spec,
+        characteristic_curves=char_curves,
     )

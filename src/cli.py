@@ -257,6 +257,9 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
                 f"dE={su.skin_foliage_heldout.pipeline_mean_delta_e2000:.2f}"
             )
         extra_note = ""
+        if r.hd.datasheet_fit is not None:
+            fit = r.hd.datasheet_fit
+            extra_note += f" HDfit={fit.overall_rms_od:.3f}/{fit.overall_max_abs_od:.3f}OD"
         if r.granularity.nps_coarse_to_fine_ratio > 0.0:
             extra_note += f" NPS={r.granularity.nps_coarse_to_fine_ratio:.1f}x"
         if r.halation is not None:

@@ -8,7 +8,7 @@ description: >-
   Daylight-balanced professional E-6 color reversal slide film (matches X-S20
   PROVIA / Standard). Features Micro-Fine-Grain AgBrI emulsions across 3 speed
   tiers per layer, faithful spectral reproduction, clean Dmin highlights, and
-  deep Dmax=3.55 shadows.
+  deep Dmax~3.35 (Status A) shadows.
 
 # Spectral sensitivity curves (380-730 nm @ 10 nm, 36 bands)
 # Digitized directly from Fujifilm AF3-036E Section 19 (log10 sensitivity at D=1.0 above D_min);
@@ -77,7 +77,7 @@ spectral_dyes:
     0.110, 0.109, 0.108, 0.107, 0.106, 0.106, 0.105, 0.105, 0.105,
     0.104, 0.104, 0.104, 0.104, 0.103, 0.103, 0.103, 0.103, 0.103
   ]
-  d_max_target: 3.55
+  d_max_target: 3.27
   yellow:
     peak_nm: 446.0
     sigma_short_nm: 30.0
@@ -145,10 +145,10 @@ crystals:
   photon_threshold: 4
   dye_cloud_sigma_multiplier: 1.70
   midgray_density_target: 0.72         # 18% reflectance -> T ~= 0.18 (sRGB ~118/255 middle gray)
-  sublayers:                           # Effective speeds (r^2 * s): 0.26x / 1.00x / 3.72x (~3.8 EV spread)
-    - { name: "slow",   weight: 0.32, radius_factor: 0.76, sensitivity_factor: 0.45 }
-    - { name: "medium", weight: 0.46, radius_factor: 1.00, sensitivity_factor: 1.00 }
-    - { name: "fast",   weight: 0.22, radius_factor: 1.30, sensitivity_factor: 2.20 }
+  sublayers:                           # Full-curve fit to AF3-036E Sec. 18 (Status A)
+    - { name: "slow",   weight: 0.419, radius_factor: 0.76, sensitivity_factor: 0.424 }
+    - { name: "medium", weight: 0.372, radius_factor: 1.00, sensitivity_factor: 1.000 }
+    - { name: "fast",   weight: 0.209, radius_factor: 1.30, sensitivity_factor: 2.604 }
   layers:
     red:   { crystals_per_cell: 15, mean_radius_um: 0.26, lognormal_sigma: 0.23 }
     green: { crystals_per_cell: 16, mean_radius_um: 0.24, lognormal_sigma: 0.22 }
@@ -157,4 +157,21 @@ crystals:
 # Direct-positive lightbox / slide scanner readout
 lightbox:
   illuminant: "D55"
-  viewing_flare: 0.0030                # 0.30% optical viewing flare lifts Dmax=3.55 naturally
+  viewing_flare: 0.0030                # 0.30% optical viewing flare lifts Dmax naturally
+
+# Digitized H&D characteristic curves from Fujifilm AF3-036E Section 18 (Status A, lux-seconds).
+# Note on film speed: `filmsim develop` consumes camera-metered linear scene radiance where
+# E = 0.18 (0 EV) represents an 18% gray card metered at box ISO 100. On the physical
+# sensitometric axis, log10_H = midgray_log10_h + log10(E / 0.18), preserving the exact 1 EV
+# (+0.301 log10 H) speed offset against ISO 50 Velvia 50.
+characteristic_curves:
+  densitometry: "status_a"
+  source: "Fujifilm AF3-036E Section 18 (Fuji FAD-30S, Status A)"
+  midgray_log10_h: -0.922
+  log10_h: [
+    -3.20, -3.00, -2.80, -2.60, -2.40, -2.20, -2.00, -1.80, -1.60, -1.40, -1.20,
+    -1.00, -0.80, -0.60, -0.40, -0.20,  0.00,  0.20,  0.40,  0.60,  0.80
+  ]
+  red:   [3.293, 3.291, 3.272, 3.231, 3.160, 3.024, 2.817, 2.437, 2.045, 1.672, 1.317, 0.985, 0.701, 0.466, 0.276, 0.168, 0.116, 0.090, 0.090, 0.090, 0.090]
+  green: [3.424, 3.424, 3.422, 3.399, 3.325, 3.194, 2.940, 2.504, 2.112, 1.672, 1.317, 0.985, 0.701, 0.466, 0.276, 0.168, 0.116, 0.090, 0.090, 0.090, 0.090]
+  blue:  [3.336, 3.336, 3.325, 3.285, 3.201, 3.049, 2.817, 2.437, 2.045, 1.672, 1.317, 0.985, 0.701, 0.466, 0.276, 0.168, 0.116, 0.090, 0.090, 0.090, 0.090]

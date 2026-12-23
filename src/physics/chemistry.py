@@ -10,7 +10,7 @@ from typing import Literal
 import mlx.core as mx
 import mlx.nn as nn
 import numpy as np
-from scipy.special import ive
+from scipy.special import ive, pdtr
 
 from src.utils.stocks import FilmStock
 
@@ -29,6 +29,8 @@ _AGITATION_PROFILES: dict[AgitationMode, tuple[float, float, float]] = {
 
 _DEV_ACTIVITY_MIN = 0.35
 _DEV_ACTIVITY_MAX = 1.15
+_DEV_NORM_MIN = 0.45
+_DEV_NORM_MAX = 1.35
 _INHIBITOR_DECAY_RATE = 0.55
 
 
@@ -272,6 +274,70 @@ def _compile_pde_step(
     return _step
 
 
+def _solve_uniform_ode(
+    exposures: np.ndarray,
+    stock: FilmStock,
+    base_sensitivities_rgb: tuple[float, float, float],
+    *,
+    dev_time_factor: float = 1.0,
+    exhaustion_scale: float = 1.0,
+    agitation_scale: float = 1.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Integrate the 0D uniform-field E-6 First-Developer ODE over 1D neutral exposures."""
+    exp_arr = np.asarray(exposures, dtype=np.float64).reshape(-1)
+    threshold = max(1, stock.crystals.photon_threshold)
+    demand_rgb = np.zeros((exp_arr.size, 3), dtype=np.float64)
+    for ch, layer in enumerate(stock.crystals.layers_rgb):
+        mean_area = math.pi * (layer.mean_radius_um**2)
+        base_s = float(base_sensitivities_rgb[ch])
+        for sub in stock.crystals.sublayers:
+            mu = exp_arr * base_s * mean_area * (sub.radius_factor**2) * sub.sensitivity_factor
+            demand_rgb[:, ch] += sub.weight * np.clip(
+                1.0 - pdtr(threshold - 1, np.maximum(mu, 0.0)), 0.0, 1.0
+            )
+
+    steps = stock.chemistry.diffusion_steps
+    if steps <= 0:
+        return (
+            np.ones(exp_arr.size, dtype=np.float64),
+            np.zeros((exp_arr.size, 3), dtype=np.float64),
+            demand_rgb,
+        )
+
+    dt = float(dev_time_factor) / float(steps)
+    exhaustion = float(stock.chemistry.exhaustion_strength) * float(exhaustion_scale)
+    agitation = float(stock.chemistry.agitation_rate) * float(agitation_scale)
+    iie_t = np.array(stock.chemistry.inter_image_matrix, dtype=np.float64).T
+
+    dev = np.ones(exp_arr.size, dtype=np.float64)
+    inh = np.zeros((exp_arr.size, 3), dtype=np.float64)
+    for _ in range(steps):
+        active_rate = demand_rgb * (dev[:, None] / (1.0 + inh))
+        mean_rate = np.mean(active_rate, axis=-1)
+        dev = np.clip(
+            dev + dt * (-exhaustion * mean_rate + agitation * (1.0 - dev)),
+            _DEV_ACTIVITY_MIN,
+            _DEV_ACTIVITY_MAX,
+        )
+        inh = np.maximum(inh + dt * (active_rate @ iie_t - _INHIBITOR_DECAY_RATE * inh), 0.0)
+    return dev, inh, demand_rgb
+
+
+def uniform_first_developer_activity(
+    exposures: np.ndarray,
+    stock: FilmStock,
+    base_sensitivities_rgb: tuple[float, float, float],
+) -> np.ndarray:
+    """Evaluate normalized 0D uniform-field E-6 First-Developer activity for neutral exposures."""
+    exp_arr = np.asarray(exposures, dtype=np.float64)
+    if stock.chemistry.diffusion_steps <= 0:
+        return np.ones(exp_arr.shape, dtype=np.float64)
+    exp_all = np.concatenate([exp_arr.reshape(-1), np.array([0.18], dtype=np.float64)])
+    dev, _, _ = _solve_uniform_ode(exp_all, stock, base_sensitivities_rgb)
+    d_eq = max(float(dev[-1]), _DEV_ACTIVITY_MIN)
+    return np.clip(dev[:-1] / d_eq, _DEV_NORM_MIN, _DEV_NORM_MAX).reshape(exp_arr.shape)
+
+
 def _uniform_midgray_equilibrium(
     stock: FilmStock,
     base_sensitivities_rgb: tuple[float, float, float],
@@ -281,50 +347,16 @@ def _uniform_midgray_equilibrium(
     exhaustion_scale: float = 1.0,
     agitation_scale: float = 1.0,
 ) -> tuple[float, np.ndarray, float]:
-    """Integrate the 0D First-Developer ODE at uniform 18% gray for finite-time normalization.
-
-    Matches the exact `diffusion_steps` and First-Dev bath horizon (`dev_time_factor`) of the 2D
-    PDE so a spatially uniform 18% neutral gray patch (at pushed mid-gray) produces
-    `dev_normalized == 1.0` and zero net inter-image inhibition, preserving crystal calibration
-    and achromatic neutrality across all agitation and push/pull regimes.
-    """
-    chemistry = stock.chemistry
-    demand = np.asarray(
-        _expected_first_dev_fraction(
-            mx.full((1, 1, 3), midgray_exposure, dtype=mx.float32), stock, base_sensitivities_rgb
-        ),
-        dtype=np.float64,
-    )[0, 0]
-    mean_demand_midgray = float(np.mean(demand))
-    if chemistry.diffusion_steps <= 0:
-        return 1.0, np.zeros(3, dtype=np.float64), mean_demand_midgray
-
-    time_step = float(dev_time_factor) / float(chemistry.diffusion_steps)
-    exhaustion = float(chemistry.exhaustion_strength) * float(exhaustion_scale)
-    agitation = float(chemistry.agitation_rate) * float(agitation_scale)
-    inter_image_matrix = np.array(chemistry.inter_image_matrix, dtype=np.float64).T
-
-    developer_activity = 1.0
-    iodide_inhibition = np.zeros(3, dtype=np.float64)
-    for _ in range(chemistry.diffusion_steps):
-        active_rate = demand * (developer_activity / (1.0 + iodide_inhibition))
-        mean_rate = float(np.mean(active_rate))
-        developer_activity = float(
-            np.clip(
-                developer_activity
-                + time_step * (-exhaustion * mean_rate + agitation * (1.0 - developer_activity)),
-                _DEV_ACTIVITY_MIN,
-                _DEV_ACTIVITY_MAX,
-            )
-        )
-        cross_release = active_rate @ inter_image_matrix
-        iodide_inhibition = np.maximum(
-            iodide_inhibition
-            + time_step * (cross_release - _INHIBITOR_DECAY_RATE * iodide_inhibition),
-            0.0,
-        )
-
-    return max(developer_activity, _DEV_ACTIVITY_MIN), iodide_inhibition, mean_demand_midgray
+    """Integrate the 0D First-Developer ODE at uniform 18% gray for finite-time normalization."""
+    dev, inh, demand = _solve_uniform_ode(
+        np.array([midgray_exposure], dtype=np.float64),
+        stock,
+        base_sensitivities_rgb,
+        dev_time_factor=dev_time_factor,
+        exhaustion_scale=exhaustion_scale,
+        agitation_scale=agitation_scale,
+    )
+    return max(float(dev[0]), _DEV_ACTIVITY_MIN), inh[0], float(np.mean(demand[0]))
 
 
 def solve_e6_first_developer_chemistry(
@@ -432,7 +464,9 @@ def solve_e6_first_developer_chemistry(
             agitation_scale=agitation_scale,
         )
     )
-    developer_normalized = mx.clip(developer_activity / midgray_dev_equilibrium, 0.45, 1.35)
+    developer_normalized = mx.clip(
+        developer_activity / midgray_dev_equilibrium, _DEV_NORM_MIN, _DEV_NORM_MAX
+    )
 
     # Push/pull First-Developer speed and induction-period contrast steepening (anchored at unity
     # at pushed 18% mid-gray so neutral gray speed tracks exact push_stops with zero color cast).

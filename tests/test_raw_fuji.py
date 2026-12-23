@@ -317,9 +317,7 @@ def test_uint16_tiff_srgb_icc_linearizes_while_untagged_stays_linear(tmp_path: P
     u16_mid = np.full((8, 8, 3), int(round(0.5 * 65535)), dtype=np.uint16)
 
     srgb_tif = tmp_path / "srgb_u16.tif"
-    tifffile.imwrite(
-        srgb_tif, u16_mid, photometric="rgb", iccprofile=get_icc_profile_bytes("srgb")
-    )
+    tifffile.imwrite(srgb_tif, u16_mid, photometric="rgb", iccprofile=get_icc_profile_bytes("srgb"))
     untagged_tif = tmp_path / "linear_u16.tif"
     tifffile.imwrite(untagged_tif, u16_mid, photometric="rgb")
 
