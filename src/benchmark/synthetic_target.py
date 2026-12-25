@@ -233,25 +233,16 @@ def run_synthetic_target_benchmark(
         Path(target_path) if target_path is not None else out_dir / "synthetic_test_target.tif"
     )
     written_target = write_synthetic_target_tiff(resolved_target, width=width, height=height)
+    scene = load_linear_scene(written_target)
+    cfg = DevelopConfig(
+        film_format="35mm",
+        samples_per_pixel=samples_per_pixel,
+        seed=seed,
+        render_microscope=False,
+    )
 
     results: list[SyntheticTargetStockResult] = []
     for stock_key in stock_names:
-        cfg = DevelopConfig(
-            stock_name=stock_key,
-            film_format="35mm",
-            samples_per_pixel=samples_per_pixel,
-            seed=seed,
-            render_microscope=False,
-            upsampler=str(upsampler),
-        )
-        scene = load_linear_scene(
-            written_target,
-            ev_compensation=cfg.ev_compensation,
-            wb_mode=cfg.wb_mode,
-            auto_exposure=cfg.auto_exposure,
-            max_dimension=cfg.max_dimension,
-            honor_fuji_dr=cfg.honor_fuji_dr,
-        )
         pipeline = E6Pipeline.from_stock(stock_key, upsampler=upsampler)
         result = pipeline.develop(scene.linear_rec2020, config=cfg, input_color_space="rec2020")
         written = save_developed_outputs(result, output_dir=out_dir, stem=scene.source_path.stem)

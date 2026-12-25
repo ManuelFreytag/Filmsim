@@ -56,6 +56,53 @@ def solve_uniform_chemistry(
     return dev_val, inh_val
 
 
+def develop_uniform_patch_strip(
+    actinic_patches: np.ndarray,
+    stock: FilmStock,
+    calibrated: CalibratedCrystalParams,
+    *,
+    patch_px: int,
+    samples_per_pixel: int,
+    seed: int,
+    origin_um: float,
+    pixel_pitch_um: float = 5.76,
+    push_stops: float = 0.0,
+    agitation: AgitationMode = "rotary",
+) -> mx.array:
+    """Develop `(N, 3)` uniform actinic patches with isolated Stage 3 chemistry into Stage 4 CMY."""
+    n_patches = actinic_patches.shape[0]
+    exp_strip = np.empty((patch_px, n_patches * patch_px, 3), dtype=np.float32)
+    dev_strip = np.empty((patch_px, n_patches * patch_px), dtype=np.float32)
+    inh_strip = np.empty((patch_px, n_patches * patch_px, 3), dtype=np.float32)
+
+    for idx in range(n_patches):
+        dev_val, inh_val = solve_uniform_chemistry(
+            actinic_patches[idx],
+            stock,
+            calibrated.base_sensitivities_rgb,
+            pixel_pitch_um=pixel_pitch_um,
+            push_stops=push_stops,
+            agitation=agitation,
+        )
+        x0, x1 = idx * patch_px, (idx + 1) * patch_px
+        exp_strip[:, x0:x1, :] = actinic_patches[idx]
+        dev_strip[:, x0:x1] = dev_val
+        inh_strip[:, x0:x1, :] = inh_val
+
+    return simulate_crystals_and_dye_clouds(
+        actinic_exposure=mx.array(exp_strip),
+        dev_activity=mx.array(dev_strip),
+        iodide_inhibition=mx.array(inh_strip),
+        stock=stock,
+        calibrated=calibrated,
+        origin_x_um=origin_um,
+        origin_y_um=origin_um,
+        pixel_pitch_um=pixel_pitch_um,
+        samples_per_pixel=samples_per_pixel,
+        seed=seed,
+    )
+
+
 def _log_h_at_density(log10_h: np.ndarray, density: np.ndarray, target_density: float) -> float:
     """Interpolate the `log10_h` where a decreasing E-6 reversal curve crosses `target_density`."""
     d_mono = np.minimum.accumulate(np.asarray(density, dtype=np.float64))
@@ -178,35 +225,17 @@ def measure_hd_curve(
     neutral_strip_in = np.repeat(exposures.astype(np.float32)[:, None], 3, axis=1)[None, :, :]
     actinic_steps = np.asarray(apply_actinic_spectral_lut(neutral_strip_in, tables))[0]
 
-    exp_strip = np.empty((patch_px, n_steps * patch_px, 3), dtype=np.float32)
-    dev_strip = np.empty((patch_px, n_steps * patch_px), dtype=np.float32)
-    inh_strip = np.empty((patch_px, n_steps * patch_px, 3), dtype=np.float32)
-
-    for idx in range(n_steps):
-        dev_val, inh_val = solve_uniform_chemistry(
-            actinic_steps[idx],
-            stock,
-            calibrated.base_sensitivities_rgb,
-            pixel_pitch_um=5.76,
-            push_stops=push_stops,
-            agitation=agitation,
-        )
-        x0, x1 = idx * patch_px, (idx + 1) * patch_px
-        exp_strip[:, x0:x1, :] = actinic_steps[idx]
-        dev_strip[:, x0:x1] = dev_val
-        inh_strip[:, x0:x1, :] = inh_val
-
-    cmy_mx = simulate_crystals_and_dye_clouds(
-        actinic_exposure=mx.array(exp_strip),
-        dev_activity=mx.array(dev_strip),
-        iodide_inhibition=mx.array(inh_strip),
-        stock=stock,
-        calibrated=calibrated,
-        origin_x_um=2000.0,
-        origin_y_um=2000.0,
-        pixel_pitch_um=5.76,
+    cmy_mx = develop_uniform_patch_strip(
+        actinic_steps,
+        stock,
+        calibrated,
+        patch_px=patch_px,
         samples_per_pixel=samples_per_pixel,
         seed=seed,
+        origin_um=2000.0,
+        pixel_pitch_um=5.76,
+        push_stops=push_stops,
+        agitation=agitation,
     )
     cmy_net_strip = np.array(cmy_mx, dtype=np.float32, copy=True)
     del cmy_mx
@@ -342,23 +371,29 @@ def _measure_radial_nps_bands(
     return nps_low, nps_mid, nps_high, ratio
 
 
-def _sample_aperture_rms_at_net_density(
+def _tune_and_measure_aperture_patch(
     stock: FilmStock,
     densitometer,
     calibrated: CalibratedCrystalParams,
     disk: np.ndarray,
     *,
-    label: str,
     target_net_d: float,
     initial_exposure: float,
     sample_pitch_um: float,
     patch_px: int,
-    origin_um: float,
+    probe_origin_um: float,
+    patch_origin_um: float,
     seed: int,
     push_stops: float,
     agitation: AgitationMode,
-) -> DensityGranularityPoint:
-    """Tune exposure near `target_net_d` and measure 48 um circular-aperture RMS granularity."""
+    tol: float,
+    slope_div: float,
+    max_step_log10: float | None = None,
+) -> tuple[float, float, np.ndarray, np.ndarray, np.ndarray, float, float]:
+    """Tune uniform exposure to `target_net_d`, render a high-res patch, and compute aperture RMS.
+
+    Returns `(exposure, dev_val, inh_val, cmy_hires, t_vis_map, measured_net_d, rms_visual)`.
+    """
     exp_val = max(float(initial_exposure), 1e-5)
     probe_px = 256
     for _ in range(4):
@@ -377,8 +412,8 @@ def _sample_aperture_rms_at_net_density(
             iodide_inhibition=mx.array(np.broadcast_to(inh_val, (probe_px, probe_px, 3)).copy()),
             stock=stock,
             calibrated=calibrated,
-            origin_x_um=origin_um,
-            origin_y_um=origin_um,
+            origin_x_um=probe_origin_um,
+            origin_y_um=probe_origin_um,
             pixel_pitch_um=sample_pitch_um,
             samples_per_pixel=1,
             seed=seed,
@@ -387,9 +422,11 @@ def _sample_aperture_rms_at_net_density(
             np.mean(densitometer.visual_transmittance(np.asarray(probe_cmy)), dtype=np.float64)
         )
         err = (-math.log10(max(probe_t, 1e-8)) - densitometer.d_min_visual) - target_net_d
-        if abs(err) < 0.01:
+        if abs(err) < tol:
             break
-        delta_log10 = float(np.clip(err / 1.4, -0.45, 0.45))
+        delta_log10 = err / slope_div
+        if max_step_log10 is not None:
+            delta_log10 = float(np.clip(delta_log10, -max_step_log10, max_step_log10))
         exp_val *= float(10.0**delta_log10)
 
     actinic_vec = np.array([exp_val, exp_val, exp_val], dtype=np.float32)
@@ -407,24 +444,64 @@ def _sample_aperture_rms_at_net_density(
         iodide_inhibition=mx.array(np.broadcast_to(inh_val, (patch_px, patch_px, 3)).copy()),
         stock=stock,
         calibrated=calibrated,
-        origin_x_um=origin_um + 1000.0,
-        origin_y_um=origin_um + 1000.0,
+        origin_x_um=patch_origin_um,
+        origin_y_um=patch_origin_um,
         pixel_pitch_um=sample_pitch_um,
         samples_per_pixel=1,
         seed=seed,
     )
-    cmy_np = np.array(cmy_mx, dtype=np.float32, copy=True)
+    cmy_hires = np.array(cmy_mx, dtype=np.float32, copy=True)
     del cmy_mx
     mx.clear_cache()
 
-    t_vis_map = densitometer.visual_transmittance(cmy_np)
+    t_vis_map = densitometer.visual_transmittance(cmy_hires)
     t_vis_ap = fftconvolve(t_vis_map.astype(np.float64), disk, mode="valid")
     d_vis_ap = -np.log10(np.maximum(t_vis_ap, 1e-8))
+    measured_net_d = float(np.mean(d_vis_ap) - densitometer.d_min_visual)
+    rms_visual = 1000.0 * float(np.std(d_vis_ap))
+    return exp_val, dev_val, inh_val, cmy_hires, t_vis_map, measured_net_d, rms_visual
+
+
+def _sample_aperture_rms_at_net_density(
+    stock: FilmStock,
+    densitometer,
+    calibrated: CalibratedCrystalParams,
+    disk: np.ndarray,
+    *,
+    label: str,
+    target_net_d: float,
+    initial_exposure: float,
+    sample_pitch_um: float,
+    patch_px: int,
+    origin_um: float,
+    seed: int,
+    push_stops: float,
+    agitation: AgitationMode,
+) -> DensityGranularityPoint:
+    """Tune exposure near `target_net_d` and measure 48 um circular-aperture RMS granularity."""
+    exp_val, _, _, _, _, measured_net_d, rms_visual = _tune_and_measure_aperture_patch(
+        stock,
+        densitometer,
+        calibrated,
+        disk,
+        target_net_d=target_net_d,
+        initial_exposure=initial_exposure,
+        sample_pitch_um=sample_pitch_um,
+        patch_px=patch_px,
+        probe_origin_um=origin_um,
+        patch_origin_um=origin_um + 1000.0,
+        seed=seed,
+        push_stops=push_stops,
+        agitation=agitation,
+        tol=0.01,
+        slope_div=1.4,
+        max_step_log10=0.45,
+    )
     return DensityGranularityPoint(
         label=label,
         target_net_density=float(target_net_d),
-        measured_net_density_visual=float(np.mean(d_vis_ap) - densitometer.d_min_visual),
-        rms_visual=1000.0 * float(np.std(d_vis_ap)),
+        measured_net_density_visual=measured_net_d,
+        rms_visual=rms_visual,
         exposure_linear=float(exp_val),
     )
 
@@ -454,77 +531,32 @@ def measure_iso10508_granularity(
     scaling across `apsc`, `35mm`, and `645`.
     """
     densitometer = build_spectral_densitometer(stock, lightbox_tables)
+    disk = circular_aperture_kernel(aperture_diameter_um, sample_pitch_um)
 
-    exp_d1 = float(exposure_at_net_d1)
-    probe_px = 256
-    for _ in range(4):
-        actinic_vec = np.array([exp_d1, exp_d1, exp_d1], dtype=np.float32)
-        dev_val, inh_val = solve_uniform_chemistry(
-            actinic_vec,
+    exp_d1, dev_val, inh_val, cmy_hires, t_vis_map, measured_net_d, rms_visual = (
+        _tune_and_measure_aperture_patch(
             stock,
-            calibrated.base_sensitivities_rgb,
-            pixel_pitch_um=6.0,
+            densitometer,
+            calibrated,
+            disk,
+            target_net_d=1.00,
+            initial_exposure=exposure_at_net_d1,
+            sample_pitch_um=sample_pitch_um,
+            patch_px=patch_size_px,
+            probe_origin_um=4000.0,
+            patch_origin_um=8000.0,
+            seed=seed,
             push_stops=push_stops,
             agitation=agitation,
+            tol=0.005,
+            slope_div=1.6,
+            max_step_log10=None,
         )
-        probe_cmy = simulate_crystals_and_dye_clouds(
-            actinic_exposure=mx.full((probe_px, probe_px, 3), exp_d1, dtype=mx.float32),
-            dev_activity=mx.full((probe_px, probe_px), dev_val, dtype=mx.float32),
-            iodide_inhibition=mx.array(np.broadcast_to(inh_val, (probe_px, probe_px, 3)).copy()),
-            stock=stock,
-            calibrated=calibrated,
-            origin_x_um=4000.0,
-            origin_y_um=4000.0,
-            pixel_pitch_um=sample_pitch_um,
-            samples_per_pixel=1,
-            seed=seed,
-        )
-        probe_t = float(
-            np.mean(densitometer.visual_transmittance(np.asarray(probe_cmy)), dtype=np.float64)
-        )
-        err = (-math.log10(max(probe_t, 1e-8)) - densitometer.d_min_visual) - 1.00
-        if abs(err) < 0.005:
-            break
-        exp_d1 *= float(10.0 ** (err / 1.6))
-
-    actinic_vec = np.array([exp_d1, exp_d1, exp_d1], dtype=np.float32)
-    dev_val, inh_val = solve_uniform_chemistry(
-        actinic_vec,
-        stock,
-        calibrated.base_sensitivities_rgb,
-        pixel_pitch_um=6.0,
-        push_stops=push_stops,
-        agitation=agitation,
     )
 
-    cmy_hires_mx = simulate_crystals_and_dye_clouds(
-        actinic_exposure=mx.full((patch_size_px, patch_size_px, 3), exp_d1, dtype=mx.float32),
-        dev_activity=mx.full((patch_size_px, patch_size_px), dev_val, dtype=mx.float32),
-        iodide_inhibition=mx.array(
-            np.broadcast_to(inh_val, (patch_size_px, patch_size_px, 3)).copy()
-        ),
-        stock=stock,
-        calibrated=calibrated,
-        origin_x_um=8000.0,
-        origin_y_um=8000.0,
-        pixel_pitch_um=sample_pitch_um,
-        samples_per_pixel=1,
-        seed=seed,
-    )
-    cmy_hires = np.array(cmy_hires_mx, dtype=np.float32, copy=True)
-    del cmy_hires_mx
-    mx.clear_cache()
-
-    disk = circular_aperture_kernel(aperture_diameter_um, sample_pitch_um)
-    t_vis_map = densitometer.visual_transmittance(cmy_hires)
     d_vis_hires = -np.log10(np.maximum(t_vis_map.astype(np.float64), 1e-8))
     nps_low, nps_mid, nps_high, nps_ratio = _measure_radial_nps_bands(d_vis_hires, sample_pitch_um)
-    del d_vis_hires
-
-    t_vis_ap = fftconvolve(t_vis_map.astype(np.float64), disk, mode="valid")
-    d_vis_ap = -np.log10(np.maximum(t_vis_ap, 1e-8))
-    measured_net_d = float(np.mean(d_vis_ap) - densitometer.d_min_visual)
-    rms_visual = 1000.0 * float(np.std(d_vis_ap))
+    del d_vis_hires, t_vis_map
 
     rms_cmy_list: list[float] = []
     neg_ln10 = np.float32(-math.log(10.0))
@@ -533,7 +565,7 @@ def measure_iso10508_granularity(
         t_ch_ap = fftconvolve(t_ch, disk, mode="valid")
         d_ch_ap = -np.log10(np.maximum(t_ch_ap, 1e-8))
         rms_cmy_list.append(1000.0 * float(np.std(d_ch_ap)))
-    del cmy_hires, t_vis_map, t_vis_ap, d_vis_ap
+    del cmy_hires
 
     multi_density_points: list[DensityGranularityPoint] = []
     if hd is not None:

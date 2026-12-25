@@ -37,7 +37,6 @@ from src.physics.spectral import (
 )
 from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 from src.utils.export import linear_to_srgb
-from src.utils.raw_loader import WhiteBalanceMode
 from src.utils.stocks import FILM_FORMATS_MM, FilmStock, default_stocks_dir, load_stock
 
 _CacheToken = str | tuple[str, int, int]
@@ -76,16 +75,10 @@ def _upsampler_cache_token(upsampler: str | Path) -> _CacheToken:
 
 @dataclass(frozen=True)
 class DevelopConfig:
-    """User-configurable physical exposure and rendering settings for a development run."""
+    """User-configurable physical development and rendering settings for an `E6Pipeline` run."""
 
-    stock_name: str = "provia_100f"
     film_format: str = "35mm"
-    ev_compensation: float = 0.0
-    auto_exposure: bool = False
-    wb_mode: WhiteBalanceMode = "as-shot"
-    honor_fuji_dr: bool = True
     samples_per_pixel: int = 12
-    max_dimension: int | None = None
     seed: int = 20261215
     render_microscope: bool = False
     microscope_center_xy: tuple[float, float] = (0.5, 0.5)
@@ -94,7 +87,6 @@ class DevelopConfig:
     color_space: OutputColorSpace = "srgb"
     push_stops: float = 0.0
     agitation: AgitationMode = "rotary"
-    upsampler: str = DEFAULT_SPECTRAL_UPSAMPLER
 
 
 @dataclass(frozen=True)
@@ -368,7 +360,6 @@ class E6Pipeline:
 
         # Stage 2: Intra-emulsion Mie turbidity MTF & film-base halation via tiled 2D GPU FFT
         actinic_opt = self.apply_optics(actinic_0, pixel_pitch_um=pixel_pitch_um)
-        mx.eval(actinic_opt)
         del actinic_0
         mx.clear_cache()
 

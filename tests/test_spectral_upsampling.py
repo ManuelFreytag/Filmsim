@@ -1,4 +1,4 @@
-"""Physics and GPU performance tests for the 64^3 spectral upsampling LUT and color management."""
+"""Physics and GPU performance tests for the 2D tc spectral upsampling LUT and color management."""
 
 from __future__ import annotations
 
@@ -25,7 +25,6 @@ from src.physics.lightbox import (
     build_lightbox_tables,
     build_spectral_densitometer,
     gamut_map_linear_rgb,
-    gamut_map_linear_rgb_cpu,
 )
 from src.physics.spectral import (
     D65_WHITE_XYZ,
@@ -33,7 +32,6 @@ from src.physics.spectral import (
     DISPLAY_P3_TO_XYZ_D65,
     REC2020_TO_SRGB,
     REC2020_TO_XYZ_D65,
-    SRGB_TO_REC2020,
     SRGB_TO_XYZ_D65,
     WAVELENGTHS_NM,
     _cie_cmfs_and_illuminant,
@@ -43,21 +41,15 @@ from src.physics.spectral import (
     evaluate_actinic_lut_cpu,
     linear_srgb_to_rec2020,
 )
-from src.physics.spectral_luts import (
-    LoadedSpectralLUT,
-    load_spectral_lut,
-    resample_spectral_grid,
-    sample_lut_cubic_2d,
-    xyz_to_tc_b,
-)
+from src.physics.spectral_luts import load_spectral_lut
 from src.pipeline import DevelopConfig, E6Pipeline
+from src.utils.colorimetry import srgb_to_linear
 from src.utils.export import (
-    _DISPLAY_P3_TO_XYZ_D65,
     get_icc_profile_bytes,
     linear_to_srgb,
     save_developed_outputs,
 )
-from src.utils.raw_loader import _SRGB_TO_REC2020, load_linear_scene
+from src.utils.raw_loader import load_linear_scene
 from src.utils.stocks import (
     DEFAULT_SPECTRAL_WAVELENGTHS_NM,
     DyeProfile,
@@ -65,16 +57,7 @@ from src.utils.stocks import (
     _parse_tabulated_curve,
     load_stock,
 )
-
-
-def _upsample_xyz_to_spectra(xyz: np.ndarray, loaded: LoadedSpectralLUT) -> np.ndarray:
-    """Directly upsample CIE XYZ `(..., 3)` via 2D cubic B-splines for test cross-checks."""
-    arr = np.asarray(xyz, dtype=np.float64)
-    tc, brightness = xyz_to_tc_b(arr.reshape(-1, 3))
-    spectra_36 = resample_spectral_grid(loaded.spectra_2d, loaded.wavelengths_nm, WAVELENGTHS_NM)
-    unit_spectra = np.maximum(sample_lut_cubic_2d(spectra_36, tc), 0.0)
-    scaled = np.where(brightness[:, None] > 1e-12, unit_spectra * brightness[:, None], 0.0)
-    return scaled.reshape((*arr.shape[:-1], len(WAVELENGTHS_NM)))
+from tests.helpers import gamut_map_linear_rgb_cpu, upsample_xyz_to_spectra
 
 
 def test_actinic_lut_preserves_neutral_axis_within_1e4() -> None:
@@ -112,7 +95,7 @@ def test_arctic2026_spectra_are_nonnegative_and_capture_narrowband_metamerism() 
     for ir, ig, ib in sample_indices:
         rgb = np.array([grid[ir], grid[ig], grid[ib]], dtype=np.float64)
         target_xyz = rgb @ SRGB_TO_XYZ_D65.T
-        refl = _upsample_xyz_to_spectra(target_xyz, loaded)
+        refl = upsample_xyz_to_spectra(target_xyz, loaded)
         assert float(np.min(refl)) >= 0.0
         recovered_xyz = refl @ observer_w
         np.testing.assert_allclose(recovered_xyz, target_xyz, atol=2e-3)
@@ -172,7 +155,7 @@ def test_gpu_actinic_lut_adds_under_3ms_on_26mp_frame() -> None:
     mat_mx = mx.eye(3, dtype=mx.float32)
     mx.eval(frame_mx, mat_mx)
 
-    # Warm-up both 3x3 linear projection and 64^3 Metal spectral LUT kernel
+    # Warm-up both 3x3 linear projection and 2D tc Metal spectral LUT kernel
     warm_lin = mx.maximum(frame_mx @ mat_mx, 0.0)
     warm_lut = apply_actinic_spectral_lut(frame_mx, tables)
     mx.eval(warm_lin, warm_lut)
@@ -200,7 +183,7 @@ def test_gpu_actinic_lut_adds_under_3ms_on_26mp_frame() -> None:
     median_lut_ms = float(np.median(lut_ms_list))
     added_ms = median_lut_ms - median_lin_ms
     assert added_ms < 3.0, (
-        f"Expected 64^3 LUT to add < 3.0 ms over 3x3 matrix on 26.1 MP frame "
+        f"Expected 2D tc LUT to add < 3.0 ms over 3x3 matrix on 26.1 MP frame "
         f"(lut={median_lut_ms:.2f} ms, lin={median_lin_ms:.2f} ms, added={added_ms:.2f} ms)"
     )
     assert median_lut_ms < 4.5
@@ -384,7 +367,7 @@ def test_rec2020_wide_gamut_lut_preserves_purity_without_uv_leak() -> None:
     for ir, ig, ib in ((36, 4, 4), (4, 34, 6), (4, 6, 40), (4, 38, 38)):
         rgb_2020 = np.array([grid[ir], grid[ig], grid[ib]], dtype=np.float64)
         target_xyz = rgb_2020 @ REC2020_TO_XYZ_D65.T
-        refl = _upsample_xyz_to_spectra(target_xyz, loaded)
+        refl = upsample_xyz_to_spectra(target_xyz, loaded)
         recovered_xyz = refl @ observer_w
         np.testing.assert_allclose(recovered_xyz, target_xyz, atol=2e-3)
 
@@ -486,10 +469,6 @@ def test_hue_preserving_gamut_mapping_eliminates_clipping_hue_twist() -> None:
 
 def test_display_p3_icc_profile_and_wide_gamut_export(tmp_path: Path) -> None:
     """Verify Display-P3 ICC profile transforms accurately via LittleCMS and embeds in TIFF/JPG."""
-    # Verify matrix constants stay strictly synchronized across spectral, raw_loader, and export
-    np.testing.assert_allclose(_SRGB_TO_REC2020, SRGB_TO_REC2020, atol=1e-6)
-    np.testing.assert_allclose(_DISPLAY_P3_TO_XYZ_D65, DISPLAY_P3_TO_XYZ_D65, atol=1e-6)
-
     p3_icc = get_icc_profile_bytes("p3")
     srgb_icc = get_icc_profile_bytes("srgb")
     prof_p3 = ImageCms.ImageCmsProfile(io.BytesIO(p3_icc))
@@ -507,7 +486,7 @@ def test_display_p3_icc_profile_and_wide_gamut_export(tmp_path: Path) -> None:
     u8_p3 = np.round(linear_to_srgb(lin_p3) * 255.0).astype(np.uint8)[None, :, :]
     u8_srgb = np.asarray(ImageCms.applyTransform(Image.fromarray(u8_p3, mode="RGB"), xform))[0]
     norm = u8_srgb.astype(np.float64) / 255.0
-    cms_lin_srgb = np.where(norm <= 0.04045, norm / 12.92, np.power((norm + 0.055) / 1.055, 2.4))
+    cms_lin_srgb = srgb_to_linear(norm)
     exact_lin_srgb = lin_p3.astype(np.float64) @ DISPLAY_P3_TO_SRGB.T
     np.testing.assert_allclose(cms_lin_srgb, exact_lin_srgb, atol=6e-3)
 
@@ -518,7 +497,7 @@ def test_display_p3_icc_profile_and_wide_gamut_export(tmp_path: Path) -> None:
     velvia_pipeline = E6Pipeline.from_stock("velvia_50")
     res_p3 = velvia_pipeline.develop(
         patch,
-        DevelopConfig(stock_name="velvia_50", samples_per_pixel=4, color_space="p3"),
+        DevelopConfig(samples_per_pixel=4, color_space="p3"),
         input_color_space="rec2020",
     )
     assert res_p3.color_space == "p3"
@@ -530,7 +509,7 @@ def test_display_p3_icc_profile_and_wide_gamut_export(tmp_path: Path) -> None:
     scene = load_linear_scene(in_tif)
     p3_res = velvia_pipeline.develop(
         scene.linear_rec2020,
-        config=DevelopConfig(stock_name="velvia_50", samples_per_pixel=4, color_space="p3"),
+        config=DevelopConfig(samples_per_pixel=4, color_space="p3"),
         input_color_space="rec2020",
     )
     written = save_developed_outputs(p3_res, output_dir=tmp_path / "out", stem=in_tif.stem)

@@ -19,7 +19,6 @@ from src.cli import build_parser
 from src.cli import main as cli_main
 from src.physics.spectral import (
     REC2020_TO_XYZ_D65,
-    WAVELENGTHS_NM,
     XYZ_D65_TO_REC2020,
     _cie_cmfs_and_illuminant,
     apply_actinic_spectral_lut,
@@ -29,28 +28,15 @@ from src.physics.spectral import (
 from src.physics.spectral_luts import (
     DEFAULT_SPECTRAL_UPSAMPLER,
     REMOTE_SPECTRAL_LUTS,
-    LoadedSpectralLUT,
     RemoteSpectralLUTSpec,
     _ensure_asset,
     ensure_spectral_lut_cached,
     load_spectral_lut,
-    resample_spectral_grid,
-    sample_lut_cubic_2d,
     xyz_to_tc_b,
 )
 from src.pipeline import E6Pipeline
 from src.utils.stocks import load_stock
-
-
-def _upsample_xyz_to_spectra(xyz: np.ndarray, loaded: LoadedSpectralLUT) -> np.ndarray:
-    """Directly upsample CIE XYZ `(..., 3)` via 2D cubic B-splines for test cross-checks."""
-    arr = np.asarray(xyz, dtype=np.float64)
-    flat_xyz = arr.reshape(-1, 3)
-    tc, brightness = xyz_to_tc_b(flat_xyz)
-    spectra_36 = resample_spectral_grid(loaded.spectra_2d, loaded.wavelengths_nm, WAVELENGTHS_NM)
-    unit_spectra = np.maximum(sample_lut_cubic_2d(spectra_36, tc), 0.0)
-    scaled = np.where(brightness[:, None] > 1e-12, unit_spectra * brightness[:, None], 0.0)
-    return scaled.reshape((*arr.shape[:-1], len(WAVELENGTHS_NM)))
+from tests.helpers import upsample_xyz_to_spectra
 
 
 def _write_synthetic_lut(
@@ -272,8 +258,8 @@ def test_builtin_lut_invariants_neutral_hdr_shadows_rec2020_and_hash(
     cc_xyz = cc_refl @ obs_d65
     cc_rgb2020 = np.maximum(cc_xyz @ XYZ_D65_TO_REC2020.T, 0.0).astype(np.float32)
 
-    direct_specs = _upsample_xyz_to_spectra(cc_xyz * 0.02, loaded)
-    white_spec = _upsample_xyz_to_spectra(
+    direct_specs = upsample_xyz_to_spectra(cc_xyz * 0.02, loaded)
+    white_spec = upsample_xyz_to_spectra(
         np.array([[1.0, 1.0, 1.0]]) @ REC2020_TO_XYZ_D65.T, loaded
     )[0]
     sens = v_tables.sensitivity_curves_rgb.astype(np.float64)

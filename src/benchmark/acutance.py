@@ -86,25 +86,28 @@ def _compute_slanted_edge_mtf_1d(
     return np.interp(freqs_cymm, fft_freqs_cymm, mtf_corr)
 
 
+def _first_crossing_below(xs: np.ndarray, ys: np.ndarray, threshold: float) -> float:
+    """Linearly interpolate the first x where `ys` drops to or below `threshold`."""
+    below = np.where(ys <= threshold)[0]
+    if below.size == 0:
+        return float(xs[-1])
+    i1 = int(below[0])
+    if i1 == 0:
+        return float(xs[0])
+    i0 = i1 - 1
+    y0, y1 = float(ys[i0]), float(ys[i1])
+    x0, x1 = float(xs[i0]), float(xs[i1])
+    if abs(y0 - y1) < 1e-12:
+        return x1
+    return x0 + (threshold - y0) * (x1 - x0) / (y1 - y0)
+
+
 def _find_mtf_threshold_freq(
     freqs_cymm: np.ndarray, mtf_vals: np.ndarray, threshold: float = 0.50
 ) -> float:
     """Locate the high-frequency crossing where MTF drops below `threshold` after its peak."""
     peak_idx = int(np.argmax(mtf_vals))
-    tail_f = freqs_cymm[peak_idx:]
-    tail_m = mtf_vals[peak_idx:]
-    below = np.where(tail_m <= threshold)[0]
-    if below.size == 0:
-        return float(freqs_cymm[-1])
-    i1 = int(below[0])
-    if i1 == 0:
-        return float(tail_f[0])
-    i0 = i1 - 1
-    m0, m1 = float(tail_m[i0]), float(tail_m[i1])
-    f0, f1 = float(tail_f[i0]), float(tail_f[i1])
-    if abs(m0 - m1) < 1e-9:
-        return f1
-    return f0 + (threshold - m0) * (f1 - f0) / (m1 - m0)
+    return _first_crossing_below(freqs_cymm[peak_idx:], mtf_vals[peak_idx:], threshold)
 
 
 def _analytical_optics_mtf(stock: FilmStock, freqs_cymm: np.ndarray) -> np.ndarray:
@@ -353,29 +356,16 @@ def measure_halation_profile(
     )
     half_reach_um = 0.0
     if tail_r.size >= 2 and tail_red[0] > 1e-9:
-        half_target = 0.5 * float(tail_red[0])
-        below = np.where(tail_red <= half_target)[0]
-        if below.size == 0:
-            half_reach_um = float(tail_r[-1]) - float(tail_r[0])
-        else:
-            i1 = int(below[0])
-            if i1 == 0:
-                half_reach_um = 0.0
-            else:
-                i0 = i1 - 1
-                v0, v1 = float(tail_red[i0]), float(tail_red[i1])
-                r0, r1 = float(tail_r[i0]), float(tail_r[i1])
-                frac = (half_target - v0) / (v1 - v0) if abs(v1 - v0) > 1e-12 else 0.0
-                half_reach_um = (r0 + frac * (r1 - r0)) - float(tail_r[0])
+        half_reach_um = _first_crossing_below(tail_r, tail_red, 0.5 * float(tail_red[0])) - float(
+            tail_r[0]
+        )
 
     d_vis = densitometer.visual_density(cmy_np)
-    d_min_vec = np.array(stock.d_min_rgb, dtype=np.float64)
-    cmy_total = cmy_np.astype(np.float64) + d_min_vec[None, None, :]
+    cmy_f64 = cmy_np.astype(np.float64)
     core_d = float(np.mean(d_vis[core_mask]))
     bg_d = float(np.mean(d_vis[far_mask]))
     halo_lift_vis = bg_d - float(np.mean(d_vis[ring_mask]))
-    bg_cmy = np.mean(cmy_total[far_mask], axis=0)
-    halo_lift_cmy = bg_cmy - np.mean(cmy_total[ring_mask], axis=0)
+    halo_lift_cmy = np.mean(cmy_f64[far_mask], axis=0) - np.mean(cmy_f64[ring_mask], axis=0)
 
     return HalationProfileResult(
         pixel_pitch_um=pixel_pitch_um,
@@ -436,7 +426,6 @@ def measure_spatial_chemistry_boundary(
     right_int = (dist_right_um >= 280.0) & (dist_right_um <= 600.0)
 
     exp_scale = float(2.0 ** (-push_stops))
-    d_min_vec = np.array(stock.d_min_rgb, dtype=np.float64)
 
     def _run_pair(
         left_rgb: tuple[float, float, float],
@@ -474,8 +463,7 @@ def measure_spatial_chemistry_boundary(
         del actinic, dev_act, iodide_inh, cmy_mx
         mx.clear_cache()
         d_vis = densitometer.visual_density(cmy_np)
-        cmy_total = cmy_np.astype(np.float64) + d_min_vec[None, None, :]
-        return dev_np, d_vis, cmy_total
+        return dev_np, d_vis, cmy_np.astype(np.float64)
 
     lum_dev, lum_d_vis, _ = _run_pair((0.04, 0.04, 0.04), (0.72, 0.72, 0.72), origin_um=26000.0)
     dark_int_d = float(np.mean(lum_d_vis[:, left_int]))

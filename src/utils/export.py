@@ -4,41 +4,27 @@ from __future__ import annotations
 
 import struct
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 import numpy as np
 import tifffile
 from PIL import Image
 
+from src.utils.colorimetry import (
+    D65_WHITE_XYZ,
+    DISPLAY_P3_TO_XYZ_D65,
+    SRGB_TO_XYZ_D65,
+    OutputColorSpace,
+    bradford_cat_matrix,
+    srgb_to_linear,
+    validate_output_color_space,
+)
+
 if TYPE_CHECKING:
     from src.pipeline import DevelopResult
 
-_D65_WHITE_XYZ = np.array([0.95047, 1.00000, 1.08883], dtype=np.float64)
+# ICC v2 PCS D50 white point (distinct from ASTM/CIE D50 used in IT8.7/1 spectral targets)
 _D50_PCS_XYZ = np.array([0.96420, 1.00000, 0.82490], dtype=np.float64)
-_BRADFORD_M = np.array(
-    [
-        [0.8951, 0.2664, -0.1614],
-        [-0.7502, 1.7135, 0.0367],
-        [0.0389, -0.0685, 1.0296],
-    ],
-    dtype=np.float64,
-)
-_SRGB_TO_XYZ_D65 = np.array(
-    [
-        [0.4124564, 0.3575761, 0.1804375],
-        [0.2126729, 0.7151522, 0.0721750],
-        [0.0193339, 0.1191920, 0.9503041],
-    ],
-    dtype=np.float64,
-)
-_DISPLAY_P3_TO_XYZ_D65 = np.array(
-    [
-        [0.48663265, 0.26566316, 0.19817419],
-        [0.22900360, 0.69172673, 0.07926967],
-        [0.00000000, 0.04511261, 1.04371739],
-    ],
-    dtype=np.float64,
-)
 _ICC_PROFILE_CACHE: dict[str, bytes] = {}
 
 
@@ -55,18 +41,14 @@ def _icc_xyz_tag(xyz: np.ndarray) -> bytes:
 def _icc_srgb_trc_tag(n_entries: int = 1024) -> bytes:
     """Encode the IEC 61966-2-1 sRGB / Display-P3 TRC curve as an ICC `'curv'` tag."""
     x = np.linspace(0.0, 1.0, n_entries, dtype=np.float64)
-    lin = np.where(x <= 0.04045, x / 12.92, np.power((x + 0.055) / 1.055, 2.4))
+    lin = srgb_to_linear(x)
     u16 = np.round(np.clip(lin, 0.0, 1.0) * 65535.0).astype(">u2")
     return b"curv\x00\x00\x00\x00" + struct.pack(">I", n_entries) + u16.tobytes()
 
 
 def _build_icc_v2_rgb_profile(description: str, rgb_to_xyz_d65: np.ndarray) -> bytes:
     """Build a self-contained ICC v2.4 RGB matrix+TRC profile with D65->D50 Bradford adaptation."""
-    cat_d65_to_d50 = (
-        np.linalg.inv(_BRADFORD_M)
-        @ np.diag((_BRADFORD_M @ _D50_PCS_XYZ) / (_BRADFORD_M @ _D65_WHITE_XYZ))
-        @ _BRADFORD_M
-    )
+    cat_d65_to_d50 = bradford_cat_matrix(D65_WHITE_XYZ, _D50_PCS_XYZ)
     rgb_to_xyz_d50 = cat_d65_to_d50 @ rgb_to_xyz_d65
 
     desc_ascii = description.encode("ascii") + b"\x00"
@@ -130,20 +112,19 @@ def _build_icc_v2_rgb_profile(description: str, rgb_to_xyz_d65: np.ndarray) -> b
     return bytes(header) + struct.pack(">I", len(tags)) + b"".join(entries) + bytes(payload)
 
 
-def get_icc_profile_bytes(color_space: Literal["srgb", "p3"] = "srgb") -> bytes:
+def get_icc_profile_bytes(color_space: OutputColorSpace | str = "srgb") -> bytes:
     """Return cached portable ICC v2.4 profile bytes for `'srgb'` or `'p3'` (Display P3)."""
-    if color_space not in ("srgb", "p3"):
-        raise ValueError(f"Unknown color_space '{color_space}'. Choose from: srgb, p3")
-    if color_space not in _ICC_PROFILE_CACHE:
-        if color_space == "p3":
-            _ICC_PROFILE_CACHE[color_space] = _build_icc_v2_rgb_profile(
-                "Display P3", _DISPLAY_P3_TO_XYZ_D65
+    target = validate_output_color_space(color_space)
+    if target not in _ICC_PROFILE_CACHE:
+        if target == "p3":
+            _ICC_PROFILE_CACHE[target] = _build_icc_v2_rgb_profile(
+                "Display P3", DISPLAY_P3_TO_XYZ_D65
             )
         else:
-            _ICC_PROFILE_CACHE[color_space] = _build_icc_v2_rgb_profile(
-                "sRGB IEC61966-2.1", _SRGB_TO_XYZ_D65
+            _ICC_PROFILE_CACHE[target] = _build_icc_v2_rgb_profile(
+                "sRGB IEC61966-2.1", SRGB_TO_XYZ_D65
             )
-    return _ICC_PROFILE_CACHE[color_space]
+    return _ICC_PROFILE_CACHE[target]
 
 
 def linear_to_srgb(linear_rgb: np.ndarray) -> np.ndarray:

@@ -337,27 +337,6 @@ def uniform_first_developer_activity(
     return np.clip(dev[:-1] / d_eq, _DEV_NORM_MIN, _DEV_NORM_MAX).reshape(exp_arr.shape)
 
 
-def _uniform_midgray_equilibrium(
-    stock: FilmStock,
-    base_sensitivities_rgb: tuple[float, float, float],
-    midgray_exposure: float = 0.18,
-    *,
-    dev_time_factor: float = 1.0,
-    exhaustion_scale: float = 1.0,
-    agitation_scale: float = 1.0,
-) -> tuple[float, np.ndarray, float]:
-    """Integrate the 0D First-Developer ODE at uniform 18% gray for finite-time normalization."""
-    dev, inh, demand = _solve_uniform_ode(
-        np.array([midgray_exposure], dtype=np.float64),
-        stock,
-        base_sensitivities_rgb,
-        dev_time_factor=dev_time_factor,
-        exhaustion_scale=exhaustion_scale,
-        agitation_scale=agitation_scale,
-    )
-    return max(float(dev[0]), _DEV_ACTIVITY_MIN), inh[0], float(np.mean(demand[0]))
-
-
 def solve_e6_first_developer_chemistry(
     actinic_exposure: mx.array,
     stock: FilmStock,
@@ -454,15 +433,17 @@ def solve_e6_first_developer_chemistry(
 
     # Normalize developer activity against the exact finite-time 18% mid-gray ODE equilibrium so
     # calibrated mid-gray density stays invariant while preserving local Mackie-line contrast.
-    midgray_dev_equilibrium, midgray_inh_equilibrium, mean_demand_midgray = (
-        _uniform_midgray_equilibrium(
-            stock,
-            base_sensitivities_rgb,
-            dev_time_factor=dev_time_factor,
-            exhaustion_scale=exhaustion_scale,
-            agitation_scale=agitation_scale,
-        )
+    dev_eq_arr, inh_eq_arr, demand_eq_arr = _solve_uniform_ode(
+        np.array([0.18], dtype=np.float64),
+        stock,
+        base_sensitivities_rgb,
+        dev_time_factor=dev_time_factor,
+        exhaustion_scale=exhaustion_scale,
+        agitation_scale=agitation_scale,
     )
+    midgray_dev_equilibrium = max(float(dev_eq_arr[0]), _DEV_ACTIVITY_MIN)
+    midgray_inh_equilibrium = inh_eq_arr[0]
+    mean_demand_midgray = float(np.mean(demand_eq_arr[0]))
     developer_normalized = mx.clip(
         developer_activity / midgray_dev_equilibrium, _DEV_NORM_MIN, _DEV_NORM_MAX
     )

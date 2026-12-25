@@ -88,7 +88,7 @@ def benchmark_stock(
     agitation: AgitationMode = "rotary",
     upsampler: str | Path = DEFAULT_SPECTRAL_UPSAMPLER,
 ) -> StockBenchmarkReport:
-    """Run the full 4-part quantitative datasheet benchmark suite for a single film stock."""
+    """Run the full quantitative datasheet benchmark suite for a single film stock."""
     t0 = time.perf_counter()
     ref_specs = specs if specs is not None else load_reference_specs()
     preset = ref_specs.presets["fast" if fast else "full"]

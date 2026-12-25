@@ -326,7 +326,7 @@ def calibrate_stock_crystals(stock: FilmStock) -> CalibratedCrystalParams:
     film-speed offsets (e.g., ISO 50 vs. ISO 100) live in
     `stock.characteristic_curves.midgray_log10_h`.
     """
-    net_dmax = max(stock.d_max_target - float(np.mean(stock.d_min_rgb)), 1.5)
+    net_dmax = stock.net_dmax
     cryst = stock.crystals
 
     solved = [_solve_channel_calibration(layer, cryst, net_dmax) for layer in cryst.layers_rgb]
@@ -423,7 +423,7 @@ def fit_stock_sublayers_to_datasheet(
             math.log(max(slow0.sensitivity_factor, 0.05)),
             math.log(max(fast0.sensitivity_factor, 1.10)),
             cc.midgray_log10_h,
-            max(stock.d_max_target - mean_dmin, 1.5),
+            stock.net_dmax,
         ],
         dtype=np.float64,
     )

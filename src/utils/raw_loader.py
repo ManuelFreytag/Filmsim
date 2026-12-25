@@ -15,6 +15,7 @@ import rawpy
 import tifffile
 from PIL import Image
 
+from src.utils.colorimetry import REC2020_TO_XYZ_D65, linear_srgb_to_rec2020, srgb_to_linear
 from src.utils.exif_fuji import FujiMetadata, parse_fuji_raf_metadata
 
 WhiteBalanceMode = Literal["as-shot", "daylight", "auto"]
@@ -28,17 +29,6 @@ IMAGE_EXTENSIONS = {".tif", ".tiff", ".png", ".jpg", ".jpeg"}
 # [0, 1] linear RAW by ~1.50 maps metered 18% gray to 0.18 scene reflectance while preserving ~2.5+
 # stops of diffuse/specular highlight headroom for E-6 shoulder roll-off.
 DEFAULT_RAW_HEADROOM_GAIN = 1.50
-
-# Exact linear D65 sRGB -> linear D65 Rec.2020 matrix (row sums == 1.0) and Rec.2020 Y weights.
-_SRGB_TO_REC2020 = np.array(
-    [
-        [0.62745239, 0.32924848, 0.04329913],
-        [0.06910918, 0.91953108, 0.01135974],
-        [0.01639756, 0.08803014, 0.89557230],
-    ],
-    dtype=np.float32,
-)
-_REC2020_LUMA_WEIGHTS = (0.26272172, 0.67798928, 0.05928901)
 
 
 @dataclass(frozen=True)
@@ -94,23 +84,6 @@ def _is_srgb_uint16_tiff(page: tifffile.TiffPage) -> bool:
     return False
 
 
-def _srgb_to_linear(encoded: np.ndarray) -> np.ndarray:
-    """Invert the IEC 61966-2-1 sRGB transfer function to linear scene light."""
-    clipped = np.clip(encoded, 0.0, 1.0)
-    return np.where(
-        clipped <= 0.04045,
-        clipped / 12.92,
-        np.power((clipped + 0.055) / 1.055, 2.4),
-    ).astype(np.float32)
-
-
-def _srgb_to_rec2020(linear_srgb: np.ndarray) -> np.ndarray:
-    """Convert linear D65 sRGB radiance to wide-gamut linear D65 Rec.2020."""
-    return np.maximum(np.asarray(linear_srgb, dtype=np.float32) @ _SRGB_TO_REC2020.T, 0.0).astype(
-        np.float32
-    )
-
-
 def _decode_raw_with_rawpy(path: Path, wb_mode: WhiteBalanceMode = "as-shot") -> np.ndarray:
     """Decode Bayer or Fujifilm 6x6 X-Trans RAW linearly in wide-gamut D65 Rec.2020 via LibRaw.
 
@@ -155,12 +128,12 @@ def _decode_raw_with_macos_sips(path: Path) -> np.ndarray:
     norm = arr.astype(np.float32) / (65535.0 if arr.dtype == np.uint16 else 255.0)
     if norm.ndim == 3 and norm.shape[2] > 3:
         norm = norm[:, :, :3]
-    return _srgb_to_rec2020(_srgb_to_linear(norm))
+    return linear_srgb_to_rec2020(srgb_to_linear(norm))
 
 
 def _compute_auto_exposure_gain(linear_rec2020: np.ndarray, target_midgray: float = 0.16) -> float:
     """Compute a center-weighted log-average exposure gain placing scene key at `target_midgray`."""
-    w_r, w_g, w_b = _REC2020_LUMA_WEIGHTS
+    w_r, w_g, w_b = (float(v) for v in REC2020_TO_XYZ_D65[1])
     lum = (
         w_r * linear_rec2020[:, :, 0]
         + w_g * linear_rec2020[:, :, 1]
@@ -239,16 +212,16 @@ def load_linear_scene(
             linear_srgb = arr.astype(np.float32)
         elif arr.dtype == np.uint16:
             norm = arr.astype(np.float32) / 65535.0
-            linear_srgb = _srgb_to_linear(norm) if is_srgb_u16 else norm
+            linear_srgb = srgb_to_linear(norm) if is_srgb_u16 else norm
         else:
-            linear_srgb = _srgb_to_linear(arr.astype(np.float32) / 255.0)
+            linear_srgb = srgb_to_linear(arr.astype(np.float32) / 255.0)
         if linear_srgb.ndim == 3 and linear_srgb.shape[2] > 3:
             linear_srgb = linear_srgb[:, :, :3]
-        linear = _srgb_to_rec2020(linear_srgb)
+        linear = linear_srgb_to_rec2020(linear_srgb)
     else:
         with Image.open(file_path) as img:
             rgb = np.asarray(img.convert("RGB"), dtype=np.float32) / 255.0
-        linear = _srgb_to_rec2020(_srgb_to_linear(rgb))
+        linear = linear_srgb_to_rec2020(srgb_to_linear(rgb))
 
     if max_dimension is not None and max(linear.shape[:2]) > max_dimension:
         height, width = linear.shape[:2]

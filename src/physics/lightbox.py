@@ -3,21 +3,29 @@
 from __future__ import annotations
 
 import math
+import weakref
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from functools import lru_cache
 
 import mlx.core as mx
 import numpy as np
 
 from src.physics.spectral import (
     D65_WHITE_XYZ,
-    SRGB_TO_XYZ_D65,
     WAVELENGTHS_NM,
     XYZ_D65_TO_DISPLAY_P3,
     XYZ_D65_TO_SRGB,
     _asymmetric_gaussian,
-    _bradford_cat_matrix,
     _cie_cmfs_and_illuminant,
+)
+from src.utils.colorimetry import (
+    VALID_OUTPUT_COLOR_SPACES as VALID_OUTPUT_COLOR_SPACES,
+)
+from src.utils.colorimetry import (
+    OutputColorSpace,
+    bradford_cat_matrix,
+    validate_output_color_space,
 )
 from src.utils.stocks import (
     DensitometryMode,
@@ -25,9 +33,6 @@ from src.utils.stocks import (
     FilmStock,
     validate_densitometry_mode,
 )
-
-OutputColorSpace = Literal["srgb", "p3"]
-VALID_OUTPUT_COLOR_SPACES: tuple[OutputColorSpace, ...] = ("srgb", "p3")
 
 
 def _pack_iso53_band_weights(
@@ -164,22 +169,6 @@ def get_status_filter_weights(status: DensitometryMode | str) -> np.ndarray:
     return _ISO53_STATUS_WEIGHTS[mode]
 
 
-# CIE 1976 L*a*b* piecewise constants
-_LAB_DELTA = 6.0 / 29.0
-_LAB_DELTA3 = _LAB_DELTA**3
-_LAB_THREE_DELTA2 = 3.0 * (_LAB_DELTA**2)
-_LAB_INV_3D2 = 1.0 / _LAB_THREE_DELTA2
-_LAB_FOUR_29 = 4.0 / 29.0
-
-
-def validate_output_color_space(color_space: OutputColorSpace | str) -> OutputColorSpace:
-    """Validate an output display color space string against `VALID_OUTPUT_COLOR_SPACES`."""
-    if color_space not in VALID_OUTPUT_COLOR_SPACES:
-        valid = ", ".join(VALID_OUTPUT_COLOR_SPACES)
-        raise ValueError(f"Unknown color_space '{color_space}'. Choose from: {valid}")
-    return color_space  # type: ignore[return-value]
-
-
 @dataclass(frozen=True)
 class LightboxTables:
     """Pre-integrated 36-band Beer-Lambert dye tables and 3D lightbox LUT for GPU readout."""
@@ -282,7 +271,7 @@ def _build_lightbox_projection(
     t_clear = np.power(10.0, -0.75 * d_min_spectrum)
     clear_white_xyz = np.sum((illum_spd * t_clear)[:, None] * cmfs, axis=0)
     clear_white_xyz = clear_white_xyz / clear_white_xyz[1]
-    cat_to_d65 = _bradford_cat_matrix(clear_white_xyz, D65_WHITE_XYZ)
+    cat_to_d65 = bradford_cat_matrix(clear_white_xyz, D65_WHITE_XYZ)
     xyz_norm_scale = 1.0 / float(np.sum((illum_spd * t_clear) * cmfs[:, 1]))
     illum_cmfs = (illum_spd[:, None] * cmfs) * xyz_norm_scale
     xyz_to_d65_srgb = (XYZ_D65_TO_SRGB @ cat_to_d65).T
@@ -300,7 +289,6 @@ class SpectralDensitometer:
     d_min_visual: float
     illum_cmfs: np.ndarray
     cat_to_d65: np.ndarray
-    xyz_to_d65_srgb: np.ndarray
     viewing_flare: float
 
     def _project_transmittance(
@@ -347,7 +335,7 @@ class SpectralDensitometer:
         if mode == "visual":
             t_vis = self.visual_transmittance(cmy_net, chunk_pixels=chunk_pixels)
             return np.repeat(t_vis[..., None], 3, axis=-1)
-        weights_t = get_status_filter_weights(mode).T.astype(np.float32)
+        weights_t = _ISO53_STATUS_WEIGHTS[mode].T.astype(np.float32)
         return self._project_transmittance(cmy_net, weights_t, chunk_pixels)
 
     def status_density(
@@ -359,26 +347,13 @@ class SpectralDensitometer:
         trans = self.status_transmittance(cmy_net, status=status)
         return (-np.log10(np.maximum(trans, 1e-8))).astype(np.float64)
 
-    def unclipped_lightbox_srgb_and_xyz(
-        self, cmy_net_vec: np.ndarray
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """Compute unclipped D65-adapted linear sRGB and CIE XYZ for net CMY dye vectors."""
-        cmy_arr = np.atleast_2d(np.asarray(cmy_net_vec, dtype=np.float64))
-        u_norm = cmy_arr / self.net_dmax
-        d_spec = self.d_min_spectrum[None, :] + u_norm @ self.weighted_dyes
-        trans = np.power(10.0, -d_spec) + self.viewing_flare
-        xyz_illum = trans @ self.illum_cmfs
-        xyz_d65 = xyz_illum @ self.cat_to_d65.T
-        srgb_lin_unclipped = xyz_illum @ self.xyz_to_d65_srgb
-        return srgb_lin_unclipped, xyz_d65
-
 
 def build_spectral_densitometer(
     stock: FilmStock, lightbox_tables: LightboxTables
 ) -> SpectralDensitometer:
     """Build an exact 36-band Beer-Lambert densitometer aligned with `build_lightbox_tables`."""
     cmfs, illum_spd, _ = _cie_cmfs_and_illuminant(stock.illuminant)
-    net_dmax = max(stock.d_max_target - float(np.mean(stock.d_min_rgb)), 1.5)
+    net_dmax = stock.net_dmax
     d_min_spec = np.asarray(lightbox_tables.d_min_spectrum, dtype=np.float64)
     weighted_dyes = np.asarray(lightbox_tables.dye_extinction_cmy, dtype=np.float64)
 
@@ -386,9 +361,7 @@ def build_spectral_densitometer(
     visual_weights = y_weights / float(np.sum(y_weights))
     t_dmin_vis = float(np.sum(np.power(10.0, -d_min_spec) * visual_weights))
     d_min_visual = -math.log10(max(t_dmin_vis, 1e-12))
-    illum_cmfs, cat_to_d65, xyz_to_d65_srgb = _build_lightbox_projection(
-        illum_spd, cmfs, d_min_spec
-    )
+    illum_cmfs, cat_to_d65, _ = _build_lightbox_projection(illum_spd, cmfs, d_min_spec)
 
     return SpectralDensitometer(
         net_dmax=net_dmax,
@@ -398,7 +371,6 @@ def build_spectral_densitometer(
         d_min_visual=d_min_visual,
         illum_cmfs=illum_cmfs,
         cat_to_d65=cat_to_d65,
-        xyz_to_d65_srgb=xyz_to_d65_srgb,
         viewing_flare=float(stock.viewing_flare),
     )
 
@@ -416,7 +388,7 @@ def build_lightbox_tables(stock: FilmStock, lut_size: int = 64) -> LightboxTable
     dyes_cmy = np.stack([build_dye_curve(dye, wavelengths) for dye in stock.dyes_cmy], axis=0)
     d_min_spectrum = build_d_min_spectrum(stock, wavelengths)
 
-    net_dmax = max(stock.d_max_target - float(np.mean(stock.d_min_rgb)), 1.5)
+    net_dmax = stock.net_dmax
     coupler_weights = _calibrate_neutral_dye_weights(dyes_cmy, illum_spd, cmfs, net_dmax)
     weighted_dyes = coupler_weights[:, None] * dyes_cmy
 
@@ -588,9 +560,11 @@ if (C < 1e-6f) {
 
 float da = a / C;
 float db = b / C;
-bool inside = in_unit_cube(rgb_tgt);
+float lo = 0.0f;
+float hi = C;
+int iters = 12;
 
-if (inside) {
+if (in_unit_cube(rgb_tgt)) {
     float c_probe = C / knee;
     if (in_unit_cube(lab_chroma_to_target_rgb(fy, xyz.y, da, db, c_probe, m0, m1, m2))) {
         rgb_out[base3 + 0u] = rgb_tgt.x;
@@ -598,35 +572,12 @@ if (inside) {
         rgb_out[base3 + 2u] = rgb_tgt.z;
         return;
     }
-    float lo = C;
-    float hi = c_probe;
-    for (int it = 0; it < 9; ++it) {
-        float mid = 0.5f * (lo + hi);
-        if (in_unit_cube(lab_chroma_to_target_rgb(fy, xyz.y, da, db, mid, m0, m1, m2))) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    float c_max = max(lo, 1e-6f);
-    float d = C / c_max;
-    float t = max(d - knee, 0.0f);
-    float s = max(1.0f - knee, 1e-5f);
-    float d_new = knee + s * (t / (t + s));
-    float3 out_c = clamp(
-        lab_chroma_to_target_rgb(fy, xyz.y, da, db, d_new * c_max, m0, m1, m2),
-        float3(0.0f),
-        float3(1.0f)
-    );
-    rgb_out[base3 + 0u] = out_c.x;
-    rgb_out[base3 + 1u] = out_c.y;
-    rgb_out[base3 + 2u] = out_c.z;
-    return;
+    lo = C;
+    hi = c_probe;
+    iters = 9;
 }
 
-float lo = 0.0f;
-float hi = C;
-for (int it = 0; it < 12; ++it) {
+for (int it = 0; it < iters; ++it) {
     float mid = 0.5f * (lo + hi);
     if (in_unit_cube(lab_chroma_to_target_rgb(fy, xyz.y, da, db, mid, m0, m1, m2))) {
         lo = mid;
@@ -649,36 +600,55 @@ rgb_out[base3 + 1u] = out_c.y;
 rgb_out[base3 + 2u] = out_c.z;
 """
 
-_COMPILED_LUT3D_KERNEL = None
-_COMPILED_GAMUT_MAP_KERNEL = None
+_LIGHTBOX_LUT_GPU_CACHE: dict[int, mx.array] = {}
 _GAMUT_MAT_GPU_CACHE: dict[OutputColorSpace, mx.array] = {}
 
 
+@lru_cache(maxsize=1)
 def _get_lut3d_kernel():
     """Compile and cache the inline Metal trilinear 3D Beer-Lambert LUT interpolation kernel."""
-    global _COMPILED_LUT3D_KERNEL
-    if _COMPILED_LUT3D_KERNEL is None:
-        _COMPILED_LUT3D_KERNEL = mx.fast.metal_kernel(
-            name="beer_lambert_lut3d_kernel",
-            input_names=["cmy_in", "lut", "max_density_inv", "lut_params"],
-            output_names=["rgb_out"],
-            source=_LUT3D_KERNEL_BODY,
-        )
-    return _COMPILED_LUT3D_KERNEL
+    return mx.fast.metal_kernel(
+        name="beer_lambert_lut3d_kernel",
+        input_names=["cmy_in", "lut", "max_density_inv", "lut_params"],
+        output_names=["rgb_out"],
+        source=_LUT3D_KERNEL_BODY,
+    )
 
 
+@lru_cache(maxsize=1)
 def _get_gamut_map_kernel():
     """Compile and cache the inline Metal CIE Lab constant-hue gamut compression kernel."""
-    global _COMPILED_GAMUT_MAP_KERNEL
-    if _COMPILED_GAMUT_MAP_KERNEL is None:
-        _COMPILED_GAMUT_MAP_KERNEL = mx.fast.metal_kernel(
-            name="cielab_hue_preserving_gamut_map_kernel",
-            input_names=["rgb_in", "xyz_to_tgt", "knee_param", "n_pixels_param"],
-            output_names=["rgb_out"],
-            header=_GAMUT_MAP_KERNEL_HEADER,
-            source=_GAMUT_MAP_KERNEL_BODY,
-        )
-    return _COMPILED_GAMUT_MAP_KERNEL
+    return mx.fast.metal_kernel(
+        name="cielab_hue_preserving_gamut_map_kernel",
+        input_names=["rgb_in", "xyz_to_tgt", "knee_param", "n_pixels_param"],
+        output_names=["rgb_out"],
+        header=_GAMUT_MAP_KERNEL_HEADER,
+        source=_GAMUT_MAP_KERNEL_BODY,
+    )
+
+
+def _dispatch_rgb_strips(
+    arr_mx: mx.array,
+    strip_rows: int,
+    launch_strip: Callable[[mx.array, int], mx.array],
+) -> mx.array:
+    """Run a 1D-pixel Metal kernel over `(H, W, 3)` in row strips to bound intermediate buffers."""
+    height, width, _ = arr_mx.shape
+    strips: list[mx.array] = []
+    for row_start in range(0, height, strip_rows):
+        row_end = min(row_start + strip_rows, height)
+        strip_height = row_end - row_start
+        n_pixels = strip_height * width
+        chunk = arr_mx if (row_start == 0 and row_end == height) else arr_mx[row_start:row_end]
+        flat_out = launch_strip(mx.contiguous(chunk).reshape(-1), n_pixels)
+        strip_out = flat_out.reshape((strip_height, width, 3))
+        mx.eval(strip_out)
+        strips.append(strip_out)
+    if len(strips) == 1:
+        return strips[0]
+    out = mx.concatenate(strips, axis=0)
+    mx.eval(out)
+    return out
 
 
 def apply_cmy_spectral_lut(
@@ -686,173 +656,28 @@ def apply_cmy_spectral_lut(
 ) -> mx.array:
     """Evaluate 36-band Beer-Lambert transmission and D55 lightbox colorimetry via Metal 3D LUT."""
     kernel = _get_lut3d_kernel()
-    height, width, _ = cmy_density.shape
     lut_size = lightbox_tables.cmy_density_lut.shape[0]
-
-    lut_mx = mx.array(lightbox_tables.cmy_density_lut.reshape(-1))
+    cache_key = id(lightbox_tables)
+    if cache_key not in _LIGHTBOX_LUT_GPU_CACHE:
+        lut_arr = mx.array(lightbox_tables.cmy_density_lut.reshape(-1))
+        mx.eval(lut_arr)
+        _LIGHTBOX_LUT_GPU_CACHE[cache_key] = lut_arr
+        weakref.finalize(lightbox_tables, _LIGHTBOX_LUT_GPU_CACHE.pop, cache_key, None)
+    lut_mx = _LIGHTBOX_LUT_GPU_CACHE[cache_key]
     inv_max = mx.array(np.array([1.0 / lightbox_tables.cmy_lut_max_density], dtype=np.float32))
 
-    strips: list[mx.array] = []
-    for row_start in range(0, height, strip_rows):
-        row_end = min(row_start + strip_rows, height)
-        strip_height = row_end - row_start
-        n_pixels = strip_height * width
+    def _launch(flat_in: mx.array, n_pixels: int) -> mx.array:
         params = mx.array(np.array([n_pixels, lut_size], dtype=np.int32))
         (rgb_flat,) = kernel(
-            inputs=[
-                mx.contiguous(cmy_density[row_start:row_end]).reshape(-1),
-                lut_mx,
-                inv_max,
-                params,
-            ],
+            inputs=[flat_in, lut_mx, inv_max, params],
             grid=(n_pixels, 1, 1),
             threadgroup=(256, 1, 1),
             output_shapes=[(n_pixels * 3,)],
             output_dtypes=[mx.float32],
         )
-        strip_out = rgb_flat.reshape((strip_height, width, 3))
-        mx.eval(strip_out)
-        strips.append(strip_out)
+        return rgb_flat
 
-    out = mx.concatenate(strips, axis=0) if len(strips) > 1 else strips[0]
-    mx.eval(out)
-    return out
-
-
-def _lab_f_np(values: np.ndarray) -> np.ndarray:
-    """Evaluate the CIE 1976 L*a*b* forward transfer function on non-negative normalized XYZ."""
-    return np.where(
-        values > _LAB_DELTA3,
-        np.cbrt(np.maximum(values, 0.0)),
-        _LAB_INV_3D2 * values + _LAB_FOUR_29,
-    )
-
-
-def _lab_f_inv_np(values: np.ndarray) -> np.ndarray:
-    """Evaluate the CIE 1976 L*a*b* inverse transfer function."""
-    return np.where(
-        values > _LAB_DELTA,
-        values * values * values,
-        _LAB_THREE_DELTA2 * (values - _LAB_FOUR_29),
-    )
-
-
-def gamut_map_linear_rgb_cpu(
-    unclipped_linear_srgb: np.ndarray,
-    color_space: OutputColorSpace = "srgb",
-    knee: float = 0.90,
-) -> np.ndarray:
-    """Smoothly compress unclipped linear D65 sRGB into sRGB or Display P3 at constant (L*, hue).
-
-    Preserves photopic luminance `Y`, exact neutral grays (`R == G == B`), and CIE `L*a*b*` hue
-    angle (`0 deg` clipping hue twist) using a `C^1`-smooth rational chroma shoulder above `knee`
-    of the target gamut boundary while leaving colors inside the `knee` core untouched.
-    """
-    target_space = validate_output_color_space(color_space)
-    xyz_to_tgt = XYZ_D65_TO_SRGB if target_space == "srgb" else XYZ_D65_TO_DISPLAY_P3
-    k_val = float(np.clip(knee, 0.5, 0.9999))
-    s_span = max(1.0 - k_val, 1e-5)
-
-    arr = np.asarray(unclipped_linear_srgb, dtype=np.float64)
-    orig_shape = arr.shape
-    flat = arr.reshape(-1, 3)
-
-    xyz = np.maximum(flat @ SRGB_TO_XYZ_D65.T, 0.0)
-    y_vals = xyz[:, 1]
-    super_white = y_vals > 1.0
-    if np.any(super_white):
-        xyz[super_white] = xyz[super_white] / y_vals[super_white, None]
-        y_vals = xyz[:, 1]
-
-    rgb_tgt = xyz @ xyz_to_tgt.T
-    out = np.clip(rgb_tgt, 0.0, 1.0)
-
-    nonzero = y_vals > 1e-7
-    if not np.any(nonzero):
-        return np.zeros(orig_shape, dtype=np.float32)
-
-    fx = _lab_f_np(xyz[:, 0] / D65_WHITE_XYZ[0])
-    fy = _lab_f_np(xyz[:, 1] / D65_WHITE_XYZ[1])
-    fz = _lab_f_np(xyz[:, 2] / D65_WHITE_XYZ[2])
-    a_val = 500.0 * (fx - fy)
-    b_val = 200.0 * (fy - fz)
-    chroma = np.hypot(a_val, b_val)
-
-    chrom_mask = nonzero & (chroma >= 1e-6)
-    if not np.any(chrom_mask):
-        out[~nonzero] = 0.0
-        return out.astype(np.float32).reshape(orig_shape)
-
-    def _eval_rgb(
-        fy_v: np.ndarray, y_v: np.ndarray, da_v: np.ndarray, db_v: np.ndarray, c_v: np.ndarray
-    ) -> np.ndarray:
-        fx_t = fy_v + (c_v * da_v) / 500.0
-        fz_t = fy_v - (c_v * db_v) / 200.0
-        xyz_t = np.stack(
-            [D65_WHITE_XYZ[0] * _lab_f_inv_np(fx_t), y_v, D65_WHITE_XYZ[2] * _lab_f_inv_np(fz_t)],
-            axis=-1,
-        )
-        return xyz_t @ xyz_to_tgt.T
-
-    def _in_cube(rgb_v: np.ndarray) -> np.ndarray:
-        return np.all((rgb_v >= 0.0) & (rgb_v <= 1.0), axis=-1)
-
-    idx_c = np.where(chrom_mask)[0]
-    fy_c = fy[idx_c]
-    y_c = y_vals[idx_c]
-    c_c = chroma[idx_c]
-    da_c = a_val[idx_c] / c_c
-    db_c = b_val[idx_c] / c_c
-    inside_c = _in_cube(rgb_tgt[idx_c])
-
-    # In-gamut pixels: compress only those in the outer `(knee, 1.0]` boundary cushion
-    in_idx = np.where(inside_c)[0]
-    if in_idx.size > 0:
-        c_probe = c_c[in_idx] / k_val
-        probe_ok = _in_cube(
-            _eval_rgb(fy_c[in_idx], y_c[in_idx], da_c[in_idx], db_c[in_idx], c_probe)
-        )
-        out[idx_c[in_idx[probe_ok]]] = rgb_tgt[idx_c[in_idx[probe_ok]]]
-
-        near_idx = in_idx[~probe_ok]
-        if near_idx.size > 0:
-            lo = c_c[near_idx].copy()
-            hi = c_probe[~probe_ok].copy()
-            for _ in range(9):
-                mid = 0.5 * (lo + hi)
-                ok = _in_cube(
-                    _eval_rgb(fy_c[near_idx], y_c[near_idx], da_c[near_idx], db_c[near_idx], mid)
-                )
-                lo = np.where(ok, mid, lo)
-                hi = np.where(ok, hi, mid)
-            c_max = np.maximum(lo, 1e-6)
-            d_rel = c_c[near_idx] / c_max
-            t_ex = np.maximum(d_rel - k_val, 0.0)
-            d_new = k_val + s_span * (t_ex / (t_ex + s_span))
-            mapped = _eval_rgb(
-                fy_c[near_idx], y_c[near_idx], da_c[near_idx], db_c[near_idx], d_new * c_max
-            )
-            out[idx_c[near_idx]] = np.clip(mapped, 0.0, 1.0)
-
-    # Out-of-gamut pixels: find exact boundary C_max in `[0, C]` and apply smooth compression
-    oog_idx = np.where(~inside_c)[0]
-    if oog_idx.size > 0:
-        lo = np.zeros(oog_idx.size, dtype=np.float64)
-        hi = c_c[oog_idx].copy()
-        for _ in range(12):
-            mid = 0.5 * (lo + hi)
-            ok = _in_cube(_eval_rgb(fy_c[oog_idx], y_c[oog_idx], da_c[oog_idx], db_c[oog_idx], mid))
-            lo = np.where(ok, mid, lo)
-            hi = np.where(ok, hi, mid)
-        c_max = np.maximum(lo, 1e-6)
-        d_rel = c_c[oog_idx] / c_max
-        t_ex = np.maximum(d_rel - k_val, 0.0)
-        d_new = k_val + s_span * (t_ex / (t_ex + s_span))
-        mapped = _eval_rgb(fy_c[oog_idx], y_c[oog_idx], da_c[oog_idx], db_c[oog_idx], d_new * c_max)
-        out[idx_c[oog_idx]] = np.clip(mapped, 0.0, 1.0)
-
-    out[~nonzero] = 0.0
-    return out.astype(np.float32).reshape(orig_shape)
+    return _dispatch_rgb_strips(cmy_density, strip_rows, _launch)
 
 
 def gamut_map_linear_rgb(
@@ -873,7 +698,6 @@ def gamut_map_linear_rgb(
         if isinstance(unclipped_linear_srgb, mx.array)
         else mx.array(np.asarray(unclipped_linear_srgb, dtype=np.float32))
     )
-    height, width, _ = rgb_mx.shape
 
     if target_space not in _GAMUT_MAT_GPU_CACHE:
         mat = XYZ_D65_TO_SRGB if target_space == "srgb" else XYZ_D65_TO_DISPLAY_P3
@@ -883,28 +707,15 @@ def gamut_map_linear_rgb(
     mat_gpu = _GAMUT_MAT_GPU_CACHE[target_space]
     knee_mx = mx.array(np.array([float(knee)], dtype=np.float32))
 
-    strips: list[mx.array] = []
-    for row_start in range(0, height, strip_rows):
-        row_end = min(row_start + strip_rows, height)
-        strip_height = row_end - row_start
-        n_pixels = strip_height * width
+    def _launch(flat_in: mx.array, n_pixels: int) -> mx.array:
         n_param = mx.array(np.array([n_pixels], dtype=np.int32))
         (rgb_flat,) = kernel(
-            inputs=[
-                mx.contiguous(rgb_mx[row_start:row_end]).reshape(-1),
-                mat_gpu,
-                knee_mx,
-                n_param,
-            ],
+            inputs=[flat_in, mat_gpu, knee_mx, n_param],
             grid=(n_pixels, 1, 1),
             threadgroup=(256, 1, 1),
             output_shapes=[(n_pixels * 3,)],
             output_dtypes=[mx.float32],
         )
-        strip_out = rgb_flat.reshape((strip_height, width, 3))
-        mx.eval(strip_out)
-        strips.append(strip_out)
+        return rgb_flat
 
-    out = mx.concatenate(strips, axis=0) if len(strips) > 1 else strips[0]
-    mx.eval(out)
-    return out
+    return _dispatch_rgb_strips(rgb_mx, strip_rows, _launch)

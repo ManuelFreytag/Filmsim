@@ -133,7 +133,6 @@ class DyeSpaceReferenceSpec:
 
     target_id: str
     standard: str = "IT8.7/1"
-    url: str | None = None
     sha256: str | None = None
     illuminant: str = "D50"
 
@@ -163,6 +162,11 @@ class FilmStock:
     d_min_spectrum: tuple[float, ...] | None = None
     characteristic_curves: CharacteristicCurvesSpec | None = None
     dye_space_reference: DyeSpaceReferenceSpec | None = None
+
+    @property
+    def net_dmax(self) -> float:
+        """Return net peak dye density (`d_max_target - mean(d_min_rgb)`), floored at 1.5 OD."""
+        return max(self.d_max_target - sum(self.d_min_rgb) / 3.0, 1.5)
 
 
 def default_stocks_dir() -> Path:
@@ -340,12 +344,10 @@ def _parse_dye_space_reference(raw: dict[str, Any]) -> DyeSpaceReferenceSpec:
     target_id = str(raw["target_id"]).strip()
     if not target_id:
         raise ValueError("dye_space_reference.target_id must be a non-empty string")
-    raw_url = raw.get("url")
     raw_sha = raw.get("sha256")
     return DyeSpaceReferenceSpec(
         target_id=target_id,
         standard=str(raw.get("standard", "IT8.7/1")).strip() or "IT8.7/1",
-        url=str(raw_url).strip() if raw_url else None,
         sha256=str(raw_sha).strip().lower() if raw_sha else None,
         illuminant=str(raw.get("illuminant", "D50")).strip() or "D50",
     )

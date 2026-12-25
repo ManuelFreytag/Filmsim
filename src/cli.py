@@ -152,20 +152,13 @@ def _cmd_develop(args: argparse.Namespace) -> int:
                 dr_note = f", DR{dr_pct}"
         for stock_key in stock_keys:
             cfg = DevelopConfig(
-                stock_name=stock_key,
                 film_format=args.format,
-                ev_compensation=args.ev,
-                auto_exposure=args.auto_exposure,
-                wb_mode=wb_mode,
-                honor_fuji_dr=honor_fuji_dr,
                 samples_per_pixel=args.samples,
-                max_dimension=args.max_dim,
                 render_microscope=args.microscope,
                 microscope_center_xy=args.microscope_xy,
                 color_space=args.color_space,
                 push_stops=args.push,
                 agitation=args.agitation,
-                upsampler=args.upsampler,
             )
             push_note = f", push={args.push:+.1f}EV" if args.push != 0.0 else ""
             agit_note = f", agit={args.agitation}" if args.agitation != "rotary" else ""

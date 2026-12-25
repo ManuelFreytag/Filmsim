@@ -6,6 +6,7 @@ import hashlib
 import warnings
 import weakref
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -25,63 +26,40 @@ from src.physics.spectral_luts import (
     sample_lut_cubic_2d,
     xyz_to_tc_b,
 )
+from src.utils.colorimetry import (
+    D65_WHITE_XYZ,
+    DISPLAY_P3_TO_SRGB,
+    DISPLAY_P3_TO_XYZ_D65,
+    REC2020_TO_SRGB,
+    REC2020_TO_XYZ_D65,
+    SRGB_TO_REC2020,
+    SRGB_TO_XYZ_D65,
+    XYZ_D65_TO_DISPLAY_P3,
+    XYZ_D65_TO_REC2020,
+    XYZ_D65_TO_SRGB,
+    bradford_cat_matrix,
+    linear_srgb_to_rec2020,
+)
 from src.utils.stocks import FilmStock, SensitivityBand
 
 WAVELENGTHS_NM = np.arange(380.0, 740.0, 10.0, dtype=np.float64)
 
 InputColorSpace = Literal["rec2020", "srgb"]
-VALID_INPUT_COLOR_SPACES: tuple[InputColorSpace, ...] = ("rec2020", "srgb")
 
-# Reference CIE D65 2-degree white point shared across sRGB, Display P3, and Rec.2020 matrices
-# so neutral grays (R == G == B) map identically across every RGB space to float64 precision.
-D65_WHITE_XYZ = np.array([0.95047, 1.00000, 1.08883], dtype=np.float64)
-
-
-def _rgb_to_xyz_matrix(
-    primaries_xy: tuple[tuple[float, float], tuple[float, float], tuple[float, float]],
-    white_xyz: np.ndarray = D65_WHITE_XYZ,
-) -> np.ndarray:
-    """Compute the exact 3x3 linear RGB -> CIE XYZ matrix from primary xy coordinates and white."""
-    xs = np.array([p[0] for p in primaries_xy], dtype=np.float64)
-    ys = np.array([p[1] for p in primaries_xy], dtype=np.float64)
-    prim_mat = np.stack([xs / ys, np.ones(3, dtype=np.float64), (1.0 - xs - ys) / ys], axis=0)
-    scales = np.linalg.solve(prim_mat, white_xyz)
-    return prim_mat * scales[None, :]
-
-
-# Standard sRGB (IEC 61966-2-1, D65) <-> CIE XYZ matrices
-SRGB_TO_XYZ_D65 = np.array(
-    [
-        [0.4124564, 0.3575761, 0.1804375],
-        [0.2126729, 0.7151522, 0.0721750],
-        [0.0193339, 0.1191920, 0.9503041],
-    ],
-    dtype=np.float64,
+# Re-export shared CIE/RGB matrices and helpers so existing `src.physics.spectral` callers work.
+__all_colorimetry__ = (
+    D65_WHITE_XYZ,
+    DISPLAY_P3_TO_SRGB,
+    DISPLAY_P3_TO_XYZ_D65,
+    REC2020_TO_SRGB,
+    REC2020_TO_XYZ_D65,
+    SRGB_TO_REC2020,
+    SRGB_TO_XYZ_D65,
+    XYZ_D65_TO_DISPLAY_P3,
+    XYZ_D65_TO_REC2020,
+    XYZ_D65_TO_SRGB,
+    linear_srgb_to_rec2020,
 )
-XYZ_D65_TO_SRGB = np.linalg.inv(SRGB_TO_XYZ_D65)
-
-# Wide-gamut ITU-R BT.2020 (Rec.2020, D65) <-> CIE XYZ matrices
-REC2020_TO_XYZ_D65 = _rgb_to_xyz_matrix(((0.708, 0.292), (0.170, 0.797), (0.131, 0.046)))
-XYZ_D65_TO_REC2020 = np.linalg.inv(REC2020_TO_XYZ_D65)
-
-# Wide-gamut Display P3 (SMPTE RP 431-2 primaries, D65 white) <-> CIE XYZ matrices
-DISPLAY_P3_TO_XYZ_D65 = _rgb_to_xyz_matrix(((0.680, 0.320), (0.265, 0.690), (0.150, 0.060)))
-XYZ_D65_TO_DISPLAY_P3 = np.linalg.inv(DISPLAY_P3_TO_XYZ_D65)
-
-# Exact inter-space conversion matrices (row sums == 1.0 for exact neutral preservation)
-SRGB_TO_REC2020 = XYZ_D65_TO_REC2020 @ SRGB_TO_XYZ_D65
-REC2020_TO_SRGB = XYZ_D65_TO_SRGB @ REC2020_TO_XYZ_D65
-SRGB_TO_DISPLAY_P3 = XYZ_D65_TO_DISPLAY_P3 @ SRGB_TO_XYZ_D65
-DISPLAY_P3_TO_SRGB = XYZ_D65_TO_SRGB @ DISPLAY_P3_TO_XYZ_D65
-REC2020_TO_DISPLAY_P3 = XYZ_D65_TO_DISPLAY_P3 @ REC2020_TO_XYZ_D65
-DISPLAY_P3_TO_REC2020 = XYZ_D65_TO_REC2020 @ DISPLAY_P3_TO_XYZ_D65
-
-
-def linear_srgb_to_rec2020(linear_srgb: np.ndarray) -> np.ndarray:
-    """Convert linear D65 sRGB radiance to linear D65 Rec.2020 without gamut clipping."""
-    arr = np.asarray(linear_srgb, dtype=np.float32)
-    mat = SRGB_TO_REC2020.astype(np.float32).T
-    return np.maximum(arr @ mat, 0.0).astype(np.float32)
 
 
 @dataclass(frozen=True)
@@ -146,22 +124,6 @@ def _cie_cmfs_and_illuminant(illuminant_name: str) -> tuple[np.ndarray, np.ndarr
     return cmfs.values, illum.values, d65.values
 
 
-def _bradford_cat_matrix(src_white_xyz: np.ndarray, dst_white_xyz: np.ndarray) -> np.ndarray:
-    """Compute the 3x3 Bradford chromatic adaptation matrix between two XYZ white points."""
-    m_bradford = np.array(
-        [
-            [0.8951, 0.2664, -0.1614],
-            [-0.7502, 1.7135, 0.0367],
-            [0.0389, -0.0685, 1.0296],
-        ],
-        dtype=np.float64,
-    )
-    src_lms = m_bradford @ src_white_xyz
-    dst_lms = m_bradford @ dst_white_xyz
-    scale = np.diag(dst_lms / src_lms)
-    return np.linalg.inv(m_bradford) @ scale @ m_bradford
-
-
 def _scene_illuminant_cat(scene_illuminant: str | None, observer_name: str) -> np.ndarray:
     """Return the 3x3 Bradford CAT from D65 to `scene_illuminant` (identity for D65 / None)."""
     if scene_illuminant is None or scene_illuminant.upper() == "D65":
@@ -172,7 +134,7 @@ def _scene_illuminant_cat(scene_illuminant: str | None, observer_name: str) -> n
     illum_spd = colour.SDS_ILLUMINANTS[scene_illuminant].copy().align(shape).values
     white_xyz = np.sum(illum_spd[:, None] * cmfs, axis=0)
     white_xyz = white_xyz / max(float(white_xyz[1]), 1e-12)
-    return _bradford_cat_matrix(D65_WHITE_XYZ, white_xyz)
+    return bradford_cat_matrix(D65_WHITE_XYZ, white_xyz)
 
 
 def _prefilter_cubic_2d_float4(table_2d: np.ndarray) -> np.ndarray:
@@ -420,24 +382,21 @@ if (idx4 == n_quads) {
 }
 """
 
-_COMPILED_ACTINIC_LUT2D_KERNEL = None
 _ACTINIC_LUT_GPU_CACHE: dict[int, mx.array] = {}
 _ACTINIC_MAT_GPU_CACHE: dict[int, dict[InputColorSpace, mx.array]] = {}
 _ACTINIC_PARAMS_CACHE: dict[tuple[int, int], mx.array] = {}
 
 
+@lru_cache(maxsize=1)
 def _get_actinic_lut2d_kernel():
     """Compile and cache the inline Metal 2D cubic B-spline `tc` spectral LUT kernel."""
-    global _COMPILED_ACTINIC_LUT2D_KERNEL
-    if _COMPILED_ACTINIC_LUT2D_KERNEL is None:
-        _COMPILED_ACTINIC_LUT2D_KERNEL = mx.fast.metal_kernel(
-            name="actinic_spectral_lut2d_cubic_vec4_kernel",
-            input_names=["rgb_in", "lut", "rgb_to_xyz", "lut_params"],
-            output_names=["actinic_out"],
-            header=_ACTINIC_LUT2D_KERNEL_HEADER,
-            source=_ACTINIC_LUT2D_KERNEL_BODY,
-        )
-    return _COMPILED_ACTINIC_LUT2D_KERNEL
+    return mx.fast.metal_kernel(
+        name="actinic_spectral_lut2d_cubic_vec4_kernel",
+        input_names=["rgb_in", "lut", "rgb_to_xyz", "lut_params"],
+        output_names=["actinic_out"],
+        header=_ACTINIC_LUT2D_KERNEL_HEADER,
+        source=_ACTINIC_LUT2D_KERNEL_BODY,
+    )
 
 
 def apply_actinic_spectral_lut(
@@ -479,37 +438,30 @@ def apply_actinic_spectral_lut(
         mat_cache[src_space] = mat_arr
     mat_mx = mat_cache[src_space]
 
-    n_pixels = height * width
     max_single_dispatch = 67_108_864
-    if n_pixels <= max_single_dispatch:
-        p_key = (n_pixels, lut_n)
-        if p_key not in _ACTINIC_PARAMS_CACHE:
-            p_arr = mx.array(np.array([n_pixels, lut_n], dtype=np.int32))
-            mx.eval(p_arr)
-            _ACTINIC_PARAMS_CACHE[p_key] = p_arr
-        params = _ACTINIC_PARAMS_CACHE[p_key]
-        n_threads = (n_pixels >> 2) + (1 if (n_pixels & 3) else 0)
-        (actinic_flat,) = kernel(
-            inputs=[rgb_mx.reshape(-1), lut_mx, mat_mx, params],
-            grid=(max(1, n_threads), 1, 1),
-            threadgroup=(256, 1, 1),
-            output_shapes=[(n_pixels * 3,)],
-            output_dtypes=[mx.float32],
-        )
-        out = actinic_flat.reshape((height, width, 3))
-        mx.eval(out)
-        return out
+    single_dispatch = (height * width) <= max_single_dispatch
+    strip_rows = height if single_dispatch else max(1, (max_single_dispatch // max(width, 1)) & ~3)
 
-    strip_rows = max(1, (max_single_dispatch // max(width, 1)) & ~3)
     strips: list[mx.array] = []
     for row_start in range(0, height, strip_rows):
         row_end = min(row_start + strip_rows, height)
         strip_height = row_end - row_start
         spixels = strip_height * width
-        params = mx.array(np.array([spixels, lut_n], dtype=np.int32))
+        if single_dispatch:
+            p_key = (spixels, lut_n)
+            if p_key not in _ACTINIC_PARAMS_CACHE:
+                p_arr = mx.array(np.array([spixels, lut_n], dtype=np.int32))
+                mx.eval(p_arr)
+                _ACTINIC_PARAMS_CACHE[p_key] = p_arr
+            params = _ACTINIC_PARAMS_CACHE[p_key]
+            chunk_in = rgb_mx
+        else:
+            params = mx.array(np.array([spixels, lut_n], dtype=np.int32))
+            chunk_in = mx.contiguous(rgb_mx[row_start:row_end])
+
         n_threads = (spixels >> 2) + (1 if (spixels & 3) else 0)
         (strip_flat,) = kernel(
-            inputs=[mx.contiguous(rgb_mx[row_start:row_end]).reshape(-1), lut_mx, mat_mx, params],
+            inputs=[chunk_in.reshape(-1), lut_mx, mat_mx, params],
             grid=(max(1, n_threads), 1, 1),
             threadgroup=(256, 1, 1),
             output_shapes=[(spixels * 3,)],
@@ -518,6 +470,9 @@ def apply_actinic_spectral_lut(
         strip_out = strip_flat.reshape((strip_height, width, 3))
         mx.eval(strip_out)
         strips.append(strip_out)
+
+    if len(strips) == 1:
+        return strips[0]
     out = mx.concatenate(strips, axis=0)
     mx.eval(out)
     return out

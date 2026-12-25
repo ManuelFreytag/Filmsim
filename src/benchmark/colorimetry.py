@@ -13,7 +13,7 @@ with warnings.catch_warnings():
     import colour
 
 from src.benchmark.it8 import measure_dye_space_it8_check
-from src.benchmark.sensitometry import MIDGRAY_EXPOSURE, solve_uniform_chemistry
+from src.benchmark.sensitometry import MIDGRAY_EXPOSURE, develop_uniform_patch_strip
 from src.benchmark.specs import (
     ColorimetryAuditResult,
     ColorPatchAudit,
@@ -28,7 +28,7 @@ from src.benchmark.specs import (
 )
 from src.benchmark.synthetic_target import COLORCHECKER_24_LINEAR_SRGB
 from src.physics.chemistry import AgitationMode
-from src.physics.crystals import CalibratedCrystalParams, simulate_crystals_and_dye_clouds
+from src.physics.crystals import CalibratedCrystalParams
 from src.physics.lightbox import (
     LightboxTables,
     apply_cmy_spectral_lut,
@@ -39,10 +39,10 @@ from src.physics.spectral import (
     SRGB_TO_XYZ_D65,
     XYZ_D65_TO_REC2020,
     SpectralTables,
-    _bradford_cat_matrix,
     _cie_cmfs_and_illuminant,
     apply_actinic_spectral_lut,
 )
+from src.utils.colorimetry import bradford_cat_matrix
 from src.utils.export import linear_to_srgb
 from src.utils.stocks import FilmStock
 
@@ -124,35 +124,17 @@ def _develop_actinic_patches(
 ) -> np.ndarray:
     """Develop a list of `(N, 3)` actinic exposure patches through Stages 3-5 into linear sRGB."""
     n_patches = actinic_patches.shape[0]
-    exp_strip = np.empty((patch_px, n_patches * patch_px, 3), dtype=np.float32)
-    dev_strip = np.empty((patch_px, n_patches * patch_px), dtype=np.float32)
-    inh_strip = np.empty((patch_px, n_patches * patch_px, 3), dtype=np.float32)
-
-    for idx in range(n_patches):
-        dev_val, inh_val = solve_uniform_chemistry(
-            actinic_patches[idx],
-            stock,
-            calibrated.base_sensitivities_rgb,
-            pixel_pitch_um=5.76,
-            push_stops=push_stops,
-            agitation=agitation,
-        )
-        x0, x1 = idx * patch_px, (idx + 1) * patch_px
-        exp_strip[:, x0:x1, :] = actinic_patches[idx]
-        dev_strip[:, x0:x1] = dev_val
-        inh_strip[:, x0:x1, :] = inh_val
-
-    cmy_mx = simulate_crystals_and_dye_clouds(
-        actinic_exposure=mx.array(exp_strip),
-        dev_activity=mx.array(dev_strip),
-        iodide_inhibition=mx.array(inh_strip),
-        stock=stock,
-        calibrated=calibrated,
-        origin_x_um=origin_um,
-        origin_y_um=origin_um,
-        pixel_pitch_um=5.76,
+    cmy_mx = develop_uniform_patch_strip(
+        actinic_patches,
+        stock,
+        calibrated,
+        patch_px=patch_px,
         samples_per_pixel=samples_per_pixel,
         seed=seed,
+        origin_um=origin_um,
+        pixel_pitch_um=5.76,
+        push_stops=push_stops,
+        agitation=agitation,
     )
     unclipped_mx = apply_cmy_spectral_lut(cmy_mx, lightbox_tables)
     lin_disp_mx = gamut_map_linear_rgb(unclipped_mx, color_space="srgb")
@@ -167,18 +149,6 @@ def _develop_actinic_patches(
         x1 = (idx + 1) * patch_px - margin
         means[idx] = np.mean(lin_disp[margin : patch_px - margin, x0:x1, :], axis=(0, 1))
     return np.clip(means, 0.0, 1.0)
-
-
-def _build_sector_lookup(
-    memory_color_sectors: dict[str, tuple[str, ...]],
-) -> tuple[list[str], dict[str, str]]:
-    """Return ordered sector names and a lowercase patch-name -> sector mapping."""
-    order = list(memory_color_sectors.keys())
-    lookup: dict[str, str] = {}
-    for sector, names in memory_color_sectors.items():
-        for name in names:
-            lookup[name.strip().lower()] = sector
-    return order, lookup
 
 
 def _compute_sector_breakdown(
@@ -334,7 +304,12 @@ def measure_spectral_upsampling_ground_truth(
     cancels out.
     """
     ref_specs = specs if specs is not None else load_reference_specs()
-    cc_sector_order, cc_sector_lookup = _build_sector_lookup(ref_specs.memory_color_sectors)
+    cc_sector_order = list(ref_specs.memory_color_sectors.keys())
+    cc_sector_lookup = {
+        name.strip().lower(): sector
+        for sector, names in ref_specs.memory_color_sectors.items()
+        for name in names
+    }
     pmc_sector_order = ["skin_tones", "foliage"]
 
     shape_36 = colour.SpectralShape(380, 730, 10)
@@ -398,7 +373,7 @@ def measure_spectral_upsampling_ground_truth(
         illum_obs = (illum_spd[:, None] * cmfs_36) / float(np.sum(illum_spd * cmfs_36[:, 1]))
         white_xyz = np.sum(illum_obs, axis=0)
         white_xyz = white_xyz / max(float(white_xyz[1]), 1e-12)
-        cat_to_d65 = _bradford_cat_matrix(white_xyz, D65_WHITE_XYZ)
+        cat_to_d65 = bradford_cat_matrix(white_xyz, D65_WHITE_XYZ)
         obs_illum_d65 = illum_obs @ cat_to_d65.T
 
         sens_illum = sens_raw * illum_spd[None, :]
@@ -480,7 +455,7 @@ def measure_planckian_sweep(
     bb_ref = colour.sd_blackbody(reference_white_k, shape=shape_36).values.astype(np.float64)
     cmfs_norm = cmfs_36 / float(np.sum(bb_ref * cmfs_36[:, 1]))
     white_ref_xyz = bb_ref @ cmfs_norm
-    cat_ref_to_d65 = _bradford_cat_matrix(white_ref_xyz, D65_WHITE_XYZ)
+    cat_ref_to_d65 = bradford_cat_matrix(white_ref_xyz, D65_WHITE_XYZ)
 
     sens_raw = tables.sensitivity_curves_rgb.astype(np.float64)
     ref_actinic = bb_ref @ sens_raw.T
@@ -592,6 +567,7 @@ def measure_planckian_sweep(
 def _compute_sector_audits(
     patches: list[ColorPatchAudit],
     memory_color_sectors: dict[str, tuple[str, ...]],
+    patch_l_stars: dict[str, tuple[float, float]],
 ) -> tuple[MemoryColorSectorAudit, ...]:
     """Aggregate hue, chroma, and tonal L* behavior over declarative memory-color sectors."""
     by_name = {p.name.strip().lower(): p for p in patches if p.category == "colorchecker_chromatic"}
@@ -602,12 +578,9 @@ def _compute_sector_audits(
             continue
         chroma_ratios = [p.chroma_out / max(p.chroma_in, 1e-6) for p in matched]
         hue_shifts = [p.hue_shift_deg for p in matched]
-        l_in = [float(_linear_srgb_to_lab(np.array(p.input_linear_srgb))[0]) for p in matched]
-        l_out = [
-            float(_linear_srgb_to_lab(np.clip(np.array(p.output_linear_display_rgb), 0.0, 1.0))[0])
-            for p in matched
-        ]
-        delta_l = [lo - li for lo, li in zip(l_out, l_in, strict=True)]
+        l_pairs = [patch_l_stars[p.name.strip().lower()] for p in matched]
+        l_out = [lo for _, lo in l_pairs]
+        delta_l = [lo - li for li, lo in l_pairs]
         audits.append(
             MemoryColorSectorAudit(
                 sector=sector,
@@ -656,7 +629,6 @@ def measure_colorimetry_audit(
     for probe in ref_specs.saturated_primary_probes:
         patch_meta.append((probe.name, "saturated_primary", np.array(probe.rgb, dtype=np.float64)))
 
-    n_patches = len(patch_meta)
     in_rgb_strip = np.stack([p[2] for p in patch_meta], axis=0).astype(np.float32)[None, :, :]
     actinic_patches = np.asarray(
         apply_actinic_spectral_lut(in_rgb_strip, tables, input_color_space="srgb")
@@ -670,35 +642,17 @@ def measure_colorimetry_audit(
         )
     )
 
-    exp_strip = np.empty((patch_px, n_patches * patch_px, 3), dtype=np.float32)
-    dev_strip = np.empty((patch_px, n_patches * patch_px), dtype=np.float32)
-    inh_strip = np.empty((patch_px, n_patches * patch_px, 3), dtype=np.float32)
-
-    for idx in range(n_patches):
-        dev_val, inh_val = solve_uniform_chemistry(
-            actinic_patches[idx],
-            stock,
-            calibrated.base_sensitivities_rgb,
-            pixel_pitch_um=5.76,
-            push_stops=push_stops,
-            agitation=agitation,
-        )
-        x0, x1 = idx * patch_px, (idx + 1) * patch_px
-        exp_strip[:, x0:x1, :] = actinic_patches[idx]
-        dev_strip[:, x0:x1] = dev_val
-        inh_strip[:, x0:x1, :] = inh_val
-
-    cmy_mx = simulate_crystals_and_dye_clouds(
-        actinic_exposure=mx.array(exp_strip),
-        dev_activity=mx.array(dev_strip),
-        iodide_inhibition=mx.array(inh_strip),
-        stock=stock,
-        calibrated=calibrated,
-        origin_x_um=6000.0,
-        origin_y_um=6000.0,
-        pixel_pitch_um=5.76,
+    cmy_mx = develop_uniform_patch_strip(
+        actinic_patches,
+        stock,
+        calibrated,
+        patch_px=patch_px,
         samples_per_pixel=samples_per_pixel,
         seed=seed,
+        origin_um=6000.0,
+        pixel_pitch_um=5.76,
+        push_stops=push_stops,
+        agitation=agitation,
     )
     unclipped_disp_mx = apply_cmy_spectral_lut(cmy_mx, lightbox_tables)
     lin_disp_mx = gamut_map_linear_rgb(unclipped_disp_mx, color_space="srgb")
@@ -715,6 +669,7 @@ def measure_colorimetry_audit(
     neutral_chromas: list[float] = []
     midgray_srgb = (0.0, 0.0, 0.0)
     reported_patches: list[ColorPatchAudit] = []
+    patch_l_stars: dict[str, tuple[float, float]] = {}
 
     for idx, (name, cat, in_rgb) in enumerate(patch_meta):
         x0 = idx * patch_px + margin
@@ -753,6 +708,7 @@ def measure_colorimetry_audit(
 
         is_out_of_gamut = bool(np.any(mean_unclipped < -1e-4) or np.any(mean_unclipped > 1.0))
         de2000 = float(colour.delta_E(lab_in, lab_out, method="CIE 2000"))
+        patch_l_stars[name.strip().lower()] = (float(lab_in[0]), float(lab_out[0]))
 
         reported_patches.append(
             ColorPatchAudit(
@@ -786,12 +742,11 @@ def measure_colorimetry_audit(
 
     cc_hue_abs = [abs(p.hue_shift_deg) for p in cc_chrom]
     cc_chroma_ratios = [p.chroma_out / max(p.chroma_in, 1e-6) for p in cc_chrom]
-    cc_l_stars = [
-        float(_linear_srgb_to_lab(np.clip(np.array(p.output_linear_display_rgb), 0.0, 1.0))[0])
-        for p in cc_all
-    ]
+    cc_l_stars = [patch_l_stars[p.name.strip().lower()][1] for p in cc_all]
     tonal_l_star_span = float(max(cc_l_stars) - min(cc_l_stars)) if cc_l_stars else 0.0
-    sector_audits = _compute_sector_audits(reported_patches, ref_specs.memory_color_sectors)
+    sector_audits = _compute_sector_audits(
+        reported_patches, ref_specs.memory_color_sectors, patch_l_stars
+    )
     prim_hue_abs = [abs(p.hue_shift_deg) for p in primaries]
     prim_clip_twists = [abs(p.clipping_hue_twist_deg) for p in primaries]
 

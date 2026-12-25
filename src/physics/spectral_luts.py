@@ -89,13 +89,18 @@ class LoadedSpectralLUT:
 _LOADED_LUT_CACHE: dict[tuple[Path, int, int], LoadedSpectralLUT] = {}
 
 
+def filmsim_cache_dir(subdir: str) -> Path:
+    """Return a user cache subdirectory under `FILMSIM_CACHE_DIR` / `XDG_CACHE_HOME`."""
+    if env_dir := os.environ.get("FILMSIM_CACHE_DIR"):
+        return Path(env_dir).expanduser() / subdir
+    if xdg_cache := os.environ.get("XDG_CACHE_HOME"):
+        return Path(xdg_cache).expanduser() / "filmsim" / subdir
+    return Path.home() / ".cache" / "filmsim" / subdir
+
+
 def default_spectral_lut_cache_dir() -> Path:
     """Return the user cache directory for runtime-fetched spectral LUT datasets."""
-    if env_dir := os.environ.get("FILMSIM_CACHE_DIR"):
-        return Path(env_dir).expanduser() / "spectral_luts"
-    if xdg_cache := os.environ.get("XDG_CACHE_HOME"):
-        return Path(xdg_cache).expanduser() / "filmsim" / "spectral_luts"
-    return Path.home() / ".cache" / "filmsim" / "spectral_luts"
+    return filmsim_cache_dir("spectral_luts")
 
 
 def _ensure_asset(url: str, expected_sha256: str, target_path: Path) -> Path:

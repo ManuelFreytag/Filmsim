@@ -24,17 +24,17 @@ Each frame goes through the same physical journey as a real E-6 slide film (orch
 4. **Billions of crystals turning into CMY dye clouds** ([`crystals.py`](./src/physics/crystals.py))  
    `filmsim` procedurally simulates billions of microscopic silver-halide crystals across the frame, each with its own size and sensitivity. Because slide film is a reversal process, the *unexposed* crystals become overlapping **Cyan, Magenta, and Yellow dye clouds**. Tone curve, sharpness, and organic format-dependent grain all come directly from this step—and you can zoom in with `--microscope` to inspect individual sub-micron dye clouds.
 
-5. **Viewing the slide on a lightbox** ([`spectral.py`](./src/physics/spectral.py), [`export.py`](./src/utils/export.py))  
+5. **Viewing the slide on a lightbox** ([`lightbox.py`](./src/physics/lightbox.py), [`export.py`](./src/utils/export.py))  
    Finally, a standardized **D55 daylight lightbox** shines through the stacked CMY dye clouds using the physical Beer-Lambert law (including real dye side-absorptions), converting the finished transparency into a 16-bit TIFF and sRGB JPEG.
 
 ## Included Film Stocks
 
 Currently includes two datasheet-calibrated **E-6 Color Reversal (slide)** emulsions for direct comparison against **Fujifilm X-S20** in-camera Film Simulations:
 
-### `provia_100f` — Fujichrome Provia 100F (`RDP III`, ISO 100, RMS 8, $D_{\max} = 3.55$)
+### `provia_100f` — Fujichrome Provia 100F (`RDP III`, ISO 100, RMS 8, $D_{\max} = 3.35$)
 Best all-rounder for everyday photography, travel, street scenes, architecture, and portraits where accurate, believable color matters. Its balanced neutral-to-crisp palette keeps skin tones natural and highlights clean, while still delivering classic slide-film depth, ultra-fine grain, and rich blacks. It handles bright daylight, overcast skies, and mixed contrast more forgivingly than Velvia, giving you noticeably more breathing room in highlights and shadows. Reach for Provia when you want a refined, true-to-life look that elevates a scene without overpowering it.
 
-### `velvia_50` — Fujichrome Velvia 50 (`RVP 50`, ISO 50, RMS 9, $D_{\max} = 3.80$)
+### `velvia_50` — Fujichrome Velvia 50 (`RVP 50`, ISO 50, RMS 9, $D_{\max} = 3.62$)
 Built for dramatic landscapes, nature, autumn foliage, sunrises, sunsets, and bold color studies—generally avoid it for portraits, as its strong red/magenta response can make skin tones overly warm. Expect jewel-like color separation with deep cobalt skies, lush emerald greens, glowing golden reds, crisp edge pop, and velvety, ink-deep shadows. It shines brightest in soft, directional light—golden hour, blue hour, or overcast forest light—where its steep contrast turns subtle scenes vivid without blowing out highlights. Because Velvia has tight slide-film exposure latitude, harsh midday sun can crush shadows or clip bright clouds, so fine-tuning `--ev` in ±0.3 stop increments makes a big difference.
 
 ## Quick Start

@@ -82,7 +82,7 @@ def test_e6_reversal_monotonicity_and_neutral_midgray() -> None:
 
     res = E6Pipeline.from_stock("provia_100f").develop(
         strip,
-        DevelopConfig(stock_name="provia_100f", samples_per_pixel=16),
+        DevelopConfig(samples_per_pixel=16),
     )
 
     zone_densities = []
@@ -114,11 +114,11 @@ def test_velvia_50_exhibits_steeper_contrast_and_higher_saturation_than_provia()
 
     provia = E6Pipeline.from_stock("provia_100f").develop(
         scene,
-        DevelopConfig(stock_name="provia_100f", samples_per_pixel=16),
+        DevelopConfig(samples_per_pixel=16),
     )
     velvia = E6Pipeline.from_stock("velvia_50").develop(
         scene,
-        DevelopConfig(stock_name="velvia_50", samples_per_pixel=16),
+        DevelopConfig(samples_per_pixel=16),
     )
 
     p_contrast = float(
@@ -169,11 +169,9 @@ def test_provia_100f_slide_contrast_and_clean_highlights() -> None:
         wedge[:, idx * 64 : (idx + 1) * 64, :] = 0.18 * (2.0**ev)
 
     provia = E6Pipeline.from_stock("provia_100f").develop(
-        wedge, DevelopConfig(stock_name="provia_100f", samples_per_pixel=16)
+        wedge, DevelopConfig(samples_per_pixel=16)
     )
-    velvia = E6Pipeline.from_stock("velvia_50").develop(
-        wedge, DevelopConfig(stock_name="velvia_50", samples_per_pixel=16)
-    )
+    velvia = E6Pipeline.from_stock("velvia_50").develop(wedge, DevelopConfig(samples_per_pixel=16))
 
     def _patch_metrics(res) -> tuple[list[float], list[float], list[np.ndarray]]:
         densities: list[float] = []
@@ -214,7 +212,6 @@ def test_end_to_end_synthetic_target_and_cli(tmp_path: Path) -> None:
     result = E6Pipeline.from_stock("provia_100f").develop(
         scene.linear_rec2020,
         config=DevelopConfig(
-            stock_name="provia_100f",
             samples_per_pixel=4,
             render_microscope=True,
             microscope_size_px=128,
@@ -388,7 +385,7 @@ def test_e6_darkroom_controls_cli_validation_and_yaml_cleanup() -> None:
     underexposed = np.full((48, 48, 3), 0.09, dtype=np.float32)
     pushed = E6Pipeline.from_stock("provia_100f").develop(
         underexposed,
-        DevelopConfig(stock_name="provia_100f", push_stops=1.0, samples_per_pixel=8),
+        DevelopConfig(push_stops=1.0, samples_per_pixel=8),
     )
     mid_cmy = np.mean(pushed.cmy_optical_density[12:36, 12:36, :], axis=(0, 1))
     assert abs(float(np.mean(mid_cmy)) - 0.72) < 0.05

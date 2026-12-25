@@ -4,9 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import math
-import os
-import urllib.error
-import urllib.request
 import warnings
 from pathlib import Path
 
@@ -20,10 +17,11 @@ with warnings.catch_warnings():
 
 from src.benchmark.specs import DyeSpaceIT8CheckResult
 from src.physics.lightbox import LightboxTables, build_spectral_densitometer
-from src.physics.spectral import (
+from src.physics.spectral_luts import filmsim_cache_dir
+from src.utils.colorimetry import (
     D65_WHITE_XYZ,
     SRGB_TO_XYZ_D65,
-    _bradford_cat_matrix,
+    bradford_cat_matrix,
 )
 from src.utils.stocks import DyeSpaceReferenceSpec, FilmStock
 
@@ -34,77 +32,36 @@ _LN10 = math.log(10.0)
 
 
 def default_it8_cache_dir() -> Path:
-    """Return the user cache directory for optional runtime-fetched IT8 target files."""
-    if env_dir := os.environ.get("FILMSIM_CACHE_DIR"):
-        return Path(env_dir).expanduser() / "it8_targets"
-    if xdg_cache := os.environ.get("XDG_CACHE_HOME"):
-        return Path(xdg_cache).expanduser() / "filmsim" / "it8_targets"
-    return Path.home() / ".cache" / "filmsim" / "it8_targets"
-
-
-def _sha256_file(path: Path) -> str:
-    """Compute the lowercase hex SHA-256 digest of a local file."""
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
+    """Return the user cache directory for optional local IT8 target files."""
+    return filmsim_cache_dir("it8_targets")
 
 
 def resolve_it8_target_file(
     ref: DyeSpaceReferenceSpec | None,
     *,
     target_path: str | Path | None = None,
-    fetch: bool = False,
 ) -> tuple[Path, str] | None:
-    """Locate (and optionally download & SHA-256 verify) an external IT8 reference file."""
+    """Locate and SHA-256 verify an optional local or cached IT8 reference file."""
     expected_sha = ref.sha256.lower() if (ref is not None and ref.sha256) else None
 
     if target_path is not None:
         resolved = Path(target_path).expanduser()
         if not resolved.is_file():
             raise FileNotFoundError(f"IT8 target file not found: {resolved}")
-        actual_sha = _sha256_file(resolved)
-        if expected_sha and actual_sha != expected_sha:
-            raise ValueError(
-                f"SHA-256 mismatch for IT8 file '{resolved}': "
-                f"expected {expected_sha}, got {actual_sha}"
-            )
-        return resolved, actual_sha
-
-    if ref is None:
+    elif ref is not None:
+        resolved = default_it8_cache_dir() / f"{ref.target_id}.txt"
+        if not resolved.is_file():
+            return None
+    else:
         return None
 
-    cache_path = default_it8_cache_dir() / f"{ref.target_id}.txt"
-    if cache_path.is_file():
-        actual_sha = _sha256_file(cache_path)
-        if expected_sha and actual_sha != expected_sha:
-            raise ValueError(
-                f"SHA-256 mismatch for cached IT8 file '{cache_path}': "
-                f"expected {expected_sha}, got {actual_sha}"
-            )
-        return cache_path, actual_sha
-
-    if not fetch or not ref.url:
-        return None
-
-    try:
-        with urllib.request.urlopen(ref.url, timeout=30) as response:
-            payload = response.read()
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise RuntimeError(
-            f"Failed to download IT8 target '{ref.target_id}' from {ref.url}: {exc}"
-        ) from exc
-
-    actual_sha = hashlib.sha256(payload).hexdigest()
+    with resolved.open("rb") as handle:
+        actual_sha = hashlib.file_digest(handle, "sha256").hexdigest()
     if expected_sha and actual_sha != expected_sha:
         raise ValueError(
-            f"SHA-256 mismatch for downloaded IT8 target '{ref.target_id}': "
-            f"expected {expected_sha}, got {actual_sha}"
+            f"SHA-256 mismatch for IT8 file '{resolved}': expected {expected_sha}, got {actual_sha}"
         )
-
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = cache_path.with_suffix(".tmp")
-    tmp_path.write_bytes(payload)
-    tmp_path.replace(cache_path)
-    return cache_path, actual_sha
+    return resolved, actual_sha
 
 
 def parse_cgats_it8_file(
@@ -191,16 +148,10 @@ def parse_cgats_it8_file(
     if illuminant == "D65":
         xyz_d65 = xyz_src
     else:
-        cat = _bradford_cat_matrix(_D50_WHITE_XYZ, D65_WHITE_XYZ)
+        cat = bradford_cat_matrix(_D50_WHITE_XYZ, D65_WHITE_XYZ)
         xyz_d65 = xyz_src @ cat.T
 
     return sample_ids, np.maximum(xyz_d65, 0.0), illuminant
-
-
-def _is_neutral_it8_id(sample_id: str) -> bool:
-    """Return True if a CGATS SAMPLE_ID belongs to the IT8 gray scale (`GS*`, `Dmin`, `Dmax`)."""
-    token = sample_id.strip().upper()
-    return token.startswith("GS") or token in ("DMIN", "DMAX")
 
 
 def _convex_hull_area_2d(points_ab: np.ndarray) -> float:
@@ -218,15 +169,14 @@ def measure_dye_space_it8_check(
     lightbox_tables: LightboxTables,
     *,
     target_path: str | Path | None = None,
-    fetch: bool = False,
 ) -> DyeSpaceIT8CheckResult | None:
     """Cross-check digitized CMY dyes, neutral balance, and gamut against an optional IT8 target.
 
     Returns `None` cleanly when the stock declares no `dye_space_reference` (e.g. C-41 negatives
-    or B&W stocks) or when the target is not present in the local user cache and `fetch=False`.
+    or B&W stocks) or when the target file is not present in the local user cache.
     """
     ref = stock.dye_space_reference
-    resolved = resolve_it8_target_file(ref, target_path=target_path, fetch=fetch)
+    resolved = resolve_it8_target_file(ref, target_path=target_path)
     if resolved is None:
         return None
     file_path, actual_sha = resolved
@@ -273,7 +223,11 @@ def measure_dye_space_it8_check(
     )
     de_all = np.asarray(colour.delta_E(lab_ref, lab_fit, method="CIE 2000"), dtype=np.float64)
 
-    neutral_indices = [i for i, sid in enumerate(sample_ids) if _is_neutral_it8_id(sid)]
+    neutral_indices = [
+        i
+        for i, sid in enumerate(sample_ids)
+        if (token := sid.strip().upper()).startswith("GS") or token in ("DMIN", "DMAX")
+    ]
     if neutral_indices:
         neutral_xyz_fit = np.empty((len(neutral_indices), 3), dtype=np.float64)
         for j, idx in enumerate(neutral_indices):

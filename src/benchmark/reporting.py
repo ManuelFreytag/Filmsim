@@ -9,7 +9,9 @@ from pathlib import Path
 
 from src.benchmark.specs import (
     BenchmarkSuiteReport,
+    DatasheetReference,
     ReferenceSpecs,
+    StockBenchmarkReport,
     load_reference_specs,
 )
 
@@ -27,12 +29,8 @@ _DENSITOMETRY_LABELS: dict[str, str] = {
 }
 
 
-def format_markdown_report(
-    suite: BenchmarkSuiteReport,
-    specs: ReferenceSpecs | None = None,
-) -> str:
-    """Format a human-readable Markdown sensitometry, granularity, MTF, and colorimetry report."""
-    ref_specs = specs if specs is not None else load_reference_specs()
+def _format_executive_summary(suite: BenchmarkSuiteReport) -> list[str]:
+    """Format the top-level benchmark metadata, summary table, and cross-stock deltas."""
     lines: list[str] = [
         "# `filmsim` Quantitative Sensitometry & Physics Benchmark Report",
         "",
@@ -89,423 +87,445 @@ def format_markdown_report(
                 f"{cs.delta_rms_granularity:+.2f} |"
             )
 
-    for r in suite.stocks:
-        ref = ref_specs.datasheets.get(r.stock_key)
-        gamma_note = (
-            f"Datasheet target gamma {ref.gamma_low:.2f}-{ref.gamma_high:.2f}" if ref else ""
-        )
-        n_hd = len(r.hd.log10_h)
-        hd_lo = r.hd.log10_h[0] if n_hd else -3.0
-        hd_hi = r.hd.log10_h[-1] if n_hd else 1.5
-        dens_label = _DENSITOMETRY_LABELS.get(r.hd.densitometry_mode, r.hd.densitometry_mode)
-        anchor_note = (
-            f" | **Physical 18% gray anchor:** `{r.hd.midgray_log10_h:+.3f} log10 H (lux·s)`"
-            if r.hd.midgray_log10_h is not None
-            else ""
-        )
-        lines.extend(
-            [
-                "",
-                "---",
-                "",
-                f"## {r.stock_name} (`{r.stock_key}` — {r.stock_code}, {r.datasheet_ref})",
-                "",
-                f"*Completed in {r.elapsed_seconds:.2f} s.*",
-                "",
-                (
-                    f"### A. Per-Channel H&D Characteristic Curves "
-                    f"({n_hd} Steps, {hd_lo:+.1f} to {hd_hi:+.1f} log10 H)"
-                ),
-                "",
-                f"- **Densitometry:** `{dens_label}`{anchor_note}",
-                "",
-                "| Channel | D_min | Mid-Gray (0 EV) | D_max | Mid-Scale Gamma | Notes |",
-                "| :--- | ---: | ---: | ---: | ---: | :--- |",
-                (
-                    f"| **Visual (Beer-Lambert)** | {r.hd.d_min_visual:.3f} | "
-                    f"{r.hd.midgray_density_visual:.3f} | {r.hd.d_max_visual:.3f} | "
-                    f"{r.hd.gamma_midscale:.3f} | Peak gamma = {r.hd.gamma_max:.2f}, "
-                    f"Lat = {r.hd.exposure_latitude_stops:.2f} stops |"
-                ),
-                (
-                    f"| Cyan (Red layer) | {r.hd.d_min_cmy[0]:.3f} | "
-                    f"{r.hd.midgray_density_cmy[0]:.3f} | {r.hd.d_max_cmy[0]:.3f} | "
-                    f"{r.hd.gamma_midscale_cmy[0]:.3f} | Max CMY spread (active) = "
-                    f"{r.hd.max_channel_mismatch_od:.3f} OD |"
-                ),
-                (
-                    f"| Magenta (Green layer) | {r.hd.d_min_cmy[1]:.3f} | "
-                    f"{r.hd.midgray_density_cmy[1]:.3f} | {r.hd.d_max_cmy[1]:.3f} | "
-                    f"{r.hd.gamma_midscale_cmy[1]:.3f} | Exposure @ net D=1.00: "
-                    f"{r.hd.exposure_at_net_d1:.4f} |"
-                ),
-                (
-                    f"| Yellow (Blue layer) | {r.hd.d_min_cmy[2]:.3f} | "
-                    f"{r.hd.midgray_density_cmy[2]:.3f} | {r.hd.d_max_cmy[2]:.3f} | "
-                    f"{r.hd.gamma_midscale_cmy[2]:.3f} | {gamma_note} |"
-                ),
-            ]
-        )
-        if r.hd.datasheet_fit is not None:
-            fit = r.hd.datasheet_fit
-            lines.extend(
-                [
-                    "",
-                    f"#### Datasheet H&D Curve Tracking (`D = 0.3–3.0`, {dens_label})",
-                    "",
-                    (
-                        f"- **Reference:** {fit.source} | "
-                        f"**Overall RMS / Max:** **{fit.overall_rms_od:.3f} / "
-                        f"{fit.overall_max_abs_od:.3f} OD**"
-                    ),
-                    "",
-                    (
-                        "| Channel | Overall RMS / Max | Toe (0.3–0.8) | Mid-scale (0.8–2.0) | "
-                        "Shoulder (2.0–3.0) | D_max (Meas / Ref) |"
-                    ),
-                    "| :--- | ---: | ---: | ---: | ---: | ---: |",
-                ]
-            )
-            for ch_audit in fit.channels:
-                lines.append(
-                    f"| {ch_audit.channel.capitalize()} | "
-                    f"{ch_audit.overall.rms_od:.3f} / {ch_audit.overall.max_abs_od:.3f} | "
-                    f"{ch_audit.toe.rms_od:.3f} / {ch_audit.toe.max_abs_od:.3f} | "
-                    f"{ch_audit.midscale.rms_od:.3f} / {ch_audit.midscale.max_abs_od:.3f} | "
-                    f"{ch_audit.shoulder.rms_od:.3f} / {ch_audit.shoulder.max_abs_od:.3f} | "
-                    f"{ch_audit.d_max_measured:.2f} / {ch_audit.d_max_datasheet:.2f} |"
-                )
+    return lines
 
+
+def _format_hd_section(r: StockBenchmarkReport, ref: DatasheetReference | None) -> list[str]:
+    """Format Section A (per-channel H&D characteristic curves and datasheet tracking)."""
+    gamma_note = f"Datasheet target gamma {ref.gamma_low:.2f}-{ref.gamma_high:.2f}" if ref else ""
+    n_hd = len(r.hd.log10_h)
+    hd_lo = r.hd.log10_h[0] if n_hd else -3.0
+    hd_hi = r.hd.log10_h[-1] if n_hd else 1.5
+    dens_label = _DENSITOMETRY_LABELS.get(r.hd.densitometry_mode, r.hd.densitometry_mode)
+    anchor_note = (
+        f" | **Physical 18% gray anchor:** `{r.hd.midgray_log10_h:+.3f} log10 H (lux·s)`"
+        if r.hd.midgray_log10_h is not None
+        else ""
+    )
+    lines: list[str] = [
+        "",
+        "---",
+        "",
+        f"## {r.stock_name} (`{r.stock_key}` — {r.stock_code}, {r.datasheet_ref})",
+        "",
+        f"*Completed in {r.elapsed_seconds:.2f} s.*",
+        "",
+        (
+            f"### A. Per-Channel H&D Characteristic Curves "
+            f"({n_hd} Steps, {hd_lo:+.1f} to {hd_hi:+.1f} log10 H)"
+        ),
+        "",
+        f"- **Densitometry:** `{dens_label}`{anchor_note}",
+        "",
+        "| Channel | D_min | Mid-Gray (0 EV) | D_max | Mid-Scale Gamma | Notes |",
+        "| :--- | ---: | ---: | ---: | ---: | :--- |",
+        (
+            f"| **Visual (Beer-Lambert)** | {r.hd.d_min_visual:.3f} | "
+            f"{r.hd.midgray_density_visual:.3f} | {r.hd.d_max_visual:.3f} | "
+            f"{r.hd.gamma_midscale:.3f} | Peak gamma = {r.hd.gamma_max:.2f}, "
+            f"Lat = {r.hd.exposure_latitude_stops:.2f} stops |"
+        ),
+        (
+            f"| Cyan (Red layer) | {r.hd.d_min_cmy[0]:.3f} | "
+            f"{r.hd.midgray_density_cmy[0]:.3f} | {r.hd.d_max_cmy[0]:.3f} | "
+            f"{r.hd.gamma_midscale_cmy[0]:.3f} | Max CMY spread (active) = "
+            f"{r.hd.max_channel_mismatch_od:.3f} OD |"
+        ),
+        (
+            f"| Magenta (Green layer) | {r.hd.d_min_cmy[1]:.3f} | "
+            f"{r.hd.midgray_density_cmy[1]:.3f} | {r.hd.d_max_cmy[1]:.3f} | "
+            f"{r.hd.gamma_midscale_cmy[1]:.3f} | Exposure @ net D=1.00: "
+            f"{r.hd.exposure_at_net_d1:.4f} |"
+        ),
+        (
+            f"| Yellow (Blue layer) | {r.hd.d_min_cmy[2]:.3f} | "
+            f"{r.hd.midgray_density_cmy[2]:.3f} | {r.hd.d_max_cmy[2]:.3f} | "
+            f"{r.hd.gamma_midscale_cmy[2]:.3f} | {gamma_note} |"
+        ),
+    ]
+    if r.hd.datasheet_fit is not None:
+        fit = r.hd.datasheet_fit
         lines.extend(
             [
                 "",
-                "### B. ISO 10508 Diffuse RMS Granularity & Selwyn Format Scaling",
+                f"#### Datasheet H&D Curve Tracking (`D = 0.3–3.0`, {dens_label})",
                 "",
                 (
-                    f"- **48.0 um Circular Aperture (`{r.granularity.sample_pitch_um:.2f} um/px`, "
-                    f"`{r.granularity.patch_size_px}x{r.granularity.patch_size_px}` patch at net "
-                    f"D = {r.granularity.measured_net_density_visual:.3f}):** "
-                    f"**RMS Visual = {r.granularity.rms_visual:.2f}** "
-                    f"(Datasheet target: **{r.granularity.datasheet_rms_target}**; "
-                    f"C/M/Y = {r.granularity.rms_cmy[0]:.2f} / "
-                    f"{r.granularity.rms_cmy[1]:.2f} / {r.granularity.rms_cmy[2]:.2f})"
-                ),
-                (
-                    f"- **Selwyn Format Scaling Ratios (vs. 35mm):** "
-                    f"`apsc/35mm` = **{r.granularity.selwyn_ratio_apsc_to_35mm:.3f}** "
-                    f"(ideal 1.532), "
-                    f"`645/35mm` = **{r.granularity.selwyn_ratio_645_to_35mm:.3f}** "
-                    f"(ideal 0.643)"
+                    f"- **Reference:** {fit.source} | "
+                    f"**Overall RMS / Max:** **{fit.overall_rms_od:.3f} / "
+                    f"{fit.overall_max_abs_od:.3f} OD**"
                 ),
                 "",
-                "| Format | Long Edge (mm) | Pitch @ 6000px (um) | Net D (V) | "
-                "Per-Pixel RMS | Selwyn G (OD*um) |",
+                (
+                    "| Channel | Overall RMS / Max | Toe (0.3–0.8) | Mid-scale (0.8–2.0) | "
+                    "Shoulder (2.0–3.0) | D_max (Meas / Ref) |"
+                ),
                 "| :--- | ---: | ---: | ---: | ---: | ---: |",
             ]
         )
-        for sf in r.granularity.selwyn_formats:
+        for ch_audit in fit.channels:
             lines.append(
-                f"| `{sf.film_format}` | {sf.film_long_mm:.1f} | {sf.pixel_pitch_um:.3f} | "
-                f"{sf.mean_net_density_visual:.3f} | {sf.rms_per_pixel:.2f} | "
-                f"{sf.selwyn_g_od_um:.4f} |"
+                f"| {ch_audit.channel.capitalize()} | "
+                f"{ch_audit.overall.rms_od:.3f} / {ch_audit.overall.max_abs_od:.3f} | "
+                f"{ch_audit.toe.rms_od:.3f} / {ch_audit.toe.max_abs_od:.3f} | "
+                f"{ch_audit.midscale.rms_od:.3f} / {ch_audit.midscale.max_abs_od:.3f} | "
+                f"{ch_audit.shoulder.rms_od:.3f} / {ch_audit.shoulder.max_abs_od:.3f} | "
+                f"{ch_audit.d_max_measured:.2f} / {ch_audit.d_max_datasheet:.2f} |"
             )
+    return lines
 
-        if r.granularity.nps_coarse_to_fine_ratio > 0.0:
-            lines.extend(
-                [
-                    "",
-                    (
-                        f"- **Grain Texture (Radial NPS, `OD^2·um^2`):** "
-                        f"10-40 cy/mm = `{r.granularity.nps_low_10_40:.4f}`, "
-                        f"40-100 cy/mm = `{r.granularity.nps_mid_40_100:.4f}`, "
-                        f"100-250 cy/mm = `{r.granularity.nps_high_100_250:.4f}`, "
-                        f"coarse/fine = **{r.granularity.nps_coarse_to_fine_ratio:.2f}x**"
-                    ),
-                ]
-            )
-        if r.granularity.multi_density_rms:
-            lines.extend(
-                [
-                    "",
-                    "| Tone Zone | Target Net D | Measured Net D | ISO 10508 RMS | Exposure |",
-                    "| :--- | ---: | ---: | ---: | ---: |",
-                ]
-            )
-            for pt in r.granularity.multi_density_rms:
-                lines.append(
-                    f"| {pt.label} | {pt.target_net_density:.2f} | "
-                    f"{pt.measured_net_density_visual:.3f} | **{pt.rms_visual:.2f}** | "
-                    f"{pt.exposure_linear:.4f} |"
-                )
 
+def _format_granularity_section(r: StockBenchmarkReport) -> list[str]:
+    """Format Section B (ISO 10508 RMS granularity, Selwyn format scaling, and NPS)."""
+    lines: list[str] = [
+        "",
+        "### B. ISO 10508 Diffuse RMS Granularity & Selwyn Format Scaling",
+        "",
+        (
+            f"- **48.0 um Circular Aperture (`{r.granularity.sample_pitch_um:.2f} um/px`, "
+            f"`{r.granularity.patch_size_px}x{r.granularity.patch_size_px}` patch at net "
+            f"D = {r.granularity.measured_net_density_visual:.3f}):** "
+            f"**RMS Visual = {r.granularity.rms_visual:.2f}** "
+            f"(Datasheet target: **{r.granularity.datasheet_rms_target}**; "
+            f"C/M/Y = {r.granularity.rms_cmy[0]:.2f} / "
+            f"{r.granularity.rms_cmy[1]:.2f} / {r.granularity.rms_cmy[2]:.2f})"
+        ),
+        (
+            f"- **Selwyn Format Scaling Ratios (vs. 35mm):** "
+            f"`apsc/35mm` = **{r.granularity.selwyn_ratio_apsc_to_35mm:.3f}** "
+            f"(ideal 1.532), "
+            f"`645/35mm` = **{r.granularity.selwyn_ratio_645_to_35mm:.3f}** "
+            f"(ideal 0.643)"
+        ),
+        "",
+        "| Format | Long Edge (mm) | Pitch @ 6000px (um) | Net D (V) | "
+        "Per-Pixel RMS | Selwyn G (OD*um) |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for sf in r.granularity.selwyn_formats:
+        lines.append(
+            f"| `{sf.film_format}` | {sf.film_long_mm:.1f} | {sf.pixel_pitch_um:.3f} | "
+            f"{sf.mean_net_density_visual:.3f} | {sf.rms_per_pixel:.2f} | "
+            f"{sf.selwyn_g_od_um:.4f} |"
+        )
+
+    if r.granularity.nps_coarse_to_fine_ratio > 0.0:
         lines.extend(
             [
                 "",
-                "### C. Slanted-Edge MTF (ISO 12233, 1-120 cy/mm) & Optics Energy Conservation",
+                (
+                    f"- **Grain Texture (Radial NPS, `OD^2·um^2`):** "
+                    f"10-40 cy/mm = `{r.granularity.nps_low_10_40:.4f}`, "
+                    f"40-100 cy/mm = `{r.granularity.nps_mid_40_100:.4f}`, "
+                    f"100-250 cy/mm = `{r.granularity.nps_high_100_250:.4f}`, "
+                    f"coarse/fine = **{r.granularity.nps_coarse_to_fine_ratio:.2f}x**"
+                ),
+            ]
+        )
+    if r.granularity.multi_density_rms:
+        lines.extend(
+            [
+                "",
+                "| Tone Zone | Target Net D | Measured Net D | ISO 10508 RMS | Exposure |",
+                "| :--- | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for pt in r.granularity.multi_density_rms:
+            lines.append(
+                f"| {pt.label} | {pt.target_net_density:.2f} | "
+                f"{pt.measured_net_density_visual:.3f} | **{pt.rms_visual:.2f}** | "
+                f"{pt.exposure_linear:.4f} |"
+            )
+    return lines
+
+
+def _format_mtf_and_optics_section(r: StockBenchmarkReport) -> list[str]:
+    """Format Section C (slanted-edge MTF, HDR halation profile, and 2D spatial chemistry)."""
+    lines: list[str] = [
+        "",
+        "### C. Slanted-Edge MTF (ISO 12233, 1-120 cy/mm) & Optics Energy Conservation",
+        "",
+        (
+            f"- **Optics Energy Conservation Max Error:** "
+            f"`{r.mtf.optics_energy_conservation_err:.2e}`"
+        ),
+        (
+            f"- **First-Developer Mackie-Line Peak (5-15 cy/mm):** "
+            f"**{r.mtf.mackie_peak_5_15_cymm * 100.0:.1f}%** "
+            f"@ **{r.mtf.mackie_peak_freq_cymm:.0f} cy/mm** "
+            f"(**{r.mtf.mackie_boost_over_optics_5_15 * 100.0:+.1f}%** chemical lift "
+            f"above pure emulsion optics)"
+        ),
+        (
+            f"- **Key Frequencies (Visual):** "
+            f"10 cy/mm = {r.mtf.mtf_at_10_cymm * 100.0:.1f}%, "
+            f"30 cy/mm = {r.mtf.mtf_at_30_cymm * 100.0:.1f}%, "
+            f"50 cy/mm = {r.mtf.mtf_at_50_cymm * 100.0:.1f}%"
+        ),
+        (
+            f"- **50% MTF Frequency:** Visual = **{r.mtf.mtf_50_freq_cymm:.1f} cy/mm** "
+            f"(R / G / B = {r.mtf.mtf_50_freq_rgb_cymm[0]:.1f} / "
+            f"{r.mtf.mtf_50_freq_rgb_cymm[1]:.1f} / "
+            f"{r.mtf.mtf_50_freq_rgb_cymm[2]:.1f} cy/mm)"
+        ),
+    ]
+
+    if r.halation is not None:
+        hal = r.halation
+        lines.extend(
+            [
+                "",
+                "#### HDR Specular Halation Profile (Point Source on Black)",
                 "",
                 (
-                    f"- **Optics Energy Conservation Max Error:** "
-                    f"`{r.mtf.optics_energy_conservation_err:.2e}`"
+                    f"- **Specular Core / Far BG (Visual):** "
+                    f"core D = **{hal.core_density_visual:.3f}** "
+                    f"(`E={hal.peak_exposure:.1f}`), "
+                    f"bg D = **{hal.bg_density_visual:.3f}** "
+                    f"(`E={hal.background_exposure:.2f}`)"
                 ),
                 (
-                    f"- **First-Developer Mackie-Line Peak (5-15 cy/mm):** "
-                    f"**{r.mtf.mackie_peak_5_15_cymm * 100.0:.1f}%** "
-                    f"@ **{r.mtf.mackie_peak_freq_cymm:.0f} cy/mm** "
-                    f"(**{r.mtf.mackie_boost_over_optics_5_15 * 100.0:+.1f}%** chemical lift "
-                    f"above pure emulsion optics)"
+                    f"- **Optical Halo Excess (30-100 um from rim):** "
+                    f"R/G/B = `({hal.optical_halo_excess_rgb_30_100[0]:.2e}, "
+                    f"{hal.optical_halo_excess_rgb_30_100[1]:.2e}, "
+                    f"{hal.optical_halo_excess_rgb_30_100[2]:.2e})`, "
+                    f"R/B ratio = **{hal.optical_halo_r_to_b_ratio:.2f}x**, "
+                    f"red half-decay = **{hal.optical_halo_half_reach_um:.1f} um**"
                 ),
                 (
-                    f"- **Key Frequencies (Visual):** "
-                    f"10 cy/mm = {r.mtf.mtf_at_10_cymm * 100.0:.1f}%, "
-                    f"30 cy/mm = {r.mtf.mtf_at_30_cymm * 100.0:.1f}%, "
-                    f"50 cy/mm = {r.mtf.mtf_at_50_cymm * 100.0:.1f}%"
-                ),
-                (
-                    f"- **50% MTF Frequency:** Visual = **{r.mtf.mtf_50_freq_cymm:.1f} cy/mm** "
-                    f"(R / G / B = {r.mtf.mtf_50_freq_rgb_cymm[0]:.1f} / "
-                    f"{r.mtf.mtf_50_freq_rgb_cymm[1]:.1f} / "
-                    f"{r.mtf.mtf_50_freq_rgb_cymm[2]:.1f} cy/mm)"
+                    f"- **Slide Halo Density Lift (30-100 um from rim):** "
+                    f"Visual = **{hal.halo_density_lift_visual_30_100:+.4f} OD** "
+                    f"(C/M/Y = `{hal.halo_density_lift_cmy_30_100[0]:+.4f}` / "
+                    f"`{hal.halo_density_lift_cmy_30_100[1]:+.4f}` / "
+                    f"`{hal.halo_density_lift_cmy_30_100[2]:+.4f}` OD)"
                 ),
             ]
         )
 
-        if r.halation is not None:
-            hal = r.halation
-            lines.extend(
-                [
-                    "",
-                    "#### HDR Specular Halation Profile (Point Source on Black)",
-                    "",
-                    (
-                        f"- **Specular Core / Far BG (Visual):** "
-                        f"core D = **{hal.core_density_visual:.3f}** "
-                        f"(`E={hal.peak_exposure:.1f}`), "
-                        f"bg D = **{hal.bg_density_visual:.3f}** "
-                        f"(`E={hal.background_exposure:.2f}`)"
-                    ),
-                    (
-                        f"- **Optical Halo Excess (30-100 um from rim):** "
-                        f"R/G/B = `({hal.optical_halo_excess_rgb_30_100[0]:.2e}, "
-                        f"{hal.optical_halo_excess_rgb_30_100[1]:.2e}, "
-                        f"{hal.optical_halo_excess_rgb_30_100[2]:.2e})`, "
-                        f"R/B ratio = **{hal.optical_halo_r_to_b_ratio:.2f}x**, "
-                        f"red half-decay = **{hal.optical_halo_half_reach_um:.1f} um**"
-                    ),
-                    (
-                        f"- **Slide Halo Density Lift (30-100 um from rim):** "
-                        f"Visual = **{hal.halo_density_lift_visual_30_100:+.4f} OD** "
-                        f"(C/M/Y = `{hal.halo_density_lift_cmy_30_100[0]:+.4f}` / "
-                        f"`{hal.halo_density_lift_cmy_30_100[1]:+.4f}` / "
-                        f"`{hal.halo_density_lift_cmy_30_100[2]:+.4f}` OD)"
-                    ),
-                ]
-            )
-
-        if r.spatial_chemistry is not None:
-            sc = r.spatial_chemistry
-            lines.extend(
-                [
-                    "",
-                    "#### 2D Spatial Chemistry & Inter-Image Boundary Check (Stage 3 Isolated)",
-                    "",
-                    (
-                        f"- **Dark/Bright Seam (6-30 um vs. 280-600 um):** "
-                        f"dark shift = `{sc.dark_edge_density_shift_od:+.4f} OD` "
-                        f"({sc.dark_edge_d_visual:.3f} vs {sc.dark_interior_d_visual:.3f}), "
-                        f"bright shift = `{sc.bright_edge_density_shift_od:+.4f} OD` "
-                        f"({sc.bright_edge_d_visual:.3f} vs {sc.bright_interior_d_visual:.3f}), "
-                        f"**border contrast boost = `{sc.border_contrast_boost_od:+.4f} OD`**, "
-                        f"dev activity delta = `{sc.dev_activity_edge_delta:.4f}`"
-                    ),
-                    (
-                        f"- **Red/Green Seam (IIE Cross-Layer Shift):** "
-                        f"max CMY shift = `{sc.chroma_max_edge_shift_od:.4f} OD`, "
-                        f"red-side C/M/Y = `({sc.red_side_cmy_edge_shift_od[0]:+.4f}, "
-                        f"{sc.red_side_cmy_edge_shift_od[1]:+.4f}, "
-                        f"{sc.red_side_cmy_edge_shift_od[2]:+.4f})`, "
-                        f"green-side C/M/Y = `({sc.green_side_cmy_edge_shift_od[0]:+.4f}, "
-                        f"{sc.green_side_cmy_edge_shift_od[1]:+.4f}, "
-                        f"{sc.green_side_cmy_edge_shift_od[2]:+.4f})`"
-                    ),
-                ]
-            )
-
+    if r.spatial_chemistry is not None:
+        sc = r.spatial_chemistry
         lines.extend(
             [
                 "",
-                "### D. Stock-Character & Colorimetry Audit",
+                "#### 2D Spatial Chemistry & Inter-Image Boundary Check (Stage 3 Isolated)",
                 "",
                 (
-                    f"- **Hard Safety Rails:** Neutral sRGB spread = "
-                    f"`{r.colorimetry.neutral_srgb_max_spread:.4f}` (Stage-1 actinic rel. spread "
-                    f"`{r.colorimetry.neutral_actinic_max_rel_spread:.2e}`, max Lab C* "
-                    f"`{r.colorimetry.neutral_max_chroma_ab:.2f}`), 18% mid-gray sRGB = "
-                    f"`({r.colorimetry.midgray_srgb[0]:.3f}, {r.colorimetry.midgray_srgb[1]:.3f}, "
-                    f"{r.colorimetry.midgray_srgb[2]:.3f})`, **Max Clipping Hue Twist = "
-                    f"{r.colorimetry.primary_max_clipping_hue_twist_deg:.2f} deg** (< 0.50 deg)"
+                    f"- **Dark/Bright Seam (6-30 um vs. 280-600 um):** "
+                    f"dark shift = `{sc.dark_edge_density_shift_od:+.4f} OD` "
+                    f"({sc.dark_edge_d_visual:.3f} vs {sc.dark_interior_d_visual:.3f}), "
+                    f"bright shift = `{sc.bright_edge_density_shift_od:+.4f} OD` "
+                    f"({sc.bright_edge_d_visual:.3f} vs {sc.bright_interior_d_visual:.3f}), "
+                    f"**border contrast boost = `{sc.border_contrast_boost_od:+.4f} OD`**, "
+                    f"dev activity delta = `{sc.dev_activity_edge_delta:.4f}`"
                 ),
                 (
-                    f"- **Overall Stock Character (24-Patch ColorChecker):** Mean Chroma Ratio = "
-                    f"**{r.colorimetry.colorchecker_mean_chroma_ratio:.3f}**, "
-                    f"Tonal L* Span = **{r.colorimetry.colorchecker_tonal_l_star_span:.1f}**, "
-                    f"Mean/Max |Hue Shift| = "
-                    f"{r.colorimetry.colorchecker_mean_abs_hue_shift_deg:.2f} / "
-                    f"{r.colorimetry.colorchecker_max_abs_hue_shift_deg:.2f} deg, "
-                    f"Out-of-sRGB Rate = "
-                    f"**{r.colorimetry.colorchecker_gamut_clip_rate * 100.0:.1f}%**"
-                ),
-                (
-                    f"- **Saturated Primaries (6 Probes):** Max |Hue Shift| = "
-                    f"{r.colorimetry.primary_max_abs_hue_shift_deg:.2f} deg, "
-                    f"Out-of-sRGB Rate = "
-                    f"**{r.colorimetry.primary_gamut_clip_rate * 100.0:.1f}%**"
+                    f"- **Red/Green Seam (IIE Cross-Layer Shift):** "
+                    f"max CMY shift = `{sc.chroma_max_edge_shift_od:.4f} OD`, "
+                    f"red-side C/M/Y = `({sc.red_side_cmy_edge_shift_od[0]:+.4f}, "
+                    f"{sc.red_side_cmy_edge_shift_od[1]:+.4f}, "
+                    f"{sc.red_side_cmy_edge_shift_od[2]:+.4f})`, "
+                    f"green-side C/M/Y = `({sc.green_side_cmy_edge_shift_od[0]:+.4f}, "
+                    f"{sc.green_side_cmy_edge_shift_od[1]:+.4f}, "
+                    f"{sc.green_side_cmy_edge_shift_od[2]:+.4f})`"
                 ),
             ]
         )
 
-        if r.colorimetry.sector_audits:
-            lines.extend(
-                [
-                    "",
-                    "#### Memory-Color Sector Character",
-                    "",
-                    "| Sector | Patches | Chroma Ratio | Signed Hue Shift (deg) | "
-                    "Mean dL* | Tonal L* Span |",
-                    "| :--- | ---: | ---: | ---: | ---: | ---: |",
-                ]
-            )
-            for sec in r.colorimetry.sector_audits:
-                lines.append(
-                    f"| `{sec.sector}` | {sec.n_patches} | **{sec.mean_chroma_ratio:.3f}** | "
-                    f"{sec.mean_hue_shift_deg:+.2f} | {sec.mean_delta_l_star:+.2f} | "
-                    f"{sec.tonal_l_star_span:.1f} |"
-                )
+    return lines
 
+
+def _format_colorimetry_section(r: StockBenchmarkReport) -> list[str]:
+    """Format Section D (stock-character sectors, probes, Planckian sweep, Stage 1, and IT8)."""
+    lines: list[str] = [
+        "",
+        "### D. Stock-Character & Colorimetry Audit",
+        "",
+        (
+            f"- **Hard Safety Rails:** Neutral sRGB spread = "
+            f"`{r.colorimetry.neutral_srgb_max_spread:.4f}` (Stage-1 actinic rel. spread "
+            f"`{r.colorimetry.neutral_actinic_max_rel_spread:.2e}`, max Lab C* "
+            f"`{r.colorimetry.neutral_max_chroma_ab:.2f}`), 18% mid-gray sRGB = "
+            f"`({r.colorimetry.midgray_srgb[0]:.3f}, {r.colorimetry.midgray_srgb[1]:.3f}, "
+            f"{r.colorimetry.midgray_srgb[2]:.3f})`, **Max Clipping Hue Twist = "
+            f"{r.colorimetry.primary_max_clipping_hue_twist_deg:.2f} deg** (< 0.50 deg)"
+        ),
+        (
+            f"- **Overall Stock Character (24-Patch ColorChecker):** Mean Chroma Ratio = "
+            f"**{r.colorimetry.colorchecker_mean_chroma_ratio:.3f}**, "
+            f"Tonal L* Span = **{r.colorimetry.colorchecker_tonal_l_star_span:.1f}**, "
+            f"Mean/Max |Hue Shift| = "
+            f"{r.colorimetry.colorchecker_mean_abs_hue_shift_deg:.2f} / "
+            f"{r.colorimetry.colorchecker_max_abs_hue_shift_deg:.2f} deg, "
+            f"Out-of-sRGB Rate = "
+            f"**{r.colorimetry.colorchecker_gamut_clip_rate * 100.0:.1f}%**"
+        ),
+        (
+            f"- **Saturated Primaries (6 Probes):** Max |Hue Shift| = "
+            f"{r.colorimetry.primary_max_abs_hue_shift_deg:.2f} deg, "
+            f"Out-of-sRGB Rate = "
+            f"**{r.colorimetry.primary_gamut_clip_rate * 100.0:.1f}%**"
+        ),
+    ]
+
+    if r.colorimetry.sector_audits:
         lines.extend(
             [
                 "",
-                "| Saturated Probe | Output sRGB | Unclipped Slide sRGB | Hue Shift (deg) | "
-                "Clip Twist (deg) | Out of sRGB? |",
-                "| :--- | :--- | :--- | ---: | ---: | :--- |",
+                "#### Memory-Color Sector Character",
+                "",
+                "| Sector | Patches | Chroma Ratio | Signed Hue Shift (deg) | "
+                "Mean dL* | Tonal L* Span |",
+                "| :--- | ---: | ---: | ---: | ---: | ---: |",
             ]
         )
-        for p in r.colorimetry.patches:
-            if p.category != "saturated_primary":
-                continue
-            out_s = (
-                f"({p.output_srgb_encoded[0]:.2f}, "
-                f"{p.output_srgb_encoded[1]:.2f}, "
-                f"{p.output_srgb_encoded[2]:.2f})"
+        for sec in r.colorimetry.sector_audits:
+            lines.append(
+                f"| `{sec.sector}` | {sec.n_patches} | **{sec.mean_chroma_ratio:.3f}** | "
+                f"{sec.mean_hue_shift_deg:+.2f} | {sec.mean_delta_l_star:+.2f} | "
+                f"{sec.tonal_l_star_span:.1f} |"
             )
-            unc_s = (
-                f"({p.unclipped_slide_linear_srgb[0]:+.2f}, "
-                f"{p.unclipped_slide_linear_srgb[1]:+.2f}, "
-                f"{p.unclipped_slide_linear_srgb[2]:+.2f})"
+
+    lines.extend(
+        [
+            "",
+            "| Saturated Probe | Output sRGB | Unclipped Slide sRGB | Hue Shift (deg) | "
+            "Clip Twist (deg) | Out of sRGB? |",
+            "| :--- | :--- | :--- | ---: | ---: | :--- |",
+        ]
+    )
+    for p in r.colorimetry.patches:
+        if p.category != "saturated_primary":
+            continue
+        out_s = (
+            f"({p.output_srgb_encoded[0]:.2f}, "
+            f"{p.output_srgb_encoded[1]:.2f}, "
+            f"{p.output_srgb_encoded[2]:.2f})"
+        )
+        unc_s = (
+            f"({p.unclipped_slide_linear_srgb[0]:+.2f}, "
+            f"{p.unclipped_slide_linear_srgb[1]:+.2f}, "
+            f"{p.unclipped_slide_linear_srgb[2]:+.2f})"
+        )
+        lines.append(
+            f"| {p.name} | `{out_s}` | `{unc_s}` | {p.hue_shift_deg:+.2f} | "
+            f"{p.clipping_hue_twist_deg:+.2f} | "
+            f"{'YES' if p.is_out_of_srgb_gamut else 'no'} |"
+        )
+
+    if r.colorimetry.planckian_sweep is not None:
+        ps = r.colorimetry.planckian_sweep
+        lines.extend(
+            [
+                "",
+                (
+                    f"#### Planckian Illuminant Sweep "
+                    f"({int(ps.temperatures_k[0])}–{int(ps.temperatures_k[-1])} K, "
+                    f"{int(ps.reference_white_k)} K Daylight Ref)"
+                ),
+                "",
+                (
+                    f"- **5500 K Daylight Neutrality:** Direct Lab C* = "
+                    f"`{ps.neutral_5500k_direct_chroma_ab:.2f}`, LUT Lab C* = "
+                    f"`{ps.neutral_5500k_lut_chroma_ab:.2f}`, LUT sRGB spread = "
+                    f"`{ps.neutral_5500k_lut_srgb_spread:.4f}`"
+                ),
+                (
+                    f"- **Trajectory Smoothness & Agreement:** Max bend (Direct / LUT) = "
+                    f"`{ps.direct_max_bend_deg:.1f}° @ {int(ps.direct_max_bend_temp_k)} K` / "
+                    f"`{ps.lut_max_bend_deg:.1f}° @ {int(ps.lut_max_bend_temp_k)} K`, "
+                    f"LUT vs. Direct dE2000 (mean / max) = "
+                    f"`{ps.lut_vs_direct_mean_delta_e2000:.2f} / "
+                    f"{ps.lut_vs_direct_max_delta_e2000:.2f}`, "
+                    f"Monotonic b* (Direct / LUT) = "
+                    f"`{ps.is_b_star_monotonic_direct}` / `{ps.is_b_star_monotonic_lut}`"
+                ),
+            ]
+        )
+
+    if r.colorimetry.spectral_upsampling is not None:
+        su = r.colorimetry.spectral_upsampling
+        lines.extend(
+            [
+                "",
+                (
+                    f"#### Stage 1 Spectral Upsampling Ground Truth "
+                    f"(`{su.upsampler_id}`, LUT SHA-256 `{su.lut_sha256[:12]}`)"
+                ),
+                "",
+                "| Measured Dataset | Illuminant | R/G/B Mean Stop Err (EV) | "
+                "RMS Stop Err (EV) | Max Stop Err (EV) | Pipeline Mean / Max dE2000 | "
+                "Worst Patch |",
+                "| :--- | :--- | :--- | ---: | ---: | ---: | :--- |",
+            ]
+        )
+        all_sets = (su.colorchecker_24, su.skin_foliage_heldout, *su.non_d65_illuminants)
+        for ds in all_sets:
+            rgb_s = (
+                f"({ds.mean_abs_stop_err_rgb[0]:.3f}, "
+                f"{ds.mean_abs_stop_err_rgb[1]:.3f}, "
+                f"{ds.mean_abs_stop_err_rgb[2]:.3f})"
             )
             lines.append(
-                f"| {p.name} | `{out_s}` | `{unc_s}` | {p.hue_shift_deg:+.2f} | "
-                f"{p.clipping_hue_twist_deg:+.2f} | "
-                f"{'YES' if p.is_out_of_srgb_gamut else 'no'} |"
+                f"| {ds.dataset_name} | {ds.illuminant} | `{rgb_s}` | "
+                f"{ds.rms_stop_err:.4f} | {ds.max_abs_stop_err:.4f} | "
+                f"{ds.pipeline_mean_delta_e2000:.2f} / {ds.pipeline_max_delta_e2000:.2f} | "
+                f"{ds.worst_patch_name} ({ds.worst_patch_delta_e2000:.2f}) |"
             )
-
-        if r.colorimetry.planckian_sweep is not None:
-            ps = r.colorimetry.planckian_sweep
+        if su.colorchecker_24.sector_breakdown:
             lines.extend(
                 [
                     "",
-                    (
-                        f"#### Planckian Illuminant Sweep "
-                        f"({int(ps.temperatures_k[0])}–{int(ps.temperatures_k[-1])} K, "
-                        f"{int(ps.reference_white_k)} K Daylight Ref)"
-                    ),
-                    "",
-                    (
-                        f"- **5500 K Daylight Neutrality:** Direct Lab C* = "
-                        f"`{ps.neutral_5500k_direct_chroma_ab:.2f}`, LUT Lab C* = "
-                        f"`{ps.neutral_5500k_lut_chroma_ab:.2f}`, LUT sRGB spread = "
-                        f"`{ps.neutral_5500k_lut_srgb_spread:.4f}`"
-                    ),
-                    (
-                        f"- **Trajectory Smoothness & Agreement:** Max bend (Direct / LUT) = "
-                        f"`{ps.direct_max_bend_deg:.1f}° @ {int(ps.direct_max_bend_temp_k)} K` / "
-                        f"`{ps.lut_max_bend_deg:.1f}° @ {int(ps.lut_max_bend_temp_k)} K`, "
-                        f"LUT vs. Direct dE2000 (mean / max) = "
-                        f"`{ps.lut_vs_direct_mean_delta_e2000:.2f} / "
-                        f"{ps.lut_vs_direct_max_delta_e2000:.2f}`, "
-                        f"Monotonic b* (Direct / LUT) = "
-                        f"`{ps.is_b_star_monotonic_direct}` / `{ps.is_b_star_monotonic_lut}`"
-                    ),
+                    "| ColorChecker Sector (D65) | Patches | RMS Stop Err (EV) | "
+                    "Max Stop Err (EV) | Mean / Max dE2000 | Worst Patch |",
+                    "| :--- | ---: | ---: | ---: | ---: | :--- |",
                 ]
             )
-
-        if r.colorimetry.spectral_upsampling is not None:
-            su = r.colorimetry.spectral_upsampling
-            lines.extend(
-                [
-                    "",
-                    (
-                        f"#### Stage 1 Spectral Upsampling Ground Truth "
-                        f"(`{su.upsampler_id}`, LUT SHA-256 `{su.lut_sha256[:12]}`)"
-                    ),
-                    "",
-                    "| Measured Dataset | Illuminant | R/G/B Mean Stop Err (EV) | "
-                    "RMS Stop Err (EV) | Max Stop Err (EV) | Pipeline Mean / Max dE2000 | "
-                    "Worst Patch |",
-                    "| :--- | :--- | :--- | ---: | ---: | ---: | :--- |",
-                ]
-            )
-            all_sets = (su.colorchecker_24, su.skin_foliage_heldout, *su.non_d65_illuminants)
-            for ds in all_sets:
-                rgb_s = (
-                    f"({ds.mean_abs_stop_err_rgb[0]:.3f}, "
-                    f"{ds.mean_abs_stop_err_rgb[1]:.3f}, "
-                    f"{ds.mean_abs_stop_err_rgb[2]:.3f})"
-                )
+            for sec in su.colorchecker_24.sector_breakdown:
                 lines.append(
-                    f"| {ds.dataset_name} | {ds.illuminant} | `{rgb_s}` | "
-                    f"{ds.rms_stop_err:.4f} | {ds.max_abs_stop_err:.4f} | "
-                    f"{ds.pipeline_mean_delta_e2000:.2f} / {ds.pipeline_max_delta_e2000:.2f} | "
-                    f"{ds.worst_patch_name} ({ds.worst_patch_delta_e2000:.2f}) |"
+                    f"| `{sec.sector}` | {sec.n_patches} | {sec.rms_stop_err:.4f} | "
+                    f"{sec.max_abs_stop_err:.4f} | "
+                    f"{sec.pipeline_mean_delta_e2000:.2f} / "
+                    f"{sec.pipeline_max_delta_e2000:.2f} | {sec.worst_patch_name} |"
                 )
-            if su.colorchecker_24.sector_breakdown:
-                lines.extend(
-                    [
-                        "",
-                        "| ColorChecker Sector (D65) | Patches | RMS Stop Err (EV) | "
-                        "Max Stop Err (EV) | Mean / Max dE2000 | Worst Patch |",
-                        "| :--- | ---: | ---: | ---: | ---: | :--- |",
-                    ]
-                )
-                for sec in su.colorchecker_24.sector_breakdown:
-                    lines.append(
-                        f"| `{sec.sector}` | {sec.n_patches} | {sec.rms_stop_err:.4f} | "
-                        f"{sec.max_abs_stop_err:.4f} | "
-                        f"{sec.pipeline_mean_delta_e2000:.2f} / "
-                        f"{sec.pipeline_max_delta_e2000:.2f} | {sec.worst_patch_name} |"
-                    )
 
-        if r.colorimetry.dye_space_check is not None:
-            it8 = r.colorimetry.dye_space_check
-            lines.extend(
-                [
-                    "",
-                    f"#### Optional IT8 Dye-Space Cross-Check (`{it8.target_id}`, {it8.standard})",
-                    "",
-                    (
-                        f"- **Dye Reconstruction ({it8.n_patches} patches):** Mean / p95 dE2000 = "
-                        f"**{it8.dye_reconstruction_mean_delta_e2000:.2f} / "
-                        f"{it8.dye_reconstruction_p95_delta_e2000:.2f}**, "
-                        f"<= 3.0 dE2000 = **{it8.within_3de_fraction * 100.0:.1f}%**, "
-                        f"Gamut Area Ratio = **{it8.gamut_area_ratio:.3f}**"
-                    ),
-                    (
-                        f"- **Neutral Gray Scale ({it8.n_neutral_patches} patches):** "
-                        f"Mean dE2000 = `{it8.neutral_mean_delta_e2000:.2f}`, max Lab C* = "
-                        f"`{it8.neutral_max_chroma_ab:.2f}`, SHA-256 = `{it8.sha256[:12]}`"
-                    ),
-                ]
-            )
+    if r.colorimetry.dye_space_check is not None:
+        it8 = r.colorimetry.dye_space_check
+        lines.extend(
+            [
+                "",
+                f"#### Optional IT8 Dye-Space Cross-Check (`{it8.target_id}`, {it8.standard})",
+                "",
+                (
+                    f"- **Dye Reconstruction ({it8.n_patches} patches):** Mean / p95 dE2000 = "
+                    f"**{it8.dye_reconstruction_mean_delta_e2000:.2f} / "
+                    f"{it8.dye_reconstruction_p95_delta_e2000:.2f}**, "
+                    f"<= 3.0 dE2000 = **{it8.within_3de_fraction * 100.0:.1f}%**, "
+                    f"Gamut Area Ratio = **{it8.gamut_area_ratio:.3f}**"
+                ),
+                (
+                    f"- **Neutral Gray Scale ({it8.n_neutral_patches} patches):** "
+                    f"Mean dE2000 = `{it8.neutral_mean_delta_e2000:.2f}`, max Lab C* = "
+                    f"`{it8.neutral_max_chroma_ab:.2f}`, SHA-256 = `{it8.sha256[:12]}`"
+                ),
+            ]
+        )
 
+    return lines
+
+
+def format_markdown_report(
+    suite: BenchmarkSuiteReport,
+    specs: ReferenceSpecs | None = None,
+) -> str:
+    """Format a human-readable Markdown sensitometry, granularity, MTF, and colorimetry report."""
+    ref_specs = specs if specs is not None else load_reference_specs()
+    lines = _format_executive_summary(suite)
+    for report in suite.stocks:
+        ref = ref_specs.datasheets.get(report.stock_key)
+        lines.extend(_format_hd_section(report, ref))
+        lines.extend(_format_granularity_section(report))
+        lines.extend(_format_mtf_and_optics_section(report))
+        lines.extend(_format_colorimetry_section(report))
     lines.append("")
     return "\n".join(lines)
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 import struct
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import BinaryIO
 
@@ -409,15 +409,7 @@ def parse_fuji_raf_metadata(source: str | Path | bytes) -> FujiMetadata:
 
     dr_pct, dr_ev = _resolve_dr_compensation(tags)
     return FujiMetadata(
-        is_fujifilm=True,
-        camera_model=tags.camera_model,
-        iso=tags.iso,
-        dynamic_range_setting=tags.dynamic_range_setting,
-        development_dynamic_range=tags.development_dynamic_range,
-        auto_dynamic_range=tags.auto_dynamic_range,
-        raw_exposure_bias_ev=tags.raw_exposure_bias_ev,
-        film_mode_code=tags.film_mode_code,
-        white_balance_code=tags.white_balance_code,
+        **asdict(tags),
         effective_dr_percent=dr_pct,
         dr_ev_compensation=dr_ev,
     )
