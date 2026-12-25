@@ -21,12 +21,15 @@ from src.physics.crystals import (
     simulate_crystals_and_dye_clouds,
 )
 from src.physics.lightbox import (
+    DEFAULT_READOUT_MODE,
     LightboxTables,
     OutputColorSpace,
+    ReadoutMode,
     apply_cmy_spectral_lut,
     build_lightbox_tables,
     gamut_map_linear_rgb,
     validate_output_color_space,
+    validate_readout_mode,
 )
 from src.physics.optics import apply_emulsion_optics
 from src.physics.spectral import (
@@ -40,7 +43,14 @@ from src.utils.export import linear_to_srgb
 from src.utils.stocks import FILM_FORMATS_MM, FilmStock, default_stocks_dir, load_stock
 
 _CacheToken = str | tuple[str, int, int]
-_PIPELINE_CACHE: dict[tuple[_CacheToken, _CacheToken], E6Pipeline] = {}
+_StockCoreCacheEntry = tuple[
+    FilmStock,
+    SpectralTables,
+    CalibratedCrystalParams,
+    dict[ReadoutMode, LightboxTables],
+]
+_STOCK_CORE_CACHE: dict[tuple[_CacheToken, _CacheToken], _StockCoreCacheEntry] = {}
+_PIPELINE_CACHE: dict[tuple[_CacheToken, _CacheToken, ReadoutMode], E6Pipeline] = {}
 
 
 def _file_cache_token(path: Path) -> tuple[str, int, int]:
@@ -75,7 +85,11 @@ def _upsampler_cache_token(upsampler: str | Path) -> _CacheToken:
 
 @dataclass(frozen=True)
 class DevelopConfig:
-    """User-configurable physical development and rendering settings for an `E6Pipeline` run."""
+    """User-configurable physical development and rendering settings for an `E6Pipeline` run.
+
+    When `readout_mode` is `None`, `develop()` inherits the pipeline's bound readout mode
+    (which defaults to `'scanner'`).
+    """
 
     film_format: str = "35mm"
     samples_per_pixel: int = 12
@@ -87,6 +101,7 @@ class DevelopConfig:
     color_space: OutputColorSpace = "srgb"
     push_stops: float = 0.0
     agitation: AgitationMode = "rotary"
+    readout_mode: ReadoutMode | None = None
 
 
 @dataclass(frozen=True)
@@ -102,6 +117,7 @@ class DevelopResult:
     estimated_crystals_frame: int
     elapsed_seconds: float
     color_space: OutputColorSpace = "srgb"
+    readout_mode: ReadoutMode = DEFAULT_READOUT_MODE
 
 
 def _sample_patch_nearest_bilinear(
@@ -172,12 +188,30 @@ class E6Pipeline:
         spectral_tables: SpectralTables,
         lightbox_tables: LightboxTables,
         calibrated_crystals: CalibratedCrystalParams,
+        *,
+        readout_tables: dict[ReadoutMode, LightboxTables] | None = None,
     ) -> None:
-        """Bind pre-integrated spectral/lightbox tables and calibrated crystals for one stock."""
+        """Bind pre-integrated spectral/readout tables and calibrated crystals for one stock."""
         self.stock = stock
         self.spectral_tables = spectral_tables
         self.lightbox_tables = lightbox_tables
         self.calibrated_crystals = calibrated_crystals
+        self._readout_tables: dict[ReadoutMode, LightboxTables] = (
+            readout_tables if readout_tables is not None else {}
+        )
+        self._readout_tables.setdefault(lightbox_tables.readout_mode, lightbox_tables)
+
+    def get_lightbox_tables(self, readout_mode: ReadoutMode | None = None) -> LightboxTables:
+        """Return cached Stage 5 readout tables for `readout_mode`, building lazily if needed."""
+        if readout_mode is None:
+            return self.lightbox_tables
+        mode = validate_readout_mode(readout_mode)
+        if mode not in self._readout_tables:
+            lut_size = int(self.lightbox_tables.cmy_density_lut.shape[0])
+            self._readout_tables[mode] = build_lightbox_tables(
+                self.stock, lut_size=lut_size, readout_mode=mode
+            )
+        return self._readout_tables[mode]
 
     @classmethod
     def from_stock(
@@ -185,21 +219,31 @@ class E6Pipeline:
         stock_name_or_path: str | Path,
         *,
         upsampler: str | Path = DEFAULT_SPECTRAL_UPSAMPLER,
+        readout_mode: ReadoutMode = DEFAULT_READOUT_MODE,
     ) -> E6Pipeline:
         """Load, pre-integrate, and calibrate a film stock into a cached `E6Pipeline`."""
-        key = (_stock_cache_token(stock_name_or_path), _upsampler_cache_token(upsampler))
-        if key not in _PIPELINE_CACHE:
-            stock = load_stock(stock_name_or_path)
-            spectral_tables = build_spectral_tables(stock, upsampler=upsampler)
-            lightbox_tables = build_lightbox_tables(stock, lut_size=64)
-            calibrated_crystals = calibrate_stock_crystals(stock)
-            _PIPELINE_CACHE[key] = cls(
+        mode = validate_readout_mode(readout_mode)
+        core_key = (_stock_cache_token(stock_name_or_path), _upsampler_cache_token(upsampler))
+        pipe_key = (*core_key, mode)
+        if pipe_key not in _PIPELINE_CACHE:
+            if core_key not in _STOCK_CORE_CACHE:
+                stock = load_stock(stock_name_or_path)
+                spectral_tables = build_spectral_tables(stock, upsampler=upsampler)
+                calibrated_crystals = calibrate_stock_crystals(stock)
+                _STOCK_CORE_CACHE[core_key] = (stock, spectral_tables, calibrated_crystals, {})
+            stock, spectral_tables, calibrated_crystals, readout_tables = _STOCK_CORE_CACHE[
+                core_key
+            ]
+            if mode not in readout_tables:
+                readout_tables[mode] = build_lightbox_tables(stock, lut_size=64, readout_mode=mode)
+            _PIPELINE_CACHE[pipe_key] = cls(
                 stock=stock,
                 spectral_tables=spectral_tables,
-                lightbox_tables=lightbox_tables,
+                lightbox_tables=readout_tables[mode],
                 calibrated_crystals=calibrated_crystals,
+                readout_tables=readout_tables,
             )
-        return _PIPELINE_CACHE[key]
+        return _PIPELINE_CACHE[pipe_key]
 
     @staticmethod
     def pixel_pitch_for_frame(height: int, width: int, film_format: str) -> float:
@@ -281,9 +325,11 @@ class E6Pipeline:
         cmy_density: mx.array,
         *,
         color_space: OutputColorSpace = "srgb",
+        readout_mode: ReadoutMode | None = None,
     ) -> mx.array:
-        """Stage 5: Apply 36-band Beer-Lambert D55 lightbox LUT and CIE Lab gamut compression."""
-        unclipped_rgb = apply_cmy_spectral_lut(cmy_density, self.lightbox_tables)
+        """Stage 5: Apply Beer-Lambert scanner/lightbox LUT and CIE Lab gamut compression."""
+        tables = self.get_lightbox_tables(readout_mode)
+        unclipped_rgb = apply_cmy_spectral_lut(cmy_density, tables)
         return gamut_map_linear_rgb(unclipped_rgb, color_space=color_space)
 
     def render_microscope_patch(
@@ -297,6 +343,7 @@ class E6Pipeline:
         microscope_pitch_um: float = 0.14,
         seed: int = 20261215,
         color_space: OutputColorSpace = "srgb",
+        readout_mode: ReadoutMode | None = None,
     ) -> np.ndarray:
         """Render a sub-micron optical Grain Microscope crop resolving individual CMY dye clouds."""
         height, width, _ = actinic_opt.shape
@@ -332,7 +379,9 @@ class E6Pipeline:
             origin_x_um=origin_x_um,
             origin_y_um=origin_y_um,
         )
-        lin_rgb = self.view_on_lightbox(cmy_micro, color_space=color_space)
+        lin_rgb = self.view_on_lightbox(
+            cmy_micro, color_space=color_space, readout_mode=readout_mode
+        )
         lin_rgb_np = np.array(lin_rgb, dtype=np.float32, copy=True)
         del exp_sub, dev_sub, inh_sub, cmy_micro, lin_rgb
         mx.clear_cache()
@@ -350,6 +399,11 @@ class E6Pipeline:
         output_space = validate_output_color_space(config.color_space)
         push_stops = validate_push_stops(config.push_stops)
         agitation = validate_agitation_mode(config.agitation)
+        resolved_readout = (
+            validate_readout_mode(config.readout_mode)
+            if config.readout_mode is not None
+            else self.lightbox_tables.readout_mode
+        )
 
         height, width, _ = linear_rgb.shape
         # Frame gate geometry: project sensor grid directly onto the chosen film gate (no resize)
@@ -385,6 +439,7 @@ class E6Pipeline:
                 microscope_pitch_um=config.microscope_pitch_um,
                 seed=config.seed,
                 color_space=output_space,
+                readout_mode=resolved_readout,
             )
 
         # Stage 4: Procedural cellular Poisson AgBrI crystals + E-6 Gaussian CMY dye clouds
@@ -399,8 +454,10 @@ class E6Pipeline:
         del actinic_opt, dev_activity, iodide_inhibition
         mx.clear_cache()
 
-        # Stage 5: Unclipped 36-band Beer-Lambert D55 lightbox + smooth hue-preserving gamut map
-        lin_display = self.view_on_lightbox(cmy_density, color_space=output_space)
+        # Stage 5: Unclipped 36-band Beer-Lambert readout + smooth hue-preserving gamut map
+        lin_display = self.view_on_lightbox(
+            cmy_density, color_space=output_space, readout_mode=resolved_readout
+        )
         lin_np = np.array(lin_display, dtype=np.float32, copy=True)
         del lin_display
         cmy_np = np.array(cmy_density, dtype=np.float32, copy=True)
@@ -424,4 +481,5 @@ class E6Pipeline:
             estimated_crystals_frame=crystals_frame,
             elapsed_seconds=time.perf_counter() - start_time,
             color_space=output_space,
+            readout_mode=resolved_readout,
         )

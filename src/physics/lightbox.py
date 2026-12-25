@@ -1,4 +1,4 @@
-"""Stage 5 Beer-Lambert D55 lightbox readout, densitometry, and CIE Lab gamut mapping on MLX."""
+"""Stage 5 Beer-Lambert scanner/lightbox readout, densitometry, and CIE Lab gamut mapping on MLX."""
 
 from __future__ import annotations
 
@@ -7,12 +7,14 @@ import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
+from typing import Literal
 
 import mlx.core as mx
 import numpy as np
 
 from src.physics.spectral import (
     D65_WHITE_XYZ,
+    DISPLAY_P3_TO_SRGB,
     WAVELENGTHS_NM,
     XYZ_D65_TO_DISPLAY_P3,
     XYZ_D65_TO_SRGB,
@@ -169,15 +171,38 @@ def get_status_filter_weights(status: DensitometryMode | str) -> np.ndarray:
     return _ISO53_STATUS_WEIGHTS[mode]
 
 
+ReadoutMode = Literal["scanner", "lightbox"]
+VALID_READOUT_MODES: tuple[ReadoutMode, ...] = ("scanner", "lightbox")
+DEFAULT_READOUT_MODE: ReadoutMode = "scanner"
+SCANNER_OPTICAL_FLARE: float = 0.0002
+
+# Frontier SP-3000 / Noritsu HS-1800-class narrowband RGB LED (peak_nm, fwhm_nm).
+_SCANNER_LED_SPECS_NM: tuple[tuple[float, float], ...] = (
+    (635.0, 20.0),
+    (532.0, 26.0),
+    (452.0, 20.0),
+)
+
+
+def validate_readout_mode(mode: ReadoutMode | str) -> ReadoutMode:
+    """Validate and normalize a Stage 5 readout mode (`'scanner'` or `'lightbox'`)."""
+    normalized = str(mode).strip().lower()
+    if normalized not in VALID_READOUT_MODES:
+        valid = ", ".join(VALID_READOUT_MODES)
+        raise ValueError(f"Unknown readout mode '{mode}'. Choose from: {valid}")
+    return normalized  # type: ignore[return-value]
+
+
 @dataclass(frozen=True)
 class LightboxTables:
-    """Pre-integrated 36-band Beer-Lambert dye tables and 3D lightbox LUT for GPU readout."""
+    """Pre-integrated 36-band Beer-Lambert dye tables and 3D readout LUT for GPU execution."""
 
     wavelengths_nm: np.ndarray
     dye_extinction_cmy: np.ndarray
     d_min_spectrum: np.ndarray
     cmy_density_lut: np.ndarray
     cmy_lut_max_density: float
+    readout_mode: ReadoutMode = DEFAULT_READOUT_MODE
 
 
 def build_dye_curve(dye: DyeProfile, wavelengths_nm: np.ndarray = WAVELENGTHS_NM) -> np.ndarray:
@@ -375,14 +400,71 @@ def build_spectral_densitometer(
     )
 
 
-def build_lightbox_tables(stock: FilmStock, lut_size: int = 64) -> LightboxTables:
-    """Precompute the 64^3 unclipped Beer-Lambert D55 lightbox readout 3D LUT.
+def _build_scanner_led_spectra(wavelengths_nm: np.ndarray = WAVELENGTHS_NM) -> np.ndarray:
+    """Construct unit-sum `(3, N)` narrowband RGB LED emission spectra on `wavelengths_nm`."""
+    fwhm_to_sigma = 1.0 / (2.0 * math.sqrt(2.0 * math.log(2.0)))
+    bands = []
+    for peak_nm, fwhm_nm in _SCANNER_LED_SPECS_NM:
+        sigma_nm = fwhm_nm * fwhm_to_sigma
+        band = np.exp(-0.5 * ((wavelengths_nm - peak_nm) / sigma_nm) ** 2)
+        bands.append(band / float(np.sum(band)))
+    return np.stack(bands, axis=0)
 
-    Balances CMY coupler weights for neutral gray density and bakes the 36-band Beer-Lambert
-    transmission + unwanted coupler side-absorptions + D55 lightbox viewing adapted to linear
-    D65 sRGB (preserving negative out-of-sRGB coordinates for smooth hue-preserving compression
-    and Display-P3 export).
+
+def _build_scanner_cmy_lut(
+    flat_u: np.ndarray,
+    d_min_spectrum: np.ndarray,
+    weighted_dyes: np.ndarray,
+    net_dmax: float,
+    wavelengths_nm: np.ndarray,
+) -> np.ndarray:
+    """Evaluate narrowband RGB LED scanner transmission projected into unclipped linear sRGB.
+
+    Calibrates white against full clear film base (`1.0 * d_min_spectrum`) with baffled optical
+    flare (`SCANNER_OPTICAL_FLARE`), balances RGB channel densities at unit neutral gray (`D=1.0`)
+    while preserving native narrowband contrast gain, and projects Display-P3 scanner primaries
+    into unclipped linear D65 sRGB for downstream CIE Lab constant-hue gamut mapping.
     """
+    led_t = _build_scanner_led_spectra(wavelengths_nm).T  # (36, 3)
+    t_base = (np.power(10.0, -d_min_spectrum) + SCANNER_OPTICAL_FLARE) @ led_t
+
+    u_ref = np.full(3, 1.0 / net_dmax, dtype=np.float64)
+    d_spec_ref = d_min_spectrum + u_ref @ weighted_dyes
+    t_ref = ((np.power(10.0, -d_spec_ref) + SCANNER_OPTICAL_FLARE) @ led_t) / t_base
+    d_ref = -np.log10(np.maximum(t_ref, 1e-8))
+    balance_scale = float(np.mean(d_ref)) / np.maximum(d_ref, 1e-8)
+
+    p3_to_srgb_t = DISPLAY_P3_TO_SRGB.T
+    n_total = flat_u.shape[0]
+    out_rgb = np.empty((n_total, 3), dtype=np.float32)
+    chunk = 8192
+
+    for start in range(0, n_total, chunk):
+        end = min(start + chunk, n_total)
+        u_batch = flat_u[start:end]
+        d_spec = d_min_spectrum[None, :] + u_batch @ weighted_dyes
+        t_norm = ((np.power(10.0, -d_spec) + SCANNER_OPTICAL_FLARE) @ led_t) / t_base[None, :]
+        d_bal = (-np.log10(np.maximum(t_norm, 1e-8))) * balance_scale[None, :]
+        t_scan = np.power(10.0, -d_bal)
+        out_rgb[start:end] = (t_scan @ p3_to_srgb_t).astype(np.float32)
+
+    return out_rgb
+
+
+def build_lightbox_tables(
+    stock: FilmStock,
+    lut_size: int = 64,
+    readout_mode: ReadoutMode = DEFAULT_READOUT_MODE,
+) -> LightboxTables:
+    """Precompute the 64^3 unclipped Beer-Lambert Stage 5 readout 3D LUT.
+
+    Balances CMY coupler weights for neutral gray density and bakes either a Frontier/Noritsu-class
+    narrowband RGB LED scanner readout (`readout_mode='scanner'`, default) or a broadband D55
+    viewing-table lightbox readout (`readout_mode='lightbox'`) into unclipped linear D65 sRGB
+    (preserving negative out-of-sRGB coordinates for smooth hue-preserving compression and
+    Display-P3 export).
+    """
+    mode = validate_readout_mode(readout_mode)
     wavelengths = WAVELENGTHS_NM
     cmfs, illum_spd, _ = _cie_cmfs_and_illuminant(stock.illuminant)
     dyes_cmy = np.stack([build_dye_curve(dye, wavelengths) for dye in stock.dyes_cmy], axis=0)
@@ -392,24 +474,28 @@ def build_lightbox_tables(stock: FilmStock, lut_size: int = 64) -> LightboxTable
     coupler_weights = _calibrate_neutral_dye_weights(dyes_cmy, illum_spd, cmfs, net_dmax)
     weighted_dyes = coupler_weights[:, None] * dyes_cmy
 
-    illum_cmfs, _, xyz_to_d65_srgb = _build_lightbox_projection(illum_spd, cmfs, d_min_spectrum)
-
     u_max = 1.25
     grid = np.linspace(0.0, u_max, lut_size, dtype=np.float64)
     uc, um, uy = np.meshgrid(grid, grid, grid, indexing="ij")
     flat_u = np.stack([uc.ravel(), um.ravel(), uy.ravel()], axis=1)
 
-    n_total = flat_u.shape[0]
-    out_rgb = np.empty((n_total, 3), dtype=np.float32)
-    chunk = 8192
+    if mode == "scanner":
+        out_rgb = _build_scanner_cmy_lut(
+            flat_u, d_min_spectrum, weighted_dyes, net_dmax, wavelengths
+        )
+    else:
+        illum_cmfs, _, xyz_to_d65_srgb = _build_lightbox_projection(illum_spd, cmfs, d_min_spectrum)
+        n_total = flat_u.shape[0]
+        out_rgb = np.empty((n_total, 3), dtype=np.float32)
+        chunk = 8192
 
-    for start in range(0, n_total, chunk):
-        end = min(start + chunk, n_total)
-        u_batch = flat_u[start:end]
-        d_spec = d_min_spectrum[None, :] + u_batch @ weighted_dyes
-        trans = np.power(10.0, -d_spec) + stock.viewing_flare
-        xyz = trans @ illum_cmfs
-        out_rgb[start:end] = (xyz @ xyz_to_d65_srgb).astype(np.float32)
+        for start in range(0, n_total, chunk):
+            end = min(start + chunk, n_total)
+            u_batch = flat_u[start:end]
+            d_spec = d_min_spectrum[None, :] + u_batch @ weighted_dyes
+            trans = np.power(10.0, -d_spec) + stock.viewing_flare
+            xyz = trans @ illum_cmfs
+            out_rgb[start:end] = (xyz @ xyz_to_d65_srgb).astype(np.float32)
 
     lut_3d = out_rgb.reshape((lut_size, lut_size, lut_size, 3))
     return LightboxTables(
@@ -418,6 +504,7 @@ def build_lightbox_tables(stock: FilmStock, lut_size: int = 64) -> LightboxTable
         d_min_spectrum=d_min_spectrum.astype(np.float32),
         cmy_density_lut=lut_3d,
         cmy_lut_max_density=float(u_max * net_dmax),
+        readout_mode=mode,
     )
 
 

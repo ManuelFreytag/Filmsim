@@ -11,6 +11,11 @@ import numpy as np
 import tifffile
 from PIL import Image
 
+from src.physics.lightbox import (
+    DEFAULT_READOUT_MODE,
+    ReadoutMode,
+    validate_readout_mode,
+)
 from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 from src.pipeline import DevelopConfig, E6Pipeline
 from src.utils.export import get_icc_profile_bytes, save_developed_outputs
@@ -219,6 +224,7 @@ def run_synthetic_target_benchmark(
     samples_per_pixel: int = 12,
     seed: int = 20261215,
     upsampler: str | Path = DEFAULT_SPECTRAL_UPSAMPLER,
+    readout_mode: ReadoutMode = DEFAULT_READOUT_MODE,
 ) -> tuple[Path, list[SyntheticTargetStockResult]]:
     """Generate the 14-stop HDR synthetic test target, develop each stock, and save triptychs.
 
@@ -227,6 +233,7 @@ def run_synthetic_target_benchmark(
     stock, samples white/mid-gray/shadow CMY optical densities, and renders a 3-panel 0.12 um/px
     Grain Microscope triptych PNG alongside the developed TIFF and JPEG outputs.
     """
+    resolved_readout = validate_readout_mode(readout_mode)
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     resolved_target = (
@@ -239,6 +246,7 @@ def run_synthetic_target_benchmark(
         samples_per_pixel=samples_per_pixel,
         seed=seed,
         render_microscope=False,
+        readout_mode=resolved_readout,
     )
 
     results: list[SyntheticTargetStockResult] = []
@@ -287,6 +295,7 @@ def run_synthetic_target_benchmark(
                 size_px=360,
                 microscope_pitch_um=0.12,
                 seed=seed,
+                readout_mode=resolved_readout,
             )
             micro_panels.append(panel)
 

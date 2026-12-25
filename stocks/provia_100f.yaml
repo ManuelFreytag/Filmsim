@@ -118,9 +118,9 @@ spectral_dyes:
 # Intra-emulsion optical scattering (MTF turbidity & subtle AHU residual halation in micrometers)
 optics:
   mtf_sigma_um:
-    blue: 2.1   # Top layer: sharpest
-    green: 3.1  # Middle layer
-    red: 4.3    # Bottom layer: widest Mie turbidity scatter
+    blue: 2.36  # Top layer: sharpest
+    green: 3.43 # Middle layer
+    red: 4.75   # Bottom layer: widest Mie turbidity scatter
   halation:
     radius_um: [165.0, 110.0, 60.0]    # Red (bottom), Green (mid), Blue (top)
     strength: [0.020, 0.007, 0.001]    # E-6 anti-halation undercoat keeps halation subtle
@@ -129,19 +129,19 @@ optics:
 chemistry:
   diffusion_steps: 36
   developer_diffusion_um: 85.0         # Lateral Mackie-line acutance radius
-  exhaustion_strength: 0.22            # Local highlight micro-contrast & 105% MTF boost
+  exhaustion_strength: 0.28            # Local highlight micro-contrast & ~104-105% MTF boost
   agitation_rate: 0.35                 # Continuous rotary/nitrogen-burst E-6 agitation
-  inter_image_matrix:                  # Cross-layer First-Dev iodide inhibition -> cleaner color purity
+  inter_image_matrix:                  # Cross-layer First-Dev iodide inhibition calibrated for narrowband scan
     # [from_R, from_G, from_B] inhibiting target row [R, G, B]
-    - [0.00, 1.90, 0.50]
-    - [1.45, 0.00, 1.45]
-    - [0.65, 2.15, 0.00]
+    - [0.00, 1.10, 0.30]
+    - [0.70, 0.00, 0.90]
+    - [0.35, 1.30, 0.00]
 
 # Silver halide (AgBrI) procedural crystal architecture (4-photon latent-image threshold)
 # 3 speed sub-populations (Slow / Medium / Fast) shape the emergent H&D toe, gamma, and shoulder.
 # Micro-Fine-Grain packing calibrated against ISO 10508 diffuse RMS granularity (AF3-036E: RMS = 8).
 crystals:
-  cell_size_um: 1.30
+  cell_size_um: 1.41
   photon_threshold: 4
   dye_cloud_sigma_multiplier: 1.70
   midgray_density_target: 0.72         # 18% reflectance -> T ~= 0.18 (sRGB ~118/255 middle gray)

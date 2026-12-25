@@ -237,7 +237,7 @@ def test_iso10508_rms_granularity_and_selwyn_scaling() -> None:
         pipe.lightbox_tables,
         pipe.calibrated_crystals,
         exposure_at_net_d1=hd.exposure_at_net_d1,
-        patch_size_px=768,
+        patch_size_px=1536,
         selwyn_patch_px=128,
         selwyn_samples=8,
         seed=101,
@@ -269,14 +269,15 @@ def test_iso10508_rms_granularity_and_selwyn_scaling() -> None:
         v_pipe.lightbox_tables,
         v_pipe.calibrated_crystals,
         exposure_at_net_d1=v_hd.exposure_at_net_d1,
-        patch_size_px=768,
+        patch_size_px=1536,
         selwyn_patch_px=128,
         selwyn_samples=8,
         seed=101,
     )
-    assert 6.5 <= gran.rms_visual <= 9.5
-    assert 7.5 <= v_gran.rms_visual <= 10.8
-    assert v_gran.rms_visual > gran.rms_visual
+    assert 7.0 <= gran.rms_visual <= 9.0
+    assert 8.0 <= v_gran.rms_visual <= 10.0
+    for p_sf, v_sf in zip(gran.selwyn_formats, v_gran.selwyn_formats, strict=True):
+        assert v_sf.selwyn_g_od_um > p_sf.selwyn_g_od_um
 
 
 def test_slanted_edge_mtf_mackie_boost_and_layer_hierarchy() -> None:
@@ -314,10 +315,38 @@ def test_slanted_edge_mtf_mackie_boost_and_layer_hierarchy() -> None:
     assert 5.0 <= mtf.mackie_peak_freq_cymm <= 15.0
 
     # High-frequency optical turbidity roll-off and top-to-bottom (B sharper than R) layer depth
-    assert 15.0 < mtf.mtf_50_freq_cymm < 115.0
+    assert 40.0 <= mtf.mtf_50_freq_cymm <= 58.0
     assert mtf.mtf_visual[-1] < 0.40
     mtf50_r, _, mtf50_b = mtf.mtf_50_freq_rgb_cymm
     assert mtf50_b > mtf50_r
+
+    # Velvia 50 resolves finer detail (~60 cy/mm) with stronger Mackie-line adjacency overshoot
+    v_pipe = E6Pipeline.from_stock("velvia_50")
+    v_hd = measure_hd_curve(
+        v_pipe.stock,
+        v_pipe.spectral_tables,
+        v_pipe.lightbox_tables,
+        v_pipe.calibrated_crystals,
+        patch_px=32,
+        samples_per_pixel=4,
+        seed=202,
+    )
+    v_mtf = measure_slanted_edge_mtf(
+        v_pipe.stock,
+        v_pipe.spectral_tables,
+        v_pipe.lightbox_tables,
+        v_pipe.calibrated_crystals,
+        hd=v_hd,
+        height_px=256,
+        samples_per_pixel=8,
+        crystal_realizations=2,
+        seed=202,
+    )
+    assert v_mtf.optics_energy_conservation_err < 1e-5
+    assert 50.0 <= v_mtf.mtf_50_freq_cymm <= 66.0
+    assert v_mtf.mtf_50_freq_cymm > mtf.mtf_50_freq_cymm
+    assert v_mtf.mackie_peak_5_15_cymm > 1.055
+    assert v_mtf.mackie_peak_5_15_cymm > mtf.mackie_peak_5_15_cymm
 
 
 def test_colorimetry_audit_neutral_axis_and_velvia_chroma() -> None:
@@ -356,6 +385,8 @@ def test_colorimetry_audit_neutral_axis_and_velvia_chroma() -> None:
     assert v_col.primary_max_clipping_hue_twist_deg < 0.5
 
     # Velvia 50 must produce stronger ColorChecker chroma and deeper Cobalt Blue / Vivid Red
+    assert 0.94 <= p_col.colorchecker_mean_chroma_ratio <= 1.06
+    assert v_col.colorchecker_mean_chroma_ratio >= 1.12
     assert v_col.colorchecker_mean_chroma_ratio > p_col.colorchecker_mean_chroma_ratio + 0.10
     assert p_col.colorchecker_tonal_l_star_span > 50.0
     assert v_col.colorchecker_tonal_l_star_span > 50.0
@@ -365,6 +396,7 @@ def test_colorimetry_audit_neutral_axis_and_velvia_chroma() -> None:
     expected_sectors = {"skin_tones", "foliage", "blue_sky", "warm_reds_oranges", "purples"}
     assert set(p_sectors.keys()) == expected_sectors
     assert set(v_sectors.keys()) == expected_sectors
+    assert v_sectors["skin_tones"].mean_chroma_ratio < 1.58
     assert v_sectors["foliage"].mean_chroma_ratio > p_sectors["foliage"].mean_chroma_ratio + 0.04
     assert v_sectors["blue_sky"].mean_chroma_ratio > p_sectors["blue_sky"].mean_chroma_ratio + 0.08
     assert (
@@ -521,6 +553,14 @@ def test_optional_it8_dye_space_check_parser_hash_and_skip(tmp_path: Path) -> No
     assert res.within_3de_fraction == 1.0
     assert res.gamut_area_ratio > 1.0
 
+    # IT8 dye-space audit must be bit-identical across scanner and lightbox readout tables
+    res_lb = measure_dye_space_it8_check(
+        good_stock, pipe.get_lightbox_tables("lightbox"), target_path=it8_file
+    )
+    assert res_lb is not None
+    assert res_lb.gamut_area_ratio == res.gamut_area_ratio
+    assert res_lb.dye_reconstruction_mean_delta_e2000 == res.dye_reconstruction_mean_delta_e2000
+
     bad_stock = replace(
         pipe.stock,
         dye_space_reference=DyeSpaceReferenceSpec(
@@ -561,6 +601,7 @@ def test_benchmark_cli_writes_json_markdown_and_svg_plots(tmp_path: Path) -> Non
     assert payload["fast_mode"] is True
     assert payload["push_stops"] == 0.0
     assert payload["agitation"] == "rotary"
+    assert payload["readout_mode"] == "scanner"
     stock_keys = [s["stock_key"] for s in payload["stocks"]]
     assert stock_keys == ["provia_100f", "velvia_50"]
 
@@ -570,6 +611,7 @@ def test_benchmark_cli_writes_json_markdown_and_svg_plots(tmp_path: Path) -> Non
     assert "ISO 10508" in md_text
     assert "+0.0 EV" in md_text
     assert "`rotary`" in md_text
+    assert "**Readout:** `scanner`" in md_text
     assert "Cross-Stock Character Separation" in md_text
     assert "Memory-Color Sector Character" in md_text
     assert "Planckian Illuminant Sweep" in md_text
@@ -940,15 +982,18 @@ def test_report_metadata_and_dynamic_hd_svg_bounds() -> None:
         upsampler="arctic2026",
         push_stops=1.0,
         agitation="stand",
+        readout_mode="lightbox",
     )
 
     payload = suite.to_dict()
     assert payload["push_stops"] == 1.0
     assert payload["agitation"] == "stand"
+    assert payload["readout_mode"] == "lightbox"
 
     md = format_markdown_report(suite)
     assert "+1.0 EV" in md
     assert "`stand`" in md
+    assert "**Readout:** `lightbox`" in md
     assert "(4 Steps, -4.0 to +2.0 log10 H)" in md
 
     svg_root = ET.fromstring(render_hd_curves_svg(suite))
@@ -962,3 +1007,107 @@ def test_report_metadata_and_dynamic_hd_svg_bounds() -> None:
     # Endpoints of log_h (-4.0 and +2.0) map exactly to the left/right edges of the plot box
     assert abs(first_pts[0][0] - 58.0) < 0.2
     assert abs(first_pts[-1][0] - (58.0 + 378.0)) < 0.2
+
+
+def test_scanner_vs_lightbox_sensitometry_invariance_and_colorimetry_lift() -> None:
+    """Verify ISO 5-3 sensitometry is readout-invariant while scanner lifts CC24 chroma."""
+    p_pipe = E6Pipeline.from_stock("provia_100f")
+    p_scan = p_pipe.get_lightbox_tables("scanner")
+    p_lb = p_pipe.get_lightbox_tables("lightbox")
+
+    # H&D, ISO 10508 RMS granularity, and slanted-edge MTF must be bit-identical across modes
+    hd_scan = measure_hd_curve(
+        p_pipe.stock,
+        p_pipe.spectral_tables,
+        p_scan,
+        p_pipe.calibrated_crystals,
+        patch_px=32,
+        samples_per_pixel=4,
+        seed=911,
+    )
+    hd_lb = measure_hd_curve(
+        p_pipe.stock,
+        p_pipe.spectral_tables,
+        p_lb,
+        p_pipe.calibrated_crystals,
+        patch_px=32,
+        samples_per_pixel=4,
+        seed=911,
+    )
+    assert hd_scan == hd_lb
+
+    gran_scan = measure_iso10508_granularity(
+        p_pipe.stock,
+        p_scan,
+        p_pipe.calibrated_crystals,
+        exposure_at_net_d1=hd_scan.exposure_at_net_d1,
+        patch_size_px=512,
+        selwyn_patch_px=96,
+        selwyn_samples=4,
+        seed=911,
+    )
+    gran_lb = measure_iso10508_granularity(
+        p_pipe.stock,
+        p_lb,
+        p_pipe.calibrated_crystals,
+        exposure_at_net_d1=hd_lb.exposure_at_net_d1,
+        patch_size_px=512,
+        selwyn_patch_px=96,
+        selwyn_samples=4,
+        seed=911,
+    )
+    assert gran_scan == gran_lb
+
+    mtf_scan = measure_slanted_edge_mtf(
+        p_pipe.stock,
+        p_pipe.spectral_tables,
+        p_scan,
+        p_pipe.calibrated_crystals,
+        hd=hd_scan,
+        height_px=256,
+        samples_per_pixel=4,
+        crystal_realizations=2,
+        seed=911,
+    )
+    mtf_lb = measure_slanted_edge_mtf(
+        p_pipe.stock,
+        p_pipe.spectral_tables,
+        p_lb,
+        p_pipe.calibrated_crystals,
+        hd=hd_lb,
+        height_px=256,
+        samples_per_pixel=4,
+        crystal_realizations=2,
+        seed=911,
+    )
+    assert mtf_scan == mtf_lb
+
+    # Narrowband LED scanner lifts CC24 chroma ratio over broadband lightbox on both stocks
+    for stock_key in ("provia_100f", "velvia_50"):
+        pipe = E6Pipeline.from_stock(stock_key)
+        col_scan = measure_colorimetry_audit(
+            pipe.stock,
+            pipe.spectral_tables,
+            pipe.get_lightbox_tables("scanner"),
+            pipe.calibrated_crystals,
+            patch_px=32,
+            samples_per_pixel=4,
+            seed=912,
+        )
+        col_lb = measure_colorimetry_audit(
+            pipe.stock,
+            pipe.spectral_tables,
+            pipe.get_lightbox_tables("lightbox"),
+            pipe.calibrated_crystals,
+            patch_px=32,
+            samples_per_pixel=4,
+            seed=912,
+        )
+        assert (
+            col_scan.colorchecker_mean_chroma_ratio > col_lb.colorchecker_mean_chroma_ratio + 0.10
+        )
+        assert col_scan.primary_max_clipping_hue_twist_deg < 0.5
+        assert col_scan.neutral_srgb_max_spread < 0.02
+        assert col_scan.planckian_sweep is not None
+        assert col_scan.planckian_sweep.is_b_star_monotonic_direct is True
+        assert col_scan.planckian_sweep.is_b_star_monotonic_lut is True

@@ -79,7 +79,7 @@ spectral_dyes:
     0.116, 0.115, 0.114, 0.113, 0.112, 0.111, 0.111, 0.110, 0.110,
     0.109, 0.109, 0.109, 0.108, 0.108, 0.108, 0.108, 0.108, 0.108
   ]
-  d_max_target: 3.53
+  d_max_target: 3.528
   yellow:
     peak_nm: 445.0
     sigma_short_nm: 28.0
@@ -120,9 +120,9 @@ spectral_dyes:
 # High-resolving-power emulsion optics (160 lines/mm high-contrast resolving power)
 optics:
   mtf_sigma_um:
-    blue: 1.8
-    green: 2.7
-    red: 3.8
+    blue: 2.00
+    green: 2.95
+    red: 4.15
   halation:
     radius_um: [155.0, 100.0, 55.0]
     strength: [0.024, 0.008, 0.001]
@@ -131,24 +131,24 @@ optics:
 chemistry:
   diffusion_steps: 40
   developer_diffusion_um: 95.0
-  exhaustion_strength: 0.28            # Pronounced border micro-contrast (110%+ MTF peak at 10 cy/mm)
-  agitation_rate: 0.32
-  inter_image_matrix:                  # Strong cross-layer inhibition -> Velvia's jewel-like color purity
-    - [0.00, 3.40, 0.85]
-    - [2.40, 0.00, 2.60]
-    - [1.20, 3.80, 0.00]
+  exhaustion_strength: 0.42            # Pronounced border micro-contrast (~109-110% MTF peak at 8-10 cy/mm)
+  agitation_rate: 0.23
+  inter_image_matrix:                  # Strong cross-layer inhibition calibrated for narrowband scan
+    - [0.00, 1.85, 0.50]
+    - [0.95, 0.00, 1.70]
+    - [0.45, 2.30, 0.00]
 
 # Tighter crystal sensitivity spread -> steeper emergent gamma & RMS=9 dye-cloud micro-contrast
 # Crystal packing calibrated against ISO 10508 diffuse RMS granularity (AF3-0221E2: RMS = 9).
 crystals:
-  cell_size_um: 1.56
+  cell_size_um: 1.50
   photon_threshold: 4
   dye_cloud_sigma_multiplier: 1.60
   midgray_density_target: 0.76         # Richer Velvia 50 midtones + steeper slide contrast
   sublayers:                           # Full-curve fit to AF3-0221E2 Sec. 19 (Status A)
-    - { name: "slow",   weight: 0.461, radius_factor: 0.76, sensitivity_factor: 0.386 }
-    - { name: "medium", weight: 0.303, radius_factor: 1.00, sensitivity_factor: 1.000 }
-    - { name: "fast",   weight: 0.236, radius_factor: 1.28, sensitivity_factor: 2.015 }
+    - { name: "slow",   weight: 0.480, radius_factor: 0.76, sensitivity_factor: 0.388 }
+    - { name: "medium", weight: 0.311, radius_factor: 1.00, sensitivity_factor: 1.000 }
+    - { name: "fast",   weight: 0.209, radius_factor: 1.28, sensitivity_factor: 1.768 }
   layers:
     red:   { crystals_per_cell: 15, mean_radius_um: 0.30, lognormal_sigma: 0.21 }
     green: { crystals_per_cell: 16, mean_radius_um: 0.275, lognormal_sigma: 0.20 }
@@ -164,7 +164,7 @@ lightbox:
 characteristic_curves:
   densitometry: "status_a"
   source: "Fujifilm AF3-0221E2 Section 19 (Status A)"
-  midgray_log10_h: -0.619
+  midgray_log10_h: -0.618
   log10_h: [
     -2.80, -2.60, -2.40, -2.20, -2.00, -1.80, -1.60, -1.40, -1.20, -1.00,
     -0.80, -0.60, -0.40, -0.20,  0.00,  0.20,  0.40,  0.60,  0.80,  1.00

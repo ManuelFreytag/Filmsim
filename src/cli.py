@@ -19,7 +19,11 @@ from src.physics.chemistry import (
     VALID_AGITATION_MODES,
     validate_push_stops,
 )
-from src.physics.lightbox import VALID_OUTPUT_COLOR_SPACES
+from src.physics.lightbox import (
+    DEFAULT_READOUT_MODE,
+    VALID_OUTPUT_COLOR_SPACES,
+    VALID_READOUT_MODES,
+)
 from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 from src.pipeline import DevelopConfig, E6Pipeline
 from src.utils.export import save_developed_outputs
@@ -159,9 +163,13 @@ def _cmd_develop(args: argparse.Namespace) -> int:
                 color_space=args.color_space,
                 push_stops=args.push,
                 agitation=args.agitation,
+                readout_mode=args.readout,
             )
             push_note = f", push={args.push:+.1f}EV" if args.push != 0.0 else ""
             agit_note = f", agit={args.agitation}" if args.agitation != "rotary" else ""
+            readout_note = (
+                f", readout={args.readout}" if args.readout != DEFAULT_READOUT_MODE else ""
+            )
             ups_note = (
                 f", upsampler={args.upsampler}"
                 if args.upsampler != DEFAULT_SPECTRAL_UPSAMPLER
@@ -170,7 +178,7 @@ def _cmd_develop(args: argparse.Namespace) -> int:
             print(
                 f"Developing {file_path.name} -> [{stock_key}] "
                 f"({args.format}, {args.color_space}, wb={wb_mode}{dr_note}"
-                f"{push_note}{agit_note}{ups_note}, {args.samples} spp)..."
+                f"{push_note}{agit_note}{readout_note}{ups_note}, {args.samples} spp)..."
             )
             pipeline = E6Pipeline.from_stock(stock_key, upsampler=args.upsampler)
             result = pipeline.develop(scene.linear_rec2020, config=cfg, input_color_space="rec2020")
@@ -210,6 +218,7 @@ def _cmd_test_target(args: argparse.Namespace) -> int:
         height=args.height,
         samples_per_pixel=args.samples,
         upsampler=args.upsampler,
+        readout_mode=args.readout,
     )
     _print_synthetic_target_results(target_path, args.width, args.height, results)
     return 0
@@ -227,7 +236,7 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
         chem_note = f", push={args.push:+.1f}EV, agitation={args.agitation}"
     print(
         f"Running sensitometry benchmark ({mode_label}, seed={args.seed}, "
-        f"upsampler={args.upsampler}{chem_note}) on: {joined}"
+        f"readout={args.readout}, upsampler={args.upsampler}{chem_note}) on: {joined}"
     )
     suite = benchmark_stocks(
         stock_keys,
@@ -236,6 +245,7 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
         push_stops=args.push,
         agitation=args.agitation,
         upsampler=args.upsampler,
+        readout_mode=args.readout,
     )
     written = write_benchmark_artifacts(suite, output_dir=out_dir)
 
@@ -285,6 +295,7 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
             samples_per_pixel=spp,
             seed=args.seed,
             upsampler=args.upsampler,
+            readout_mode=args.readout,
         )
         _print_synthetic_target_results(target_path, width, height, target_results)
 
@@ -385,6 +396,16 @@ def build_parser() -> argparse.ArgumentParser:
             "'rotary' (default, continuous lab agitation), 'intermittent', or 'stand'"
         ),
     )
+    readout_help = (
+        "Stage 5 film readout model: 'scanner' (default, Frontier/Noritsu-class narrowband RGB "
+        "LED scanner) or 'lightbox' (physical D55 viewing table)"
+    )
+    dev.add_argument(
+        "--readout",
+        choices=VALID_READOUT_MODES,
+        default=DEFAULT_READOUT_MODE,
+        help=readout_help,
+    )
     upsampler_help = (
         "Stage 1 spectral upsampler: 'arctic2026' (default) or 'athanor' ('athanor2027') "
         "(CC BY-SA 4.0 reflectance LUTs cached & SHA-256 verified on first use), "
@@ -407,6 +428,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=_parse_positive_int,
         default=12,
         help="Monte Carlo samples per pixel",
+    )
+    tt.add_argument(
+        "--readout",
+        choices=VALID_READOUT_MODES,
+        default=DEFAULT_READOUT_MODE,
+        help=readout_help,
     )
     tt.add_argument("--upsampler", default=DEFAULT_SPECTRAL_UPSAMPLER, help=upsampler_help)
 
@@ -441,6 +468,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=VALID_AGITATION_MODES,
         default="rotary",
         help="E-6 First-Developer agitation regime ('rotary', 'intermittent', or 'stand')",
+    )
+    bm.add_argument(
+        "--readout",
+        choices=VALID_READOUT_MODES,
+        default=DEFAULT_READOUT_MODE,
+        help=readout_help,
     )
     bm.add_argument("--upsampler", default=DEFAULT_SPECTRAL_UPSAMPLER, help=upsampler_help)
     bm.add_argument(

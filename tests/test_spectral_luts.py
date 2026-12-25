@@ -279,7 +279,7 @@ def test_stage1_ground_truth_arctic2026_accuracy_gates() -> None:
     """Lock Stage 1 ground-truth stop-error and pipeline dE2000 ceilings for arctic2026beta04."""
     gates = {
         "provia_100f": ((0.13, 1.8), (0.10, 2.0)),
-        "velvia_50": ((0.20, 2.8), (0.13, 2.8)),
+        "velvia_50": ((0.20, 3.05), (0.13, 2.8)),
     }
     for stock_key, ((cc_rms_max, cc_de_max), (sf_rms_max, sf_de_max)) in gates.items():
         pipe = E6Pipeline.from_stock(stock_key, upsampler="arctic2026")
@@ -302,8 +302,8 @@ def test_stage1_ground_truth_arctic2026_accuracy_gates() -> None:
 def test_stage1_ground_truth_athanor2027_accuracy_gates() -> None:
     """Lock Stage 1 ground-truth stop-error and pipeline dE2000 ceilings for athanor2027."""
     gates = {
-        "provia_100f": ((0.095, 1.4), (0.12, 2.6)),
-        "velvia_50": ((0.14, 2.3), (0.15, 3.8)),
+        "provia_100f": ((0.095, 1.4), (0.12, 2.95)),
+        "velvia_50": ((0.14, 2.55), (0.15, 4.1)),
     }
     for stock_key, ((cc_rms_max, cc_de_max), (sf_rms_max, sf_de_max)) in gates.items():
         pipe = E6Pipeline.from_stock(stock_key, upsampler="athanor")

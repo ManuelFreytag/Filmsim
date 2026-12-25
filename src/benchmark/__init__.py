@@ -75,6 +75,11 @@ from src.benchmark.synthetic_target import (
     write_synthetic_target_tiff,
 )
 from src.physics.chemistry import AgitationMode
+from src.physics.lightbox import (
+    DEFAULT_READOUT_MODE,
+    ReadoutMode,
+    validate_readout_mode,
+)
 from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 from src.pipeline import E6Pipeline
 
@@ -87,15 +92,17 @@ def benchmark_stock(
     push_stops: float = 0.0,
     agitation: AgitationMode = "rotary",
     upsampler: str | Path = DEFAULT_SPECTRAL_UPSAMPLER,
+    readout_mode: ReadoutMode = DEFAULT_READOUT_MODE,
 ) -> StockBenchmarkReport:
     """Run the full quantitative datasheet benchmark suite for a single film stock."""
     t0 = time.perf_counter()
+    resolved_readout = validate_readout_mode(readout_mode)
     ref_specs = specs if specs is not None else load_reference_specs()
     preset = ref_specs.presets["fast" if fast else "full"]
     pipeline = E6Pipeline.from_stock(stock_name_or_path, upsampler=upsampler)
     stock = pipeline.stock
     tables = pipeline.spectral_tables
-    lightbox_tables = pipeline.lightbox_tables
+    lightbox_tables = pipeline.get_lightbox_tables(resolved_readout)
     calibrated = pipeline.calibrated_crystals
 
     hd = measure_hd_curve(
@@ -236,8 +243,10 @@ def benchmark_stocks(
     push_stops: float = 0.0,
     agitation: AgitationMode = "rotary",
     upsampler: str | Path = DEFAULT_SPECTRAL_UPSAMPLER,
+    readout_mode: ReadoutMode = DEFAULT_READOUT_MODE,
 ) -> BenchmarkSuiteReport:
     """Run the quantitative benchmark suite across one or more film stocks."""
+    resolved_readout = validate_readout_mode(readout_mode)
     ref_specs = specs if specs is not None else load_reference_specs()
     reports = tuple(
         benchmark_stock(
@@ -248,6 +257,7 @@ def benchmark_stocks(
             push_stops=push_stops,
             agitation=agitation,
             upsampler=upsampler,
+            readout_mode=resolved_readout,
         )
         for name in stock_names
     )
@@ -264,6 +274,7 @@ def benchmark_stocks(
         upsampler=resolved_upsampler,
         push_stops=push_stops,
         agitation=agitation,
+        readout_mode=resolved_readout,
         cross_stock_separation=compute_cross_stock_separation(reports),
     )
 

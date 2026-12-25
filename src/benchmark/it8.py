@@ -20,7 +20,6 @@ from src.physics.lightbox import LightboxTables, build_spectral_densitometer
 from src.physics.spectral_luts import filmsim_cache_dir
 from src.utils.colorimetry import (
     D65_WHITE_XYZ,
-    SRGB_TO_XYZ_D65,
     bradford_cat_matrix,
 )
 from src.utils.stocks import DyeSpaceReferenceSpec, FilmStock
@@ -251,20 +250,29 @@ def measure_dye_space_it8_check(
         neutral_de = 0.0
         neutral_max_c = 0.0
 
-    # Sample the 6 boundary faces of the Beer-Lambert 3D LUT for the model's dye gamut envelope
-    lut = lightbox_tables.cmy_density_lut
-    boundary_rgb = np.concatenate(
+    # Sample the 6 boundary faces directly via Beer-Lambert transmission so the dye gamut
+    # envelope stays invariant to Stage 5 readout mode (scanner vs. lightbox).
+    n_grid = lightbox_tables.cmy_density_lut.shape[0]
+    u_max = float(lightbox_tables.cmy_lut_max_density) / float(densitometer.net_dmax)
+    axis_vals = np.linspace(0.0, u_max, n_grid, dtype=np.float64)
+    g0, g1 = np.meshgrid(axis_vals, axis_vals, indexing="ij")
+    f0 = g0.ravel()
+    f1 = g1.ravel()
+    zeros = np.zeros_like(f0)
+    maxes = np.full_like(f0, u_max)
+    boundary_u = np.concatenate(
         [
-            lut[0, :, :, :].reshape(-1, 3),
-            lut[-1, :, :, :].reshape(-1, 3),
-            lut[:, 0, :, :].reshape(-1, 3),
-            lut[:, -1, :, :].reshape(-1, 3),
-            lut[:, :, 0, :].reshape(-1, 3),
-            lut[:, :, -1, :].reshape(-1, 3),
+            np.stack([zeros, f0, f1], axis=1),
+            np.stack([maxes, f0, f1], axis=1),
+            np.stack([f0, zeros, f1], axis=1),
+            np.stack([f0, maxes, f1], axis=1),
+            np.stack([f0, f1, zeros], axis=1),
+            np.stack([f0, f1, maxes], axis=1),
         ],
         axis=0,
-    ).astype(np.float64)
-    boundary_xyz = np.maximum(boundary_rgb @ SRGB_TO_XYZ_D65.T, 0.0)
+    )
+    boundary_d = d_min[None, :] + boundary_u @ dyes
+    boundary_xyz = np.maximum((np.power(10.0, -boundary_d) + flare) @ illum_cmfs_d65, 0.0)
     boundary_lab = np.asarray(colour.XYZ_to_Lab(boundary_xyz, _D65_WHITE_XY), dtype=np.float64)
 
     model_area = _convex_hull_area_2d(boundary_lab[:, 1:3])

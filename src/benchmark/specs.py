@@ -8,6 +8,7 @@ from pathlib import Path
 import yaml
 
 from src.physics.chemistry import AgitationMode
+from src.physics.lightbox import DEFAULT_READOUT_MODE, ReadoutMode
 from src.utils.stocks import DensitometryMode
 
 
@@ -434,6 +435,7 @@ class BenchmarkSuiteReport:
     upsampler: str = "arctic2026"
     push_stops: float = 0.0
     agitation: AgitationMode = "rotary"
+    readout_mode: ReadoutMode = DEFAULT_READOUT_MODE
     cross_stock_separation: tuple[CrossStockSeparationAudit, ...] = ()
 
     def to_dict(self) -> dict:

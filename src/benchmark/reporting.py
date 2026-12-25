@@ -36,7 +36,7 @@ def _format_executive_summary(suite: BenchmarkSuiteReport) -> list[str]:
         "",
         f"- **Generated (UTC):** `{suite.generated_utc}`",
         f"- **Seed:** `{suite.seed}` | **Mode:** `{'fast' if suite.fast_mode else 'full'}` | "
-        f"**Upsampler:** `{suite.upsampler}` | "
+        f"**Readout:** `{suite.readout_mode}` | **Upsampler:** `{suite.upsampler}` | "
         f"**Push:** `{suite.push_stops:+.1f} EV` | **Agitation:** `{suite.agitation}`",
         "- **Plots:** `sensitometry_hd_curves.svg`, `sensitometry_mtf_curves.svg`",
         "",

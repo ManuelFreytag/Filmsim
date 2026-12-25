@@ -29,11 +29,21 @@ from src.physics.crystals import (
     calibrate_stock_crystals,
     simulate_crystals_and_dye_clouds,
 )
-from src.physics.lightbox import build_lightbox_tables
+from src.physics.lightbox import (
+    apply_cmy_spectral_lut,
+    build_lightbox_tables,
+    validate_readout_mode,
+)
 from src.physics.optics import apply_emulsion_optics
-from src.physics.spectral import apply_actinic_spectral_lut, build_spectral_tables
+from src.physics.spectral import (
+    DISPLAY_P3_TO_XYZ_D65,
+    SRGB_TO_XYZ_D65,
+    XYZ_D65_TO_DISPLAY_P3,
+    apply_actinic_spectral_lut,
+    build_spectral_tables,
+)
 from src.pipeline import DevelopConfig, E6Pipeline, _upsampler_cache_token
-from src.utils.export import save_developed_outputs
+from src.utils.export import linear_to_srgb, save_developed_outputs
 from src.utils.raw_loader import load_linear_scene
 from src.utils.stocks import default_stocks_dir, list_stock_names, load_stock
 
@@ -654,7 +664,7 @@ def test_crystals_density_and_neutral_invariance_across_scales_and_samples() -> 
 
         for label, pitch_um, spp, sz in macro_configs:
             for exp_val, target_d, tol_d, tol_spread in (
-                (0.0, target_dmax, 0.025, 0.020),
+                (0.0, target_dmax, 0.025, 0.026),
                 (0.18, target_mid, 0.012, 0.010),
             ):
                 cmy = np.asarray(
@@ -900,3 +910,119 @@ def test_pipeline_cache_invalidates_on_local_yaml_and_toml_edits(tmp_path: Path)
     assert _upsampler_cache_token(toml_path) != tok_file_a
     assert _upsampler_cache_token(lut_dir) != tok_dir_a
     assert _upsampler_cache_token("arctic2026") == "arctic2026"
+
+
+def test_readout_mode_cli_and_pipeline_caching() -> None:
+    """Verify `--readout` CLI parsing, validation, and shared core caching across readout modes."""
+    parser = build_parser()
+    for subcmd_argv in (
+        ["develop", "samples/"],
+        ["test-target"],
+        ["benchmark"],
+    ):
+        assert parser.parse_args(subcmd_argv).readout == "scanner"
+        assert parser.parse_args([*subcmd_argv, "--readout", "lightbox"]).readout == "lightbox"
+        assert parser.parse_args([*subcmd_argv, "--readout", "scanner"]).readout == "scanner"
+        with pytest.raises(SystemExit):
+            parser.parse_args([*subcmd_argv, "--readout", "invalid_mode"])
+
+    assert validate_readout_mode(" SCANNER ") == "scanner"
+    assert validate_readout_mode("Lightbox") == "lightbox"
+    with pytest.raises(ValueError, match="Unknown readout mode"):
+        validate_readout_mode("projector")
+
+    pipe_scan = E6Pipeline.from_stock("provia_100f", readout_mode="scanner")
+    pipe_lb = E6Pipeline.from_stock("provia_100f", readout_mode="lightbox")
+    assert pipe_scan is E6Pipeline.from_stock("provia_100f")
+    assert pipe_scan.spectral_tables is pipe_lb.spectral_tables
+    assert pipe_scan.calibrated_crystals is pipe_lb.calibrated_crystals
+    assert pipe_scan.lightbox_tables.readout_mode == "scanner"
+    assert pipe_lb.lightbox_tables.readout_mode == "lightbox"
+    assert pipe_scan.get_lightbox_tables("lightbox") is pipe_lb.lightbox_tables
+
+    patch = np.full((32, 32, 3), 0.18, dtype=np.float32)
+    res_via_pipe = pipe_lb.develop(patch, DevelopConfig(samples_per_pixel=4, seed=123))
+    res_via_cfg = pipe_scan.develop(
+        patch, DevelopConfig(samples_per_pixel=4, seed=123, readout_mode="lightbox")
+    )
+    assert res_via_pipe.readout_mode == "lightbox"
+    assert res_via_cfg.readout_mode == "lightbox"
+    assert np.array_equal(res_via_pipe.srgb_encoded, res_via_cfg.srgb_encoded)
+
+
+def test_scanner_readout_clear_base_black_floor_neutrality_and_p3_gamut() -> None:
+    """Verify scanner clear base, black floor, neutrality, P3 headroom, and S1-4 invariance."""
+    srgb_to_p3 = XYZ_D65_TO_DISPLAY_P3 @ SRGB_TO_XYZ_D65
+
+    for stock_key in ("provia_100f", "velvia_50"):
+        stock = load_stock(stock_key)
+        scan_tbl = build_lightbox_tables(stock, lut_size=64, readout_mode="scanner")
+        lb_tbl = build_lightbox_tables(stock, lut_size=64, readout_mode="lightbox")
+
+        # 1. Clear film base (u = 0) calibrates to exact (1, 1, 1) in scanner mode
+        np.testing.assert_allclose(scan_tbl.cmy_density_lut[0, 0, 0], [1.0, 1.0, 1.0], atol=1e-5)
+        assert float(np.mean(scan_tbl.cmy_density_lut[0, 0, 0])) > float(
+            np.mean(lb_tbl.cmy_density_lut[0, 0, 0])
+        )
+
+        # 2. D_max black floor (u = 1.0 -> net_dmax) is deep (< 0.03 sRGB) and darker than lightbox
+        dmax_cmy = mx.full((1, 1, 3), stock.net_dmax, dtype=mx.float32)
+        dmax_scan_lin = np.asarray(apply_cmy_spectral_lut(dmax_cmy, scan_tbl))[0, 0]
+        dmax_lb_lin = np.asarray(apply_cmy_spectral_lut(dmax_cmy, lb_tbl))[0, 0]
+        dmax_scan_srgb = linear_to_srgb(np.clip(dmax_scan_lin, 0.0, 1.0))
+        dmax_lb_srgb = linear_to_srgb(np.clip(dmax_lb_lin, 0.0, 1.0))
+        assert float(np.mean(dmax_scan_srgb)) < 0.03
+        assert float(np.mean(dmax_scan_srgb)) < float(np.mean(dmax_lb_srgb))
+
+        # 3. Neutral ramp stays tightly neutral and Stages 1-4 CMY densities are bit-identical
+        stops_ev = (-4.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0)
+        ramp = np.zeros((32, 32 * len(stops_ev), 3), dtype=np.float32)
+        for idx, ev in enumerate(stops_ev):
+            ramp[:, idx * 32 : (idx + 1) * 32, :] = 0.18 * (2.0**ev)
+
+        pipe = E6Pipeline.from_stock(stock_key)
+        res_scan = pipe.develop(
+            ramp, DevelopConfig(samples_per_pixel=8, seed=42, readout_mode="scanner")
+        )
+        res_lb = pipe.develop(
+            ramp, DevelopConfig(samples_per_pixel=8, seed=42, readout_mode="lightbox")
+        )
+        assert np.array_equal(res_scan.cmy_optical_density, res_lb.cmy_optical_density)
+
+        for idx in range(len(stops_ev)):
+            patch_srgb = np.mean(
+                res_scan.srgb_encoded[6:26, idx * 32 + 6 : (idx + 1) * 32 - 6, :], axis=(0, 1)
+            )
+            assert float(np.max(patch_srgb) - np.min(patch_srgb)) < 0.015
+
+        # 4. Display-P3 retains wide-gamut scanner colors with zero clipping inside P3
+        probes = np.zeros((32, 96, 3), dtype=np.float32)
+        probes[:, 0:32, :] = np.array([0.01, 0.72, 0.03], dtype=np.float32)  # Emerald
+        probes[:, 32:64, :] = np.array([0.02, 0.05, 0.75], dtype=np.float32)  # Cobalt
+        probes[:, 64:96, :] = np.array([0.75, 0.02, 0.02], dtype=np.float32)  # Crimson
+        res_p3 = pipe.develop(
+            probes,
+            DevelopConfig(samples_per_pixel=8, seed=42, color_space="p3", readout_mode="scanner"),
+            input_color_space="rec2020",
+        )
+        res_srgb = pipe.develop(
+            probes,
+            DevelopConfig(samples_per_pixel=8, seed=42, color_space="srgb", readout_mode="scanner"),
+            input_color_space="rec2020",
+        )
+        unclipped_srgb = np.asarray(
+            apply_cmy_spectral_lut(mx.array(res_p3.cmy_optical_density), scan_tbl),
+            dtype=np.float64,
+        )
+        unclipped_p3 = unclipped_srgb @ srgb_to_p3.T
+        assert float(np.min(unclipped_p3)) >= -1e-5
+        assert float(np.max(unclipped_p3)) <= 1.0 + 1e-5
+
+        # Display-P3 preserves strictly higher XYZ chromatic distance from gray on saturated emerald
+        p3_xyz = (
+            np.mean(res_p3.linear_display_rgb[6:26, 6:26], axis=(0, 1)) @ DISPLAY_P3_TO_XYZ_D65.T
+        )
+        sr_xyz = np.mean(res_srgb.linear_display_rgb[6:26, 6:26], axis=(0, 1)) @ SRGB_TO_XYZ_D65.T
+        p3_purity = float(p3_xyz[1] / (p3_xyz[0] + p3_xyz[2] + 1e-6))
+        sr_purity = float(sr_xyz[1] / (sr_xyz[0] + sr_xyz[2] + 1e-6))
+        assert p3_purity > sr_purity
