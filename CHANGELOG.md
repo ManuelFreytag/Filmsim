@@ -8,6 +8,24 @@ Releases use [PEP 440](https://peps.python.org/pep-0440/) version numbers (such 
 
 ## [Unreleased]
 
+## [0.1.0a2] - 2026-12-25
+
+Photos developed with `provia_100f` and `velvia_50` now look much closer to real scanned slides—with deeper blacks, cleaner highlights, richer color, and more natural skin tones.
+
+### Highlights
+- **Film scanner look by default (`--readout`):** `filmsim` now simulates a dedicated RGB film scanner (`--readout scanner`, default) instead of an open viewing table, fixing washed-out colors and milky shadows while keeping clean whites. Pass `--readout lightbox` if you prefer the original viewing-table look.
+- **Improved Provia 100F (`provia_100f`):** Cleaner neutral whites and grays, deeper shadows, and natural everyday color without feeling flat.
+- **Improved Velvia 50 (`velvia_50`):** Stronger shadow contrast, crisper local edge punch, and vivid greens, blues, and reds while keeping skin tones more natural.
+- **More natural grain and sharpness:** Fine-tuned grain texture and optical softness so photos feel less digitally sharp and stay closer to each film's real-world look across `apsc`, `35mm`, and `645`.
+
+### Fixes
+- Fixed brightness handling when loading 16-bit sRGB and Display-P3 TIFF files.
+- Fixed edge-case Fujifilm metadata parsing, input validation for `--samples`, and missing color profiles on test-target microscope images.
+- Expanded `filmsim benchmark` with additional color, grain, halation, and tone-curve checks.
+
+### Good to Know
+- Because `--readout scanner` is now the default and both film profiles were recalibrated, re-developing photos from `0.1.0a1` will produce noticeably deeper contrast and updated color. Use `--readout lightbox` to compare against the previous viewing-table readout.
+
 ## [0.1.0a1] - 2026-12-22
 
 The first alpha release of `filmsim` — a local Apple Silicon desktop tool that simulates real analog E-6 slide film physics instead of applying digital presets or grain overlays.
@@ -30,5 +48,6 @@ The first alpha release of `filmsim` — a local Apple Silicon desktop tool that
 - On first use, `filmsim` downloads and verifies the selected spectral color preset (`arctic2026` by default) and caches it locally (override the folder with `FILMSIM_CACHE_DIR`).
 - Developed with an MIT license and accompanied by quick-start recipes and guides in `README.md` and `docs/`.
 
-[Unreleased]: https://github.com/ManuelFreytag/Filmsim/compare/v0.1.0a1...HEAD
+[Unreleased]: https://github.com/ManuelFreytag/Filmsim/compare/v0.1.0a2...HEAD
+[0.1.0a2]: https://github.com/ManuelFreytag/Filmsim/compare/v0.1.0a1...v0.1.0a2
 [0.1.0a1]: https://github.com/ManuelFreytag/Filmsim/releases/tag/v0.1.0a1

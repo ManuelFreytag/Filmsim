@@ -1,6 +1,6 @@
 [project]
 name = "filmsim"
-version = "0.1.0a1"
+version = "0.1.0a2"
 description = "Physics-based silver-halide crystal and E-6 dye-cloud film simulator on Apple MLX/Metal"
 readme = "README.md"
 license = "MIT"
