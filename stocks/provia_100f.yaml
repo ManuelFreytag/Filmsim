@@ -133,9 +133,9 @@ chemistry:
   agitation_rate: 0.35                 # Continuous rotary/nitrogen-burst E-6 agitation
   inter_image_matrix:                  # Cross-layer First-Dev iodide inhibition -> cleaner color purity
     # [from_R, from_G, from_B] inhibiting target row [R, G, B]
-    - [0.00, 0.15, 0.05]
-    - [0.14, 0.00, 0.12]
-    - [0.05, 0.16, 0.00]
+    - [0.00, 1.90, 0.50]
+    - [1.45, 0.00, 1.45]
+    - [0.65, 2.15, 0.00]
 
 # Silver halide (AgBrI) procedural crystal architecture (4-photon latent-image threshold)
 # 3 speed sub-populations (Slow / Medium / Fast) shape the emergent H&D toe, gamma, and shoulder.
@@ -157,7 +157,7 @@ crystals:
 # Direct-positive lightbox / slide scanner readout
 lightbox:
   illuminant: "D55"
-  viewing_flare: 0.0030                # 0.30% optical viewing flare lifts Dmax naturally
+  viewing_flare: 0.0020                # 0.20% optical viewing flare lifts Dmax naturally
 
 # Digitized H&D characteristic curves from Fujifilm AF3-036E Section 18 (Status A, lux-seconds).
 # Note on film speed: `filmsim develop` consumes camera-metered linear scene radiance where
@@ -175,3 +175,10 @@ characteristic_curves:
   red:   [3.293, 3.291, 3.272, 3.231, 3.160, 3.024, 2.817, 2.437, 2.045, 1.672, 1.317, 0.985, 0.701, 0.466, 0.276, 0.168, 0.116, 0.090, 0.090, 0.090, 0.090]
   green: [3.424, 3.424, 3.422, 3.399, 3.325, 3.194, 2.940, 2.504, 2.112, 1.672, 1.317, 0.985, 0.701, 0.466, 0.276, 0.168, 0.116, 0.090, 0.090, 0.090, 0.090]
   blue:  [3.336, 3.336, 3.325, 3.285, 3.201, 3.049, 2.817, 2.437, 2.045, 1.672, 1.317, 0.985, 0.701, 0.466, 0.276, 0.168, 0.116, 0.090, 0.090, 0.090, 0.090]
+
+# Optional external Wolf Faust IT8.7/1 dye-space cross-check reference (never vendored;
+# place F240222.txt in ~/.cache/filmsim/it8_targets/ to enable automatic dye-space audit).
+dye_space_reference:
+  target_id: "F240222"
+  standard: "IT8.7/1"
+  illuminant: "D50"

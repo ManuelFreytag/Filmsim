@@ -128,6 +128,17 @@ class CharacteristicCurvesSpec:
 
 
 @dataclass(frozen=True)
+class DyeSpaceReferenceSpec:
+    """Optional external measured dye-space reference target (e.g., Wolf Faust IT8.7/1)."""
+
+    target_id: str
+    standard: str = "IT8.7/1"
+    url: str | None = None
+    sha256: str | None = None
+    illuminant: str = "D50"
+
+
+@dataclass(frozen=True)
 class FilmStock:
     """Complete physical datasheet specification for a photographic film stock."""
 
@@ -151,6 +162,7 @@ class FilmStock:
     d_min_wavelengths_nm: tuple[float, ...] | None = None
     d_min_spectrum: tuple[float, ...] | None = None
     characteristic_curves: CharacteristicCurvesSpec | None = None
+    dye_space_reference: DyeSpaceReferenceSpec | None = None
 
 
 def default_stocks_dir() -> Path:
@@ -323,6 +335,22 @@ def _parse_characteristic_curves(raw: dict[str, Any]) -> CharacteristicCurvesSpe
     )
 
 
+def _parse_dye_space_reference(raw: dict[str, Any]) -> DyeSpaceReferenceSpec:
+    """Validate and parse an optional external dye-space target reference from stock YAML."""
+    target_id = str(raw["target_id"]).strip()
+    if not target_id:
+        raise ValueError("dye_space_reference.target_id must be a non-empty string")
+    raw_url = raw.get("url")
+    raw_sha = raw.get("sha256")
+    return DyeSpaceReferenceSpec(
+        target_id=target_id,
+        standard=str(raw.get("standard", "IT8.7/1")).strip() or "IT8.7/1",
+        url=str(raw_url).strip() if raw_url else None,
+        sha256=str(raw_sha).strip().lower() if raw_sha else None,
+        illuminant=str(raw.get("illuminant", "D50")).strip() or "D50",
+    )
+
+
 def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> FilmStock:
     """Load a FilmStock specification from a stock key (e.g. 'provia_100f') or YAML file path."""
     candidate = Path(name_or_path)
@@ -390,6 +418,11 @@ def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> Film
         if data.get("characteristic_curves") is not None
         else None
     )
+    dye_space_ref = (
+        _parse_dye_space_reference(data["dye_space_reference"])
+        if data.get("dye_space_reference") is not None
+        else None
+    )
 
     return FilmStock(
         key=yaml_path.stem,
@@ -447,4 +480,5 @@ def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> Film
         d_min_wavelengths_nm=d_min_wl,
         d_min_spectrum=d_min_spec,
         characteristic_curves=char_curves,
+        dye_space_reference=dye_space_ref,
     )

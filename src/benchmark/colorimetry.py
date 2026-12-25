@@ -12,12 +12,17 @@ with warnings.catch_warnings():
     warnings.simplefilter("ignore")
     import colour
 
+from src.benchmark.it8 import measure_dye_space_it8_check
 from src.benchmark.sensitometry import MIDGRAY_EXPOSURE, solve_uniform_chemistry
 from src.benchmark.specs import (
     ColorimetryAuditResult,
     ColorPatchAudit,
+    MemoryColorSectorAudit,
+    PlanckianSweepAuditResult,
+    PlanckianTemperaturePoint,
     ReferenceSpecs,
     SpectralUpsamplingAuditResult,
+    SpectralUpsamplingSectorError,
     SpectralUpsamplingSetAudit,
     load_reference_specs,
 )
@@ -34,6 +39,7 @@ from src.physics.spectral import (
     SRGB_TO_XYZ_D65,
     XYZ_D65_TO_REC2020,
     SpectralTables,
+    _bradford_cat_matrix,
     _cie_cmfs_and_illuminant,
     apply_actinic_spectral_lut,
 )
@@ -41,6 +47,20 @@ from src.utils.export import linear_to_srgb
 from src.utils.stocks import FilmStock
 
 _D65_WHITE_XY = colour.XYZ_to_xy(D65_WHITE_XYZ)
+
+_PLANCKIAN_TEMPERATURES_K: tuple[float, ...] = (
+    2700.0,
+    3200.0,
+    3800.0,
+    4500.0,
+    5000.0,
+    5500.0,
+    6500.0,
+    7500.0,
+    9000.0,
+    10500.0,
+    12000.0,
+)
 
 _PMC_SKIN_FOLIAGE_KEYS: tuple[str, ...] = (
     "Caucasian",
@@ -52,6 +72,17 @@ _PMC_SKIN_FOLIAGE_KEYS: tuple[str, ...] = (
     "Summer Grass",
     "Bluish Green",
 )
+
+_PMC_SECTOR_LOOKUP: dict[str, str] = {
+    "caucasian": "skin_tones",
+    "oriental": "skin_tones",
+    "south asian": "skin_tones",
+    "african": "skin_tones",
+    "yellow green": "foliage",
+    "green apple": "foliage",
+    "summer grass": "foliage",
+    "bluish green": "foliage",
+}
 
 
 def _xyz_d65_to_lab(xyz: np.ndarray) -> np.ndarray:
@@ -138,6 +169,55 @@ def _develop_actinic_patches(
     return np.clip(means, 0.0, 1.0)
 
 
+def _build_sector_lookup(
+    memory_color_sectors: dict[str, tuple[str, ...]],
+) -> tuple[list[str], dict[str, str]]:
+    """Return ordered sector names and a lowercase patch-name -> sector mapping."""
+    order = list(memory_color_sectors.keys())
+    lookup: dict[str, str] = {}
+    for sector, names in memory_color_sectors.items():
+        for name in names:
+            lookup[name.strip().lower()] = sector
+    return order, lookup
+
+
+def _compute_sector_breakdown(
+    patch_names: list[str],
+    abs_stops: np.ndarray,
+    de2000: np.ndarray,
+    sector_order: list[str],
+    patch_to_sector: dict[str, str],
+) -> tuple[SpectralUpsamplingSectorError, ...]:
+    """Aggregate Stage 1 spectral upsampling stop and dE2000 errors by memory-color sector."""
+    buckets: dict[str, list[int]] = {}
+    for idx, name in enumerate(patch_names):
+        sector = patch_to_sector.get(name.strip().lower())
+        if sector is not None:
+            buckets.setdefault(sector, []).append(idx)
+
+    results: list[SpectralUpsamplingSectorError] = []
+    for sector in sector_order:
+        indices = buckets.get(sector)
+        if not indices:
+            continue
+        sec_stops = abs_stops[indices]
+        sec_de = de2000[indices]
+        worst_local = int(np.argmax(sec_de))
+        worst_idx = indices[worst_local]
+        results.append(
+            SpectralUpsamplingSectorError(
+                sector=sector,
+                n_patches=len(indices),
+                rms_stop_err=float(np.sqrt(np.mean(sec_stops * sec_stops))),
+                max_abs_stop_err=float(np.max(sec_stops)),
+                pipeline_mean_delta_e2000=float(np.mean(sec_de)),
+                pipeline_max_delta_e2000=float(sec_de[worst_local]),
+                worst_patch_name=patch_names[worst_idx],
+            )
+        )
+    return tuple(results)
+
+
 def _audit_reflectance_dataset(
     dataset_name: str,
     patch_names: list[str],
@@ -149,6 +229,9 @@ def _audit_reflectance_dataset(
     obs_d65: np.ndarray,
     sens_taking_norm: np.ndarray,
     *,
+    illuminant: str = "D65",
+    sector_order: list[str] | None = None,
+    patch_to_sector: dict[str, str] | None = None,
     patch_px: int,
     samples_per_pixel: int,
     seed: int,
@@ -205,6 +288,12 @@ def _audit_reflectance_dataset(
     de2000 = np.asarray(colour.delta_E(lab_direct, lab_up, method="CIE 2000"), dtype=np.float64)
     worst_idx = int(np.argmax(de2000))
 
+    sectors = (
+        _compute_sector_breakdown(patch_names, abs_stops, de2000, sector_order, patch_to_sector)
+        if sector_order and patch_to_sector
+        else ()
+    )
+
     return SpectralUpsamplingSetAudit(
         dataset_name=dataset_name,
         n_patches=len(patch_names),
@@ -219,6 +308,8 @@ def _audit_reflectance_dataset(
         pipeline_max_delta_e2000=float(de2000[worst_idx]),
         worst_patch_name=patch_names[worst_idx],
         worst_patch_delta_e2000=float(de2000[worst_idx]),
+        illuminant=illuminant,
+        sector_breakdown=sectors,
     )
 
 
@@ -228,6 +319,7 @@ def measure_spectral_upsampling_ground_truth(
     lightbox_tables: LightboxTables,
     calibrated: CalibratedCrystalParams,
     *,
+    specs: ReferenceSpecs | None = None,
     patch_px: int = 32,
     samples_per_pixel: int = 8,
     seed: int = 20261215,
@@ -236,15 +328,21 @@ def measure_spectral_upsampling_ground_truth(
 ) -> SpectralUpsamplingAuditResult:
     """Measure Stage 1 spectral upsampling error against measured reflectance ground truth.
 
-    Evaluates direct 36-band actinic exposure (`R * I_D55 * S`) vs RGB-upsampled exposure on
-    both the 24-patch `ColorChecker N Ohta` and the 8-patch held-out `PMC` skin+foliage set,
-    passing paired strips through identical Stage 3-5 crystal coordinates so grain cancels out.
+    Evaluates direct 36-band actinic exposure vs RGB-upsampled exposure on `ColorChecker N Ohta`
+    (under D65, Illuminant A tungsten, and narrowband FL11) plus the held-out `PMC` skin+foliage
+    set, breaking down errors by memory-color sector with matched crystal coordinates so grain
+    cancels out.
     """
+    ref_specs = specs if specs is not None else load_reference_specs()
+    cc_sector_order, cc_sector_lookup = _build_sector_lookup(ref_specs.memory_color_sectors)
+    pmc_sector_order = ["skin_tones", "foliage"]
+
     shape_36 = colour.SpectralShape(380, 730, 10)
     cmfs_36, taking_spd, d65_spd = _cie_cmfs_and_illuminant(stock.illuminant)
     obs_d65 = (d65_spd[:, None] * cmfs_36) / float(np.sum(d65_spd * cmfs_36[:, 1]))
 
-    sens_taking = tables.sensitivity_curves_rgb.astype(np.float64) * taking_spd[None, :]
+    sens_raw = tables.sensitivity_curves_rgb.astype(np.float64)
+    sens_taking = sens_raw * taking_spd[None, :]
     sens_taking_norm = sens_taking / np.sum(sens_taking, axis=1, keepdims=True)
 
     cc_sds = colour.SDS_COLOURCHECKERS["ColorChecker N Ohta"]
@@ -265,6 +363,9 @@ def measure_spectral_upsampling_ground_truth(
         calibrated,
         obs_d65,
         sens_taking_norm,
+        illuminant="D65",
+        sector_order=cc_sector_order,
+        patch_to_sector=cc_sector_lookup,
         patch_px=patch_px,
         samples_per_pixel=samples_per_pixel,
         seed=seed,
@@ -281,18 +382,244 @@ def measure_spectral_upsampling_ground_truth(
         calibrated,
         obs_d65,
         sens_taking_norm,
+        illuminant="D65",
+        sector_order=pmc_sector_order,
+        patch_to_sector=_PMC_SECTOR_LOOKUP,
         patch_px=patch_px,
         samples_per_pixel=samples_per_pixel,
         seed=seed,
         push_stops=push_stops,
         agitation=agitation,
     )
+
+    non_d65_audits: list[SpectralUpsamplingSetAudit] = []
+    for illum_key, label in (("A", "Illum A (2856K)"), ("FL11", "FL11 (Narrowband)")):
+        illum_spd = colour.SDS_ILLUMINANTS[illum_key].copy().align(shape_36).values
+        illum_obs = (illum_spd[:, None] * cmfs_36) / float(np.sum(illum_spd * cmfs_36[:, 1]))
+        white_xyz = np.sum(illum_obs, axis=0)
+        white_xyz = white_xyz / max(float(white_xyz[1]), 1e-12)
+        cat_to_d65 = _bradford_cat_matrix(white_xyz, D65_WHITE_XYZ)
+        obs_illum_d65 = illum_obs @ cat_to_d65.T
+
+        sens_illum = sens_raw * illum_spd[None, :]
+        sens_illum_norm = sens_illum / np.sum(sens_illum, axis=1, keepdims=True)
+        non_d65_audits.append(
+            _audit_reflectance_dataset(
+                f"ColorChecker N Ohta (24) @ {label}",
+                cc_names,
+                cc_refl,
+                stock,
+                tables,
+                lightbox_tables,
+                calibrated,
+                obs_illum_d65,
+                sens_illum_norm,
+                illuminant=label,
+                sector_order=cc_sector_order,
+                patch_to_sector=cc_sector_lookup,
+                patch_px=patch_px,
+                samples_per_pixel=samples_per_pixel,
+                seed=seed,
+                push_stops=push_stops,
+                agitation=agitation,
+            )
+        )
+
     return SpectralUpsamplingAuditResult(
         upsampler_id=tables.upsampler_id,
         lut_sha256=tables.lut_sha256,
         colorchecker_24=cc_audit,
         skin_foliage_heldout=sf_audit,
+        non_d65_illuminants=tuple(non_d65_audits),
     )
+
+
+def _max_polyline_bend_deg(
+    ab_points: np.ndarray, temperatures_k: tuple[float, ...]
+) -> tuple[float, float]:
+    """Compute maximum interior turning angle (degrees) along a 2D CIE `(a*, b*)` trajectory."""
+    max_angle = 0.0
+    max_temp = temperatures_k[0]
+    for idx in range(1, len(temperatures_k) - 1):
+        v1 = ab_points[idx] - ab_points[idx - 1]
+        v2 = ab_points[idx + 1] - ab_points[idx]
+        n1 = math.hypot(float(v1[0]), float(v1[1]))
+        n2 = math.hypot(float(v2[0]), float(v2[1]))
+        if n1 < 1e-6 or n2 < 1e-6:
+            continue
+        cos_a = max(-1.0, min(1.0, float(np.dot(v1, v2)) / (n1 * n2)))
+        angle = math.degrees(math.acos(cos_a))
+        if angle > max_angle:
+            max_angle = angle
+            max_temp = temperatures_k[idx]
+    return max_angle, max_temp
+
+
+def measure_planckian_sweep(
+    stock: FilmStock,
+    tables: SpectralTables,
+    lightbox_tables: LightboxTables,
+    calibrated: CalibratedCrystalParams,
+    *,
+    temperatures_k: tuple[float, ...] = _PLANCKIAN_TEMPERATURES_K,
+    reference_white_k: float = 5500.0,
+    patch_px: int = 32,
+    samples_per_pixel: int = 8,
+    seed: int = 20261215,
+    push_stops: float = 0.0,
+    agitation: AgitationMode = "rotary",
+) -> PlanckianSweepAuditResult:
+    """Sweep blackbody illuminants (2700 K–12000 K) anchored to 5500 K daylight balance.
+
+    Compares direct 36-band emulsion exposure against Stage 1 RGB-upsampled LUT exposure under
+    `--wb daylight` adaptation (5500 K white -> D65 neutral), checking smooth warm-to-cool
+    progression, 5500 K neutrality, and absence of chromaticity kinks.
+    """
+    shape_36 = colour.SpectralShape(380, 730, 10)
+    cmfs_36, _, _ = _cie_cmfs_and_illuminant(stock.illuminant)
+    bb_ref = colour.sd_blackbody(reference_white_k, shape=shape_36).values.astype(np.float64)
+    cmfs_norm = cmfs_36 / float(np.sum(bb_ref * cmfs_36[:, 1]))
+    white_ref_xyz = bb_ref @ cmfs_norm
+    cat_ref_to_d65 = _bradford_cat_matrix(white_ref_xyz, D65_WHITE_XYZ)
+
+    sens_raw = tables.sensitivity_curves_rgb.astype(np.float64)
+    ref_actinic = bb_ref @ sens_raw.T
+
+    n_temps = len(temperatures_k)
+    e_direct = np.empty((n_temps, 3), dtype=np.float32)
+    rgb_rec2020 = np.empty((n_temps, 3), dtype=np.float32)
+
+    for idx, temp_k in enumerate(temperatures_k):
+        spd_t = colour.sd_blackbody(temp_k, shape=shape_36).values.astype(np.float64)
+        y_t = float(np.sum(spd_t * cmfs_norm[:, 1]))
+        spd_y018 = spd_t * (MIDGRAY_EXPOSURE / max(y_t, 1e-12))
+        e_direct[idx] = np.maximum((spd_y018 @ sens_raw.T) / ref_actinic, 1e-9).astype(np.float32)
+
+        xyz_t = spd_y018 @ cmfs_norm
+        xyz_d65 = xyz_t @ cat_ref_to_d65.T
+        rgb_rec2020[idx] = np.maximum(xyz_d65 @ XYZ_D65_TO_REC2020.T, 0.0).astype(np.float32)
+
+    e_lut = np.asarray(
+        apply_actinic_spectral_lut(rgb_rec2020[None, :, :], tables, input_color_space="rec2020"),
+        dtype=np.float32,
+    )[0]
+
+    lin_direct = _develop_actinic_patches(
+        e_direct,
+        stock,
+        lightbox_tables,
+        calibrated,
+        patch_px=patch_px,
+        samples_per_pixel=samples_per_pixel,
+        seed=seed,
+        origin_um=8500.0,
+        push_stops=push_stops,
+        agitation=agitation,
+    )
+    lin_lut = _develop_actinic_patches(
+        e_lut,
+        stock,
+        lightbox_tables,
+        calibrated,
+        patch_px=patch_px,
+        samples_per_pixel=samples_per_pixel,
+        seed=seed,
+        origin_um=8500.0,
+        push_stops=push_stops,
+        agitation=agitation,
+    )
+
+    srgb_direct = linear_to_srgb(lin_direct.astype(np.float32))
+    srgb_lut = linear_to_srgb(lin_lut.astype(np.float32))
+    lab_direct = _linear_srgb_to_lab(lin_direct)
+    lab_lut = _linear_srgb_to_lab(lin_lut)
+    de2000 = np.asarray(colour.delta_E(lab_direct, lab_lut, method="CIE 2000"), dtype=np.float64)
+
+    points = tuple(
+        PlanckianTemperaturePoint(
+            temperature_k=float(temp_k),
+            direct_srgb=(
+                float(srgb_direct[idx, 0]),
+                float(srgb_direct[idx, 1]),
+                float(srgb_direct[idx, 2]),
+            ),
+            lut_srgb=(
+                float(srgb_lut[idx, 0]),
+                float(srgb_lut[idx, 1]),
+                float(srgb_lut[idx, 2]),
+            ),
+            direct_lab=(
+                float(lab_direct[idx, 0]),
+                float(lab_direct[idx, 1]),
+                float(lab_direct[idx, 2]),
+            ),
+            lut_lab=(
+                float(lab_lut[idx, 0]),
+                float(lab_lut[idx, 1]),
+                float(lab_lut[idx, 2]),
+            ),
+            lut_vs_direct_delta_e2000=float(de2000[idx]),
+        )
+        for idx, temp_k in enumerate(temperatures_k)
+    )
+
+    ref_idx = int(np.argmin([abs(t - reference_white_k) for t in temperatures_k]))
+    neut_direct_c = math.hypot(float(lab_direct[ref_idx, 1]), float(lab_direct[ref_idx, 2]))
+    neut_lut_c = math.hypot(float(lab_lut[ref_idx, 1]), float(lab_lut[ref_idx, 2]))
+    neut_lut_spread = float(np.max(srgb_lut[ref_idx]) - np.min(srgb_lut[ref_idx]))
+
+    direct_bend, direct_bend_t = _max_polyline_bend_deg(lab_direct[:, 1:3], temperatures_k)
+    lut_bend, lut_bend_t = _max_polyline_bend_deg(lab_lut[:, 1:3], temperatures_k)
+
+    return PlanckianSweepAuditResult(
+        temperatures_k=tuple(float(t) for t in temperatures_k),
+        reference_white_k=float(reference_white_k),
+        points=points,
+        neutral_5500k_direct_chroma_ab=neut_direct_c,
+        neutral_5500k_lut_chroma_ab=neut_lut_c,
+        neutral_5500k_lut_srgb_spread=neut_lut_spread,
+        direct_max_bend_deg=direct_bend,
+        direct_max_bend_temp_k=direct_bend_t,
+        lut_max_bend_deg=lut_bend,
+        lut_max_bend_temp_k=lut_bend_t,
+        lut_vs_direct_mean_delta_e2000=float(np.mean(de2000)),
+        lut_vs_direct_max_delta_e2000=float(np.max(de2000)),
+        is_b_star_monotonic_direct=bool(np.all(np.diff(lab_direct[:, 2]) < 0.0)),
+        is_b_star_monotonic_lut=bool(np.all(np.diff(lab_lut[:, 2]) < 0.0)),
+    )
+
+
+def _compute_sector_audits(
+    patches: list[ColorPatchAudit],
+    memory_color_sectors: dict[str, tuple[str, ...]],
+) -> tuple[MemoryColorSectorAudit, ...]:
+    """Aggregate hue, chroma, and tonal L* behavior over declarative memory-color sectors."""
+    by_name = {p.name.strip().lower(): p for p in patches if p.category == "colorchecker_chromatic"}
+    audits: list[MemoryColorSectorAudit] = []
+    for sector, names in memory_color_sectors.items():
+        matched = [by_name[n.strip().lower()] for n in names if n.strip().lower() in by_name]
+        if not matched:
+            continue
+        chroma_ratios = [p.chroma_out / max(p.chroma_in, 1e-6) for p in matched]
+        hue_shifts = [p.hue_shift_deg for p in matched]
+        l_in = [float(_linear_srgb_to_lab(np.array(p.input_linear_srgb))[0]) for p in matched]
+        l_out = [
+            float(_linear_srgb_to_lab(np.clip(np.array(p.output_linear_display_rgb), 0.0, 1.0))[0])
+            for p in matched
+        ]
+        delta_l = [lo - li for lo, li in zip(l_out, l_in, strict=True)]
+        audits.append(
+            MemoryColorSectorAudit(
+                sector=sector,
+                n_patches=len(matched),
+                mean_chroma_ratio=float(np.mean(chroma_ratios)),
+                mean_hue_shift_deg=float(np.mean(hue_shifts)),
+                mean_abs_hue_shift_deg=float(np.mean([abs(h) for h in hue_shifts])),
+                mean_delta_l_star=float(np.mean(delta_l)),
+                tonal_l_star_span=float(max(l_out) - min(l_out)),
+            )
+        )
+    return tuple(audits)
 
 
 def measure_colorimetry_audit(
@@ -459,10 +786,28 @@ def measure_colorimetry_audit(
 
     cc_hue_abs = [abs(p.hue_shift_deg) for p in cc_chrom]
     cc_chroma_ratios = [p.chroma_out / max(p.chroma_in, 1e-6) for p in cc_chrom]
+    cc_l_stars = [
+        float(_linear_srgb_to_lab(np.clip(np.array(p.output_linear_display_rgb), 0.0, 1.0))[0])
+        for p in cc_all
+    ]
+    tonal_l_star_span = float(max(cc_l_stars) - min(cc_l_stars)) if cc_l_stars else 0.0
+    sector_audits = _compute_sector_audits(reported_patches, ref_specs.memory_color_sectors)
     prim_hue_abs = [abs(p.hue_shift_deg) for p in primaries]
     prim_clip_twists = [abs(p.clipping_hue_twist_deg) for p in primaries]
 
     spectral_upsampling = measure_spectral_upsampling_ground_truth(
+        stock,
+        tables,
+        lightbox_tables,
+        calibrated,
+        specs=ref_specs,
+        patch_px=min(patch_px, 32),
+        samples_per_pixel=min(samples_per_pixel, 8),
+        seed=seed,
+        push_stops=push_stops,
+        agitation=agitation,
+    )
+    planckian_sweep = measure_planckian_sweep(
         stock,
         tables,
         lightbox_tables,
@@ -473,6 +818,7 @@ def measure_colorimetry_audit(
         push_stops=push_stops,
         agitation=agitation,
     )
+    dye_space_check = measure_dye_space_it8_check(stock, lightbox_tables)
 
     return ColorimetryAuditResult(
         neutral_ramp_exposures=tuple(float(v) for v in neutral_exposures),
@@ -494,4 +840,8 @@ def measure_colorimetry_audit(
         ),
         patches=tuple(reported_patches),
         spectral_upsampling=spectral_upsampling,
+        colorchecker_tonal_l_star_span=tonal_l_star_span,
+        sector_audits=sector_audits,
+        planckian_sweep=planckian_sweep,
+        dye_space_check=dye_space_check,
     )

@@ -17,7 +17,13 @@ from src.benchmark.acutance import (
 )
 from src.benchmark.colorimetry import (
     measure_colorimetry_audit,
+    measure_planckian_sweep,
     measure_spectral_upsampling_ground_truth,
+)
+from src.benchmark.it8 import (
+    default_it8_cache_dir,
+    measure_dye_space_it8_check,
+    parse_cgats_it8_file,
 )
 from src.benchmark.reporting import (
     format_markdown_report,
@@ -36,8 +42,10 @@ from src.benchmark.specs import (
     ColorimetryAuditResult,
     ColorPatchAudit,
     ColorProbe,
+    CrossStockSeparationAudit,
     DatasheetReference,
     DensityGranularityPoint,
+    DyeSpaceIT8CheckResult,
     FormatSelwynResult,
     GranularityResult,
     HalationProfileResult,
@@ -45,10 +53,14 @@ from src.benchmark.specs import (
     HDCharacteristicResult,
     HDDatasheetFitResult,
     HDRegionError,
+    MemoryColorSectorAudit,
+    PlanckianSweepAuditResult,
+    PlanckianTemperaturePoint,
     ReferenceSpecs,
     SlantedEdgeMTFResult,
     SpatialChemistryBoundaryResult,
     SpectralUpsamplingAuditResult,
+    SpectralUpsamplingSectorError,
     SpectralUpsamplingSetAudit,
     StockBenchmarkReport,
     default_benchmarks_dir,
@@ -183,6 +195,39 @@ def benchmark_stock(
     )
 
 
+def compute_cross_stock_separation(
+    reports: tuple[StockBenchmarkReport, ...],
+) -> tuple[CrossStockSeparationAudit, ...]:
+    """Compute pairwise stock-character separation deltas against the reference stock."""
+    if len(reports) < 2:
+        return ()
+    ref = next((r for r in reports if r.stock_key == "provia_100f"), reports[0])
+    ref_sectors = {s.sector: s.mean_chroma_ratio for s in ref.colorimetry.sector_audits}
+    deltas: list[CrossStockSeparationAudit] = []
+    for comp in reports:
+        if comp.stock_key == ref.stock_key:
+            continue
+        comp_sectors = {s.sector: s.mean_chroma_ratio for s in comp.colorimetry.sector_audits}
+        sec_deltas = {
+            sec: comp_sectors[sec] - ref_sectors[sec] for sec in ref_sectors if sec in comp_sectors
+        }
+        deltas.append(
+            CrossStockSeparationAudit(
+                reference_stock=ref.stock_key,
+                comparison_stock=comp.stock_key,
+                delta_mean_chroma_ratio=(
+                    comp.colorimetry.colorchecker_mean_chroma_ratio
+                    - ref.colorimetry.colorchecker_mean_chroma_ratio
+                ),
+                sector_chroma_deltas=sec_deltas,
+                delta_peak_gamma=comp.hd.gamma_max - ref.hd.gamma_max,
+                delta_d_max_visual=comp.hd.d_max_visual - ref.hd.d_max_visual,
+                delta_rms_granularity=comp.granularity.rms_visual - ref.granularity.rms_visual,
+            )
+        )
+    return tuple(deltas)
+
+
 def benchmark_stocks(
     stock_names: list[str],
     seed: int = 20261215,
@@ -219,6 +264,7 @@ def benchmark_stocks(
         upsampler=resolved_upsampler,
         push_stops=push_stops,
         agitation=agitation,
+        cross_stock_separation=compute_cross_stock_separation(reports),
     )
 
 
@@ -229,8 +275,10 @@ __all__ = [
     "ColorPatchAudit",
     "ColorProbe",
     "ColorimetryAuditResult",
+    "CrossStockSeparationAudit",
     "DatasheetReference",
     "DensityGranularityPoint",
+    "DyeSpaceIT8CheckResult",
     "FormatSelwynResult",
     "GranularityResult",
     "HDChannelFitAudit",
@@ -238,10 +286,14 @@ __all__ = [
     "HDDatasheetFitResult",
     "HDRegionError",
     "HalationProfileResult",
+    "MemoryColorSectorAudit",
+    "PlanckianSweepAuditResult",
+    "PlanckianTemperaturePoint",
     "ReferenceSpecs",
     "SlantedEdgeMTFResult",
     "SpatialChemistryBoundaryResult",
     "SpectralUpsamplingAuditResult",
+    "SpectralUpsamplingSectorError",
     "SpectralUpsamplingSetAudit",
     "StockBenchmarkReport",
     "SyntheticTargetStockResult",
@@ -249,17 +301,22 @@ __all__ = [
     "benchmark_stock",
     "benchmark_stocks",
     "circular_aperture_kernel",
+    "compute_cross_stock_separation",
     "default_benchmarks_dir",
+    "default_it8_cache_dir",
     "format_markdown_report",
     "generate_synthetic_test_target",
     "load_reference_specs",
     "measure_colorimetry_audit",
+    "measure_dye_space_it8_check",
     "measure_halation_profile",
     "measure_hd_curve",
     "measure_iso10508_granularity",
+    "measure_planckian_sweep",
     "measure_slanted_edge_mtf",
     "measure_spatial_chemistry_boundary",
     "measure_spectral_upsampling_ground_truth",
+    "parse_cgats_it8_file",
     "render_hd_curves_svg",
     "render_mtf_curves_svg",
     "run_synthetic_target_benchmark",

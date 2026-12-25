@@ -62,6 +62,33 @@ def format_markdown_report(
             f"{r.mtf.mtf_50_freq_cymm:.1f} | {r.colorimetry.neutral_srgb_max_spread:.4f} |"
         )
 
+    if suite.cross_stock_separation:
+        lines.extend(
+            [
+                "",
+                "### Cross-Stock Character Separation",
+                "",
+                (
+                    "| Comparison vs. Reference | dChroma Ratio | "
+                    "Sector dCR (skin / foliage / sky / warm) | "
+                    "dPeak Gamma | dD_max (V) | dISO RMS |"
+                ),
+                "| :--- | ---: | :--- | ---: | ---: | ---: |",
+            ]
+        )
+        for cs in suite.cross_stock_separation:
+            sec = cs.sector_chroma_deltas
+            sec_str = (
+                f"{sec.get('skin_tones', 0.0):+.3f} / {sec.get('foliage', 0.0):+.3f} / "
+                f"{sec.get('blue_sky', 0.0):+.3f} / {sec.get('warm_reds_oranges', 0.0):+.3f}"
+            )
+            lines.append(
+                f"| `{cs.comparison_stock}` vs. `{cs.reference_stock}` | "
+                f"**{cs.delta_mean_chroma_ratio:+.3f}** | `{sec_str}` | "
+                f"{cs.delta_peak_gamma:+.2f} | {cs.delta_d_max_visual:+.2f} | "
+                f"{cs.delta_rms_granularity:+.2f} |"
+            )
+
     for r in suite.stocks:
         ref = ref_specs.datasheets.get(r.stock_key)
         gamma_note = (
@@ -306,21 +333,21 @@ def format_markdown_report(
         lines.extend(
             [
                 "",
-                "### D. Synthetic ColorChecker & Neutral-Axis Colorimetry Audit",
+                "### D. Stock-Character & Colorimetry Audit",
                 "",
                 (
-                    f"- **Neutral Axis:** Stage-1 actinic max rel. spread = "
-                    f"`{r.colorimetry.neutral_actinic_max_rel_spread:.2e}`, "
-                    f"sRGB max spread = `{r.colorimetry.neutral_srgb_max_spread:.4f}`, "
-                    f"max Lab C* = `{r.colorimetry.neutral_max_chroma_ab:.2f}`, "
-                    f"18% mid-gray sRGB = `({r.colorimetry.midgray_srgb[0]:.3f}, "
-                    f"{r.colorimetry.midgray_srgb[1]:.3f}, {r.colorimetry.midgray_srgb[2]:.3f})`"
+                    f"- **Hard Safety Rails:** Neutral sRGB spread = "
+                    f"`{r.colorimetry.neutral_srgb_max_spread:.4f}` (Stage-1 actinic rel. spread "
+                    f"`{r.colorimetry.neutral_actinic_max_rel_spread:.2e}`, max Lab C* "
+                    f"`{r.colorimetry.neutral_max_chroma_ab:.2f}`), 18% mid-gray sRGB = "
+                    f"`({r.colorimetry.midgray_srgb[0]:.3f}, {r.colorimetry.midgray_srgb[1]:.3f}, "
+                    f"{r.colorimetry.midgray_srgb[2]:.3f})`, **Max Clipping Hue Twist = "
+                    f"{r.colorimetry.primary_max_clipping_hue_twist_deg:.2f} deg** (< 0.50 deg)"
                 ),
                 (
-                    f"- **24-Patch ColorChecker:** Mean dE2000 = "
-                    f"**{r.colorimetry.colorchecker_mean_delta_e2000:.2f}**, "
-                    f"Mean Chroma Ratio = "
+                    f"- **Overall Stock Character (24-Patch ColorChecker):** Mean Chroma Ratio = "
                     f"**{r.colorimetry.colorchecker_mean_chroma_ratio:.3f}**, "
+                    f"Tonal L* Span = **{r.colorimetry.colorchecker_tonal_l_star_span:.1f}**, "
                     f"Mean/Max |Hue Shift| = "
                     f"{r.colorimetry.colorchecker_mean_abs_hue_shift_deg:.2f} / "
                     f"{r.colorimetry.colorchecker_max_abs_hue_shift_deg:.2f} deg, "
@@ -330,11 +357,32 @@ def format_markdown_report(
                 (
                     f"- **Saturated Primaries (6 Probes):** Max |Hue Shift| = "
                     f"{r.colorimetry.primary_max_abs_hue_shift_deg:.2f} deg, "
-                    f"**Max Clipping Hue Twist = "
-                    f"{r.colorimetry.primary_max_clipping_hue_twist_deg:.2f} deg**, "
                     f"Out-of-sRGB Rate = "
                     f"**{r.colorimetry.primary_gamut_clip_rate * 100.0:.1f}%**"
                 ),
+            ]
+        )
+
+        if r.colorimetry.sector_audits:
+            lines.extend(
+                [
+                    "",
+                    "#### Memory-Color Sector Character",
+                    "",
+                    "| Sector | Patches | Chroma Ratio | Signed Hue Shift (deg) | "
+                    "Mean dL* | Tonal L* Span |",
+                    "| :--- | ---: | ---: | ---: | ---: | ---: |",
+                ]
+            )
+            for sec in r.colorimetry.sector_audits:
+                lines.append(
+                    f"| `{sec.sector}` | {sec.n_patches} | **{sec.mean_chroma_ratio:.3f}** | "
+                    f"{sec.mean_hue_shift_deg:+.2f} | {sec.mean_delta_l_star:+.2f} | "
+                    f"{sec.tonal_l_star_span:.1f} |"
+                )
+
+        lines.extend(
+            [
                 "",
                 "| Saturated Probe | Output sRGB | Unclipped Slide sRGB | Hue Shift (deg) | "
                 "Clip Twist (deg) | Out of sRGB? |",
@@ -360,6 +408,36 @@ def format_markdown_report(
                 f"{'YES' if p.is_out_of_srgb_gamut else 'no'} |"
             )
 
+        if r.colorimetry.planckian_sweep is not None:
+            ps = r.colorimetry.planckian_sweep
+            lines.extend(
+                [
+                    "",
+                    (
+                        f"#### Planckian Illuminant Sweep "
+                        f"({int(ps.temperatures_k[0])}–{int(ps.temperatures_k[-1])} K, "
+                        f"{int(ps.reference_white_k)} K Daylight Ref)"
+                    ),
+                    "",
+                    (
+                        f"- **5500 K Daylight Neutrality:** Direct Lab C* = "
+                        f"`{ps.neutral_5500k_direct_chroma_ab:.2f}`, LUT Lab C* = "
+                        f"`{ps.neutral_5500k_lut_chroma_ab:.2f}`, LUT sRGB spread = "
+                        f"`{ps.neutral_5500k_lut_srgb_spread:.4f}`"
+                    ),
+                    (
+                        f"- **Trajectory Smoothness & Agreement:** Max bend (Direct / LUT) = "
+                        f"`{ps.direct_max_bend_deg:.1f}° @ {int(ps.direct_max_bend_temp_k)} K` / "
+                        f"`{ps.lut_max_bend_deg:.1f}° @ {int(ps.lut_max_bend_temp_k)} K`, "
+                        f"LUT vs. Direct dE2000 (mean / max) = "
+                        f"`{ps.lut_vs_direct_mean_delta_e2000:.2f} / "
+                        f"{ps.lut_vs_direct_max_delta_e2000:.2f}`, "
+                        f"Monotonic b* (Direct / LUT) = "
+                        f"`{ps.is_b_star_monotonic_direct}` / `{ps.is_b_star_monotonic_lut}`"
+                    ),
+                ]
+            )
+
         if r.colorimetry.spectral_upsampling is not None:
             su = r.colorimetry.spectral_upsampling
             lines.extend(
@@ -370,23 +448,63 @@ def format_markdown_report(
                         f"(`{su.upsampler_id}`, LUT SHA-256 `{su.lut_sha256[:12]}`)"
                     ),
                     "",
-                    "| Measured Dataset | R/G/B Mean Stop Err (EV) | RMS Stop Err (EV) | "
-                    "Max Stop Err (EV) | Pipeline Mean / Max dE2000 | Worst Patch |",
-                    "| :--- | :--- | ---: | ---: | ---: | :--- |",
+                    "| Measured Dataset | Illuminant | R/G/B Mean Stop Err (EV) | "
+                    "RMS Stop Err (EV) | Max Stop Err (EV) | Pipeline Mean / Max dE2000 | "
+                    "Worst Patch |",
+                    "| :--- | :--- | :--- | ---: | ---: | ---: | :--- |",
                 ]
             )
-            for ds in (su.colorchecker_24, su.skin_foliage_heldout):
+            all_sets = (su.colorchecker_24, su.skin_foliage_heldout, *su.non_d65_illuminants)
+            for ds in all_sets:
                 rgb_s = (
                     f"({ds.mean_abs_stop_err_rgb[0]:.3f}, "
                     f"{ds.mean_abs_stop_err_rgb[1]:.3f}, "
                     f"{ds.mean_abs_stop_err_rgb[2]:.3f})"
                 )
                 lines.append(
-                    f"| {ds.dataset_name} | `{rgb_s}` | {ds.rms_stop_err:.4f} | "
-                    f"{ds.max_abs_stop_err:.4f} | "
+                    f"| {ds.dataset_name} | {ds.illuminant} | `{rgb_s}` | "
+                    f"{ds.rms_stop_err:.4f} | {ds.max_abs_stop_err:.4f} | "
                     f"{ds.pipeline_mean_delta_e2000:.2f} / {ds.pipeline_max_delta_e2000:.2f} | "
                     f"{ds.worst_patch_name} ({ds.worst_patch_delta_e2000:.2f}) |"
                 )
+            if su.colorchecker_24.sector_breakdown:
+                lines.extend(
+                    [
+                        "",
+                        "| ColorChecker Sector (D65) | Patches | RMS Stop Err (EV) | "
+                        "Max Stop Err (EV) | Mean / Max dE2000 | Worst Patch |",
+                        "| :--- | ---: | ---: | ---: | ---: | :--- |",
+                    ]
+                )
+                for sec in su.colorchecker_24.sector_breakdown:
+                    lines.append(
+                        f"| `{sec.sector}` | {sec.n_patches} | {sec.rms_stop_err:.4f} | "
+                        f"{sec.max_abs_stop_err:.4f} | "
+                        f"{sec.pipeline_mean_delta_e2000:.2f} / "
+                        f"{sec.pipeline_max_delta_e2000:.2f} | {sec.worst_patch_name} |"
+                    )
+
+        if r.colorimetry.dye_space_check is not None:
+            it8 = r.colorimetry.dye_space_check
+            lines.extend(
+                [
+                    "",
+                    f"#### Optional IT8 Dye-Space Cross-Check (`{it8.target_id}`, {it8.standard})",
+                    "",
+                    (
+                        f"- **Dye Reconstruction ({it8.n_patches} patches):** Mean / p95 dE2000 = "
+                        f"**{it8.dye_reconstruction_mean_delta_e2000:.2f} / "
+                        f"{it8.dye_reconstruction_p95_delta_e2000:.2f}**, "
+                        f"<= 3.0 dE2000 = **{it8.within_3de_fraction * 100.0:.1f}%**, "
+                        f"Gamut Area Ratio = **{it8.gamut_area_ratio:.3f}**"
+                    ),
+                    (
+                        f"- **Neutral Gray Scale ({it8.n_neutral_patches} patches):** "
+                        f"Mean dE2000 = `{it8.neutral_mean_delta_e2000:.2f}`, max Lab C* = "
+                        f"`{it8.neutral_max_chroma_ab:.2f}`, SHA-256 = `{it8.sha256[:12]}`"
+                    ),
+                ]
+            )
 
     lines.append("")
     return "\n".join(lines)

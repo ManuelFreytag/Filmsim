@@ -65,6 +65,7 @@ class ReferenceSpecs:
     colorchecker_24_names: tuple[str, ...]
     saturated_primary_probes: tuple[ColorProbe, ...]
     presets: dict[str, BenchmarkPreset]
+    memory_color_sectors: dict[str, tuple[str, ...]]
 
 
 @dataclass(frozen=True)
@@ -220,6 +221,64 @@ class ColorPatchAudit:
 
 
 @dataclass(frozen=True)
+class MemoryColorSectorAudit:
+    """Stock-character hue, chroma, and tonal response aggregated over one memory-color sector."""
+
+    sector: str
+    n_patches: int
+    mean_chroma_ratio: float
+    mean_hue_shift_deg: float
+    mean_abs_hue_shift_deg: float
+    mean_delta_l_star: float
+    tonal_l_star_span: float
+
+
+@dataclass(frozen=True)
+class PlanckianTemperaturePoint:
+    """Single blackbody color-temperature sample developed via direct 36-band vs Stage 1 LUT."""
+
+    temperature_k: float
+    direct_srgb: tuple[float, float, float]
+    lut_srgb: tuple[float, float, float]
+    direct_lab: tuple[float, float, float]
+    lut_lab: tuple[float, float, float]
+    lut_vs_direct_delta_e2000: float
+
+
+@dataclass(frozen=True)
+class PlanckianSweepAuditResult:
+    """2700 K–12000 K Planckian illuminant sweep anchored to 5500 K daylight balance."""
+
+    temperatures_k: tuple[float, ...]
+    reference_white_k: float
+    points: tuple[PlanckianTemperaturePoint, ...]
+    neutral_5500k_direct_chroma_ab: float
+    neutral_5500k_lut_chroma_ab: float
+    neutral_5500k_lut_srgb_spread: float
+    direct_max_bend_deg: float
+    direct_max_bend_temp_k: float
+    lut_max_bend_deg: float
+    lut_max_bend_temp_k: float
+    lut_vs_direct_mean_delta_e2000: float
+    lut_vs_direct_max_delta_e2000: float
+    is_b_star_monotonic_direct: bool
+    is_b_star_monotonic_lut: bool
+
+
+@dataclass(frozen=True)
+class SpectralUpsamplingSectorError:
+    """Stage 1 spectral upsampling error aggregated over one memory-color sector."""
+
+    sector: str
+    n_patches: int
+    rms_stop_err: float
+    max_abs_stop_err: float
+    pipeline_mean_delta_e2000: float
+    pipeline_max_delta_e2000: float
+    worst_patch_name: str
+
+
+@dataclass(frozen=True)
 class SpectralUpsamplingSetAudit:
     """Stage 1 ground-truth accuracy on one measured reflectance dataset."""
 
@@ -236,6 +295,8 @@ class SpectralUpsamplingSetAudit:
     pipeline_max_delta_e2000: float
     worst_patch_name: str
     worst_patch_delta_e2000: float
+    illuminant: str = "D65"
+    sector_breakdown: tuple[SpectralUpsamplingSectorError, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -246,11 +307,30 @@ class SpectralUpsamplingAuditResult:
     lut_sha256: str
     colorchecker_24: SpectralUpsamplingSetAudit
     skin_foliage_heldout: SpectralUpsamplingSetAudit
+    non_d65_illuminants: tuple[SpectralUpsamplingSetAudit, ...] = ()
+
+
+@dataclass(frozen=True)
+class DyeSpaceIT8CheckResult:
+    """Optional Beer-Lambert dye-space cross-check against a measured IT8.7/1 target."""
+
+    target_id: str
+    standard: str
+    source_path: str
+    sha256: str
+    n_patches: int
+    n_neutral_patches: int
+    neutral_mean_delta_e2000: float
+    neutral_max_chroma_ab: float
+    dye_reconstruction_mean_delta_e2000: float
+    dye_reconstruction_p95_delta_e2000: float
+    gamut_area_ratio: float
+    within_3de_fraction: float
 
 
 @dataclass(frozen=True)
 class ColorimetryAuditResult:
-    """24-patch ColorChecker, neutral ramp, and saturated primary gamut audit."""
+    """24-patch ColorChecker, neutral ramp, Planckian sweep, and saturated primary gamut audit."""
 
     neutral_ramp_exposures: tuple[float, ...]
     neutral_actinic_max_rel_spread: float
@@ -267,6 +347,10 @@ class ColorimetryAuditResult:
     primary_gamut_clip_rate: float
     patches: tuple[ColorPatchAudit, ...]
     spectral_upsampling: SpectralUpsamplingAuditResult | None = None
+    colorchecker_tonal_l_star_span: float = 0.0
+    sector_audits: tuple[MemoryColorSectorAudit, ...] = ()
+    planckian_sweep: PlanckianSweepAuditResult | None = None
+    dye_space_check: DyeSpaceIT8CheckResult | None = None
 
 
 @dataclass(frozen=True)
@@ -327,6 +411,19 @@ class StockBenchmarkReport:
 
 
 @dataclass(frozen=True)
+class CrossStockSeparationAudit:
+    """Pairwise stock-character separation deltas between a comparison and reference stock."""
+
+    reference_stock: str
+    comparison_stock: str
+    delta_mean_chroma_ratio: float
+    sector_chroma_deltas: dict[str, float]
+    delta_peak_gamma: float
+    delta_d_max_visual: float
+    delta_rms_granularity: float
+
+
+@dataclass(frozen=True)
 class BenchmarkSuiteReport:
     """Collection of per-stock quantitative reports with reproducible run metadata."""
 
@@ -337,6 +434,7 @@ class BenchmarkSuiteReport:
     upsampler: str = "arctic2026"
     push_stops: float = 0.0
     agitation: AgitationMode = "rotary"
+    cross_stock_separation: tuple[CrossStockSeparationAudit, ...] = ()
 
     def to_dict(self) -> dict:
         """Convert the full benchmark suite report into a JSON-serializable dict."""
@@ -403,9 +501,15 @@ def load_reference_specs(path: str | Path | None = None) -> ReferenceSpecs:
         for name, cfg in raw["presets"].items()
     }
 
+    raw_sectors = raw.get("memory_color_sectors") or {}
+    memory_color_sectors = {
+        str(sector): tuple(str(name) for name in names) for sector, names in raw_sectors.items()
+    }
+
     return ReferenceSpecs(
         datasheets=datasheets,
         colorchecker_24_names=tuple(str(n) for n in raw["colorchecker_24_names"]),
         saturated_primary_probes=probes,
         presets=presets,
+        memory_color_sectors=memory_color_sectors,
     )

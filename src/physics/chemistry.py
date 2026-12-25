@@ -32,6 +32,7 @@ _DEV_ACTIVITY_MAX = 1.15
 _DEV_NORM_MIN = 0.45
 _DEV_NORM_MAX = 1.35
 _INHIBITOR_DECAY_RATE = 0.55
+_MAX_ABS_DELTA_INH = 1.6
 
 
 def validate_agitation_mode(agitation: str) -> AgitationMode:
@@ -244,9 +245,7 @@ def _compile_pde_step(
         exhaustion_rate: mx.array,
         agitation_rate: mx.array,
     ) -> tuple[mx.array, mx.array]:
-        active_rate = silver_demand_rgb * (
-            developer_activity[:, :, None] / (1.0 + iodide_inhibition)
-        )
+        active_rate = silver_demand_rgb * developer_activity[:, :, None]
         mean_rate = mx.mean(active_rate, axis=-1)
 
         next_developer = mx.clip(
@@ -312,7 +311,7 @@ def _solve_uniform_ode(
     dev = np.ones(exp_arr.size, dtype=np.float64)
     inh = np.zeros((exp_arr.size, 3), dtype=np.float64)
     for _ in range(steps):
-        active_rate = demand_rgb * (dev[:, None] / (1.0 + inh))
+        active_rate = demand_rgb * dev[:, None]
         mean_rate = np.mean(active_rate, axis=-1)
         dev = np.clip(
             dev + dt * (-exhaustion * mean_rate + agitation * (1.0 - dev)),
@@ -478,7 +477,10 @@ def solve_e6_first_developer_chemistry(
         developer_output = developer_normalized
 
     # Subtract neutral-balanced inter-image inhibition weighted by the 0D mid-gray inhibitor
-    # profile so achromatic grays experience zero net color cast while saturated colors trigger IIE.
+    # profile so achromatic grays experience zero net color cast while saturated colors trigger
+    # signed exponential IIE (inhibition of unexposed neighbors and de-inhibition of dominant
+    # layers). Encoded as `exp(clip(delta, -1.6, 1.6)) - 1` so Stage 4's `E * dev / (1 + inh)`
+    # applies `E * dev * exp(-delta)` strictly positively (>= 0.20x) and is identically 0 on grays.
     mean_inhibitor_equilibrium = float(np.mean(midgray_inh_equilibrium))
     if mean_inhibitor_equilibrium > 1e-6:
         neutral_profile = mx.array(
@@ -487,7 +489,10 @@ def solve_e6_first_developer_chemistry(
     else:
         neutral_profile = mx.ones((1, 1, 3), dtype=mx.float32)
     mean_inhibition = mx.mean(iodide_inhibition, axis=-1, keepdims=True)
-    differential_inhibition = mx.maximum(iodide_inhibition - mean_inhibition * neutral_profile, 0.0)
+    delta_inhibition = iodide_inhibition - mean_inhibition * neutral_profile
+    differential_inhibition = (
+        mx.exp(mx.clip(delta_inhibition, -_MAX_ABS_DELTA_INH, _MAX_ABS_DELTA_INH)) - 1.0
+    )
     mx.eval(developer_output, differential_inhibition)
     del silver_demand_rgb, developer_activity, iodide_inhibition, developer_normalized
 

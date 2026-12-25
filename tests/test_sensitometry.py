@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from pathlib import Path
 
+import mlx.core as mx
 import numpy as np
+import pytest
 from PIL import Image
 
 from src.benchmark import (
@@ -22,14 +26,18 @@ from src.benchmark import (
     format_markdown_report,
     load_reference_specs,
     measure_colorimetry_audit,
+    measure_dye_space_it8_check,
     measure_halation_profile,
     measure_hd_curve,
     measure_iso10508_granularity,
+    measure_planckian_sweep,
     measure_slanted_edge_mtf,
     measure_spatial_chemistry_boundary,
+    measure_spectral_upsampling_ground_truth,
     render_hd_curves_svg,
 )
 from src.cli import main as cli_main
+from src.physics.chemistry import solve_e6_first_developer_chemistry
 from src.physics.crystals import fit_stock_sublayers_to_datasheet
 from src.physics.lightbox import (
     build_lightbox_tables,
@@ -40,7 +48,7 @@ from src.physics.lightbox import (
 from src.physics.spectral import WAVELENGTHS_NM
 from src.pipeline import E6Pipeline
 from src.utils.export import get_icc_profile_bytes
-from src.utils.stocks import load_stock
+from src.utils.stocks import DyeSpaceReferenceSpec, load_stock
 
 
 def test_reference_specs_yaml_and_circular_aperture_invariants() -> None:
@@ -348,7 +356,22 @@ def test_colorimetry_audit_neutral_axis_and_velvia_chroma() -> None:
     assert v_col.primary_max_clipping_hue_twist_deg < 0.5
 
     # Velvia 50 must produce stronger ColorChecker chroma and deeper Cobalt Blue / Vivid Red
-    assert v_col.colorchecker_mean_chroma_ratio > p_col.colorchecker_mean_chroma_ratio + 0.04
+    assert v_col.colorchecker_mean_chroma_ratio > p_col.colorchecker_mean_chroma_ratio + 0.10
+    assert p_col.colorchecker_tonal_l_star_span > 50.0
+    assert v_col.colorchecker_tonal_l_star_span > 50.0
+
+    p_sectors = {s.sector: s for s in p_col.sector_audits}
+    v_sectors = {s.sector: s for s in v_col.sector_audits}
+    expected_sectors = {"skin_tones", "foliage", "blue_sky", "warm_reds_oranges", "purples"}
+    assert set(p_sectors.keys()) == expected_sectors
+    assert set(v_sectors.keys()) == expected_sectors
+    assert v_sectors["foliage"].mean_chroma_ratio > p_sectors["foliage"].mean_chroma_ratio + 0.04
+    assert v_sectors["blue_sky"].mean_chroma_ratio > p_sectors["blue_sky"].mean_chroma_ratio + 0.08
+    assert (
+        v_sectors["warm_reds_oranges"].mean_chroma_ratio
+        > p_sectors["warm_reds_oranges"].mean_chroma_ratio + 0.08
+    )
+
     p_by_name = {patch.name: patch for patch in p_col.patches}
     v_by_name = {patch.name: patch for patch in v_col.patches}
     # In-gamut midgray patch must match unclipped vs display RGB without Jensen density bias
@@ -357,9 +380,155 @@ def test_colorimetry_audit_neutral_axis_and_velvia_chroma() -> None:
         p_by_name["Neutral 5 (18%)"].output_linear_display_rgb,
         atol=1e-5,
     )
-    assert v_by_name["Blue"].chroma_out > p_by_name["Blue"].chroma_out + 3.5
+    assert v_by_name["Blue"].chroma_out > p_by_name["Blue"].chroma_out + 8.0
     assert v_by_name["Cobalt Blue"].chroma_out > p_by_name["Cobalt Blue"].chroma_out + 10.0
     assert v_by_name["Vivid Red"].chroma_out > p_by_name["Vivid Red"].chroma_out + 8.0
+
+
+def test_signed_iie_preserves_neutral_chemistry_invariance() -> None:
+    """Verify scaling inter_image_matrix leaves neutral dev_activity and inh==0 invariant."""
+    pipe = E6Pipeline.from_stock("velvia_50")
+    base_stock = pipe.stock
+    scaled_mat = tuple(
+        tuple(v * 2.0 for v in row) for row in base_stock.chemistry.inter_image_matrix
+    )
+    scaled_stock = replace(
+        base_stock, chemistry=replace(base_stock.chemistry, inter_image_matrix=scaled_mat)
+    )
+    sens = pipe.calibrated_crystals.base_sensitivities_rgb
+
+    for level in (0.0225, 0.18, 0.72):
+        patch = mx.full((16, 16, 3), level, dtype=mx.float32)
+        dev_a, inh_a = solve_e6_first_developer_chemistry(patch, base_stock, sens, 6.0)
+        dev_b, inh_b = solve_e6_first_developer_chemistry(patch, scaled_stock, sens, 6.0)
+        np.testing.assert_allclose(np.asarray(dev_a), np.asarray(dev_b), atol=1e-5)
+        tol = 1e-4 if abs(level - 0.18) < 1e-6 else 0.025
+        assert float(np.max(np.abs(np.asarray(inh_a)))) < tol
+        assert float(np.max(np.abs(np.asarray(inh_b)))) < tol
+
+
+def test_planckian_illuminant_sweep_smoothness_and_daylight_neutrality() -> None:
+    """Verify 2700-12000 K sweep stays monotonic warm-to-cool with neutral 5500 K daylight."""
+    for stock_key in ("provia_100f", "velvia_50"):
+        pipe = E6Pipeline.from_stock(stock_key)
+        sweep = measure_planckian_sweep(
+            pipe.stock,
+            pipe.spectral_tables,
+            pipe.lightbox_tables,
+            pipe.calibrated_crystals,
+            patch_px=32,
+            samples_per_pixel=8,
+            seed=304,
+        )
+        assert len(sweep.temperatures_k) == 11
+        assert sweep.temperatures_k[0] == 2700.0
+        assert sweep.temperatures_k[-1] == 12000.0
+        assert sweep.is_b_star_monotonic_direct is True
+        assert sweep.is_b_star_monotonic_lut is True
+        assert sweep.neutral_5500k_direct_chroma_ab < 2.5
+        assert sweep.neutral_5500k_lut_chroma_ab < 2.5
+        assert sweep.neutral_5500k_lut_srgb_spread < 0.03
+        assert sweep.direct_max_bend_deg < 20.0
+        assert math.isfinite(sweep.lut_vs_direct_mean_delta_e2000)
+        assert sweep.lut_vs_direct_mean_delta_e2000 < 8.0
+
+
+def test_spectral_upsampling_non_d65_and_sector_breakdown() -> None:
+    """Verify Stage 1 upsampling audit tracks Illum A, FL11, and memory-color sectors."""
+    pipe = E6Pipeline.from_stock("provia_100f")
+    audit = measure_spectral_upsampling_ground_truth(
+        pipe.stock,
+        pipe.spectral_tables,
+        pipe.lightbox_tables,
+        pipe.calibrated_crystals,
+        patch_px=24,
+        samples_per_pixel=4,
+        seed=305,
+    )
+    assert len(audit.non_d65_illuminants) == 2
+    illum_labels = [ds.illuminant for ds in audit.non_d65_illuminants]
+    assert any("Illum A" in lbl for lbl in illum_labels)
+    assert any("FL11" in lbl for lbl in illum_labels)
+    for ds in (audit.colorchecker_24, *audit.non_d65_illuminants):
+        sector_names = {s.sector for s in ds.sector_breakdown}
+        assert {"skin_tones", "foliage", "blue_sky", "warm_reds_oranges", "purples"} <= sector_names
+        assert ds.rms_stop_err > 0.0
+        assert math.isfinite(ds.pipeline_mean_delta_e2000)
+
+
+def test_optional_it8_dye_space_check_parser_hash_and_skip(tmp_path: Path) -> None:
+    """Verify IT8 CGATS.5 parser, SHA-256 enforcement, dye reconstruction, and clean skip."""
+    pipe = E6Pipeline.from_stock("provia_100f")
+    # Stocks without dye_space_reference skip cleanly
+    no_ref_stock = replace(pipe.stock, dye_space_reference=None)
+    assert measure_dye_space_it8_check(no_ref_stock, pipe.lightbox_tables) is None
+
+    # Generate a synthetic D65 CGATS.5 IT8.7/1 target directly from Provia's Beer-Lambert dyes
+    densitometer = build_spectral_densitometer(pipe.stock, pipe.lightbox_tables)
+    d_min = densitometer.d_min_spectrum.astype(np.float64)
+    dyes = densitometer.weighted_dyes.astype(np.float64)
+    flare = float(densitometer.viewing_flare)
+    illum_cmfs_d65 = (densitometer.illum_cmfs @ densitometer.cat_to_d65.T).astype(np.float64)
+
+    cgats_rows: list[str] = []
+    for i, u in enumerate(np.linspace(0.05, 0.95, 10)):
+        xyz = (np.power(10.0, -(d_min + np.full(3, u) @ dyes)) + flare) @ illum_cmfs_d65
+        cgats_rows.append(f"GS{i:02d} {xyz[0] * 100:.4f} {xyz[1] * 100:.4f} {xyz[2] * 100:.4f}")
+    grid_samples = [
+        (0.1, 0.7, 0.8),
+        (0.8, 0.1, 0.7),
+        (0.7, 0.8, 0.1),
+        (0.2, 0.2, 0.8),
+        (0.8, 0.2, 0.2),
+        (0.2, 0.8, 0.2),
+        (0.4, 0.6, 0.2),
+        (0.2, 0.5, 0.7),
+    ]
+    for idx, u_vec in enumerate(grid_samples):
+        xyz = (np.power(10.0, -(d_min + np.array(u_vec) @ dyes)) + flare) @ illum_cmfs_d65
+        cgats_rows.append(f"A{idx + 1} {xyz[0] * 100:.4f} {xyz[1] * 100:.4f} {xyz[2] * 100:.4f}")
+
+    cgats_text = "\n".join(
+        [
+            "IT8.7/1",
+            'ILLUMINATION_NAME "D65"',
+            "BEGIN_DATA_FORMAT",
+            "SAMPLE_ID XYZ_X XYZ_Y XYZ_Z",
+            "END_DATA_FORMAT",
+            "BEGIN_DATA",
+            *cgats_rows,
+            "END_DATA",
+            "",
+        ]
+    )
+    it8_file = tmp_path / "SYNTH_IT8.txt"
+    it8_file.write_text(cgats_text, encoding="utf-8")
+    good_sha = hashlib.sha256(cgats_text.encode("utf-8")).hexdigest()
+
+    good_stock = replace(
+        pipe.stock,
+        dye_space_reference=DyeSpaceReferenceSpec(
+            target_id="SYNTH_IT8", standard="IT8.7/1", sha256=good_sha, illuminant="D65"
+        ),
+    )
+    res = measure_dye_space_it8_check(good_stock, pipe.lightbox_tables, target_path=it8_file)
+    assert res is not None
+    assert res.n_patches == 18
+    assert res.n_neutral_patches == 10
+    assert res.sha256 == good_sha
+    assert res.dye_reconstruction_mean_delta_e2000 < 1.0
+    assert res.neutral_mean_delta_e2000 < 1.0
+    assert res.within_3de_fraction == 1.0
+    assert res.gamut_area_ratio > 1.0
+
+    bad_stock = replace(
+        pipe.stock,
+        dye_space_reference=DyeSpaceReferenceSpec(
+            target_id="SYNTH_IT8", standard="IT8.7/1", sha256="0" * 64, illuminant="D65"
+        ),
+    )
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        measure_dye_space_it8_check(bad_stock, pipe.lightbox_tables, target_path=it8_file)
 
 
 def test_benchmark_cli_writes_json_markdown_and_svg_plots(tmp_path: Path) -> None:
@@ -401,6 +570,9 @@ def test_benchmark_cli_writes_json_markdown_and_svg_plots(tmp_path: Path) -> Non
     assert "ISO 10508" in md_text
     assert "+0.0 EV" in md_text
     assert "`rotary`" in md_text
+    assert "Cross-Stock Character Separation" in md_text
+    assert "Memory-Color Sector Character" in md_text
+    assert "Planckian Illuminant Sweep" in md_text
 
     # Confirm both generated SVG plots are valid XML with plotted polyline series
     for svg_path in (hd_svg_path, mtf_svg_path):

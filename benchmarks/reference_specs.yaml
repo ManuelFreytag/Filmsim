@@ -46,6 +46,32 @@ colorchecker_24_names:
   - "Neutral 3.5"
   - "Black 3.1%"
 
+# Memory-color sector partition covering all 18 chromatic ColorChecker 24 patches
+memory_color_sectors:
+  skin_tones:
+    - "Dark Skin"
+    - "Light Skin"
+  foliage:
+    - "Foliage"
+    - "Yellow Green"
+    - "Green"
+    - "Bluish Green"
+  blue_sky:
+    - "Blue Sky"
+    - "Blue Flower"
+    - "Purplish Blue"
+    - "Blue"
+    - "Cyan"
+  warm_reds_oranges:
+    - "Orange"
+    - "Moderate Red"
+    - "Orange Yellow"
+    - "Red"
+    - "Yellow"
+  purples:
+    - "Purple"
+    - "Magenta"
+
 # High-saturation linear D65 sRGB probes for gamut clipping and hue-twist audits
 saturated_primary_probes:
   - { name: "Vivid Red", rgb: [2.00, 0.00, 0.00] }
