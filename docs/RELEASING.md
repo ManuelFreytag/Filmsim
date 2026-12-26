@@ -54,11 +54,13 @@ One or two plain-English sentences summarizing what this release brings.
    ```bash
    uv run filmsim benchmark --stock all
    ```
-4. **Bump the version.** Updates `pyproject.toml` and `uv.lock`:
+4. **Bump the version and sync the local environment.** Updates `pyproject.toml`, `uv.lock`, and the installed `.venv` package metadata:
    ```bash
    uv version 0.1.0a1        # initial alpha only
    # or, for subsequent releases:
    uv version --bump alpha   # beta | rc | stable | patch | minor | major
+   uv sync
+   uv run filmsim --version  # should print: filmsim <version>
    ```
 5. **Finalize `CHANGELOG.md`.**
    - Move the drafted summary and bullets from `## [Unreleased]` into a new `## [<version>] - YYYY-MM-DD` section (leave an empty `## [Unreleased]` heading above it).
@@ -74,9 +76,10 @@ One or two plain-English sentences summarizing what this release brings.
    git commit -m "release: v<version>"
    git tag -a v<version> -m "v<version>"
    ```
-7. **Publish (explicit approval step).** Review `git show --stat HEAD` and the release history section (which doubles directly as the GitHub Release notes), then push the commit and tag and create the GitHub Release (use `--prerelease` for `a`, `b`, or `rc` versions):
+7. **Build distributions and publish (explicit approval step).** Review `git show --stat HEAD` and the release history section (which doubles directly as the GitHub Release notes), build a fresh wheel and source distribution into `dist/`, then push the commit and tag and create the GitHub Release (use `--prerelease` for `a`, `b`, or `rc` versions):
    ```bash
+   rm -rf dist && uv build
    git push origin main v<version>
-   gh release create v<version> --title "v<version>" --notes-file <notes.md> --prerelease
+   gh release create v<version> --title "v<version>" --notes-file <notes.md> --prerelease dist/*.whl dist/*.tar.gz
    ```
    Omit `--prerelease` for stable releases.

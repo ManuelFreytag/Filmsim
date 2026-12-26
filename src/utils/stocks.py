@@ -170,11 +170,8 @@ class FilmStock:
 
 
 def default_stocks_dir() -> Path:
-    """Locate the repository stocks directory relative to this package."""
-    repo_candidate = Path(__file__).resolve().parents[2] / "stocks"
-    if repo_candidate.is_dir():
-        return repo_candidate
-    return Path.cwd() / "stocks"
+    """Locate the bundled film stock YAML directory inside this package."""
+    return Path(__file__).resolve().parents[1] / "stocks"
 
 
 def list_stock_names(stocks_dir: Path | None = None) -> list[str]:

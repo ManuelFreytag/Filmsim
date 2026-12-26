@@ -37,6 +37,50 @@ Best all-rounder for everyday photography, travel, street scenes, architecture, 
 ### `velvia_50` — Fujichrome Velvia 50 (`RVP 50`, ISO 50, RMS 9, $D_{\max} = 3.62$)
 Built for dramatic landscapes, nature, autumn foliage, sunrises, sunsets, and bold color studies—generally avoid it for portraits, as its strong red/magenta response can make skin tones overly warm. Expect jewel-like color separation with deep cobalt skies, lush emerald greens, glowing golden reds, crisp edge pop, and velvety, ink-deep shadows. It shines brightest in soft, directional light—golden hour, blue hour, or overcast forest light—where its steep contrast turns subtle scenes vivid without blowing out highlights. Because Velvia has tight slide-film exposure latitude, harsh midday sun can crush shadows or clip bright clouds, so fine-tuning `--ev` in ±0.3 stop increments makes a big difference.
 
+## Install & Upgrade
+
+Requires an Apple Silicon Mac and [`uv`](https://docs.astral.sh/uv/) (Python 3.13+ is managed automatically by `uv`).
+
+### Standalone CLI (`uv tool install`)
+
+Install `filmsim` globally from a release wheel (downloaded from [GitHub Releases](https://github.com/ManuelFreytag/Filmsim/releases)) or directly from a release tag:
+
+```bash
+# From a downloaded release wheel
+uv tool install filmsim-<version>-py3-none-any.whl
+
+# Or directly from a Git release tag
+uv tool install "git+https://github.com/ManuelFreytag/Filmsim.git@v<version>"
+
+# Verify the installed version
+filmsim --version
+```
+
+To upgrade to a newer release, reinstall with `--force` pointing at the new wheel or tag:
+
+```bash
+uv tool install --force "git+https://github.com/ManuelFreytag/Filmsim.git@v<new-version>"
+```
+
+> **Note:** Standalone wheel/tag installs work from the next release after `v0.1.0a2` onward (or from `main`). Earlier tags (`v0.1.0a1`, `v0.1.0a2`) require running from a source checkout.
+
+### From a Source Checkout
+
+```bash
+git clone https://github.com/ManuelFreytag/Filmsim.git
+cd Filmsim
+uv sync
+uv run filmsim --version
+```
+
+To switch to a specific release locally:
+
+```bash
+git fetch --tags
+git checkout v<version>
+uv sync
+```
+
 ## Quick Start
 
 Drop your Fujifilm X-S20 `.RAF` (or `.DNG`/RAW) files into [`samples/`](./samples/) or run the built-in 14-stop HDR synthetic test target:

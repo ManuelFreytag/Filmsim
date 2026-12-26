@@ -7,6 +7,7 @@ import gc
 import sys
 from pathlib import Path
 
+from src import __version__
 from src.benchmark import (
     SyntheticTargetStockResult,
     benchmark_stocks,
@@ -308,6 +309,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="filmsim",
         description="Physics-based Fujichrome E-6 silver-halide & dye-cloud darkroom (MLX/Metal)",
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("stocks", help="List available Fujifilm datasheet configurations")

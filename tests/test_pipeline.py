@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import os
 from dataclasses import replace
+from importlib.metadata import version as dist_version
 from pathlib import Path
 
 import mlx.core as mx
@@ -12,6 +13,8 @@ import numpy as np
 import pytest
 import yaml
 
+from src import __version__
+from src.benchmark.specs import default_benchmarks_dir
 from src.benchmark.synthetic_target import write_synthetic_target_tiff
 from src.cli import build_parser
 from src.cli import main as cli_main
@@ -1026,3 +1029,27 @@ def test_scanner_readout_clear_base_black_floor_neutrality_and_p3_gamut() -> Non
         p3_purity = float(p3_xyz[1] / (p3_xyz[0] + p3_xyz[2] + 1e-6))
         sr_purity = float(sr_xyz[1] / (sr_xyz[0] + sr_xyz[2] + 1e-6))
         assert p3_purity > sr_purity
+
+
+def test_cli_version_matches_installed_metadata(capsys: pytest.CaptureFixture[str]) -> None:
+    """Verify `filmsim --version` reports the installed package metadata version."""
+    installed = dist_version("filmsim")
+    assert __version__ == installed
+    with pytest.raises(SystemExit) as exc_info:
+        cli_main(["--version"])
+    assert exc_info.value.code == 0
+    assert capsys.readouterr().out.strip() == f"filmsim {installed}"
+
+
+def test_bundled_resources_resolve_outside_repo_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ensure stock and benchmark YAML directories resolve from package data regardless of cwd."""
+    monkeypatch.chdir(tmp_path)
+    stocks_dir = default_stocks_dir()
+    bench_dir = default_benchmarks_dir()
+    assert (stocks_dir / "provia_100f.yaml").is_file()
+    assert (stocks_dir / "velvia_50.yaml").is_file()
+    assert (bench_dir / "reference_specs.yaml").is_file()
+    assert stocks_dir != tmp_path / "stocks"
+    assert bench_dir != tmp_path / "benchmarks"
