@@ -18,7 +18,12 @@ from src.physics.lightbox import (
 )
 from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 from src.pipeline import DevelopConfig, E6Pipeline
-from src.utils.export import get_icc_profile_bytes, save_developed_outputs
+from src.utils.export import (
+    DEFAULT_EXPORT_FORMAT,
+    ExportFormat,
+    get_icc_profile_bytes,
+    save_developed_outputs,
+)
 from src.utils.raw_loader import load_linear_scene
 
 # 24 classic Macbeth ColorChecker patches approximated in linear D65 sRGB reflectance
@@ -225,13 +230,15 @@ def run_synthetic_target_benchmark(
     seed: int = 20261215,
     upsampler: str | Path = DEFAULT_SPECTRAL_UPSAMPLER,
     readout_mode: ReadoutMode = DEFAULT_READOUT_MODE,
+    export_format: ExportFormat = DEFAULT_EXPORT_FORMAT,
 ) -> tuple[Path, list[SyntheticTargetStockResult]]:
     """Generate the 14-stop HDR synthetic test target, develop each stock, and save triptychs.
 
     Writes the linear float32 target TIFF to `target_path` (defaulting to
     `output_dir / "synthetic_test_target.tif"`), develops it at 35mm pitch for every requested
     stock, samples white/mid-gray/shadow CMY optical densities, and renders a 3-panel 0.12 um/px
-    Grain Microscope triptych PNG alongside the developed TIFF and JPEG outputs.
+    Grain Microscope triptych PNG alongside developed outputs (JPEG by default, or 16-bit TIFF
+    via `export_format`).
     """
     resolved_readout = validate_readout_mode(readout_mode)
     out_dir = Path(output_dir)
@@ -253,7 +260,12 @@ def run_synthetic_target_benchmark(
     for stock_key in stock_names:
         pipeline = E6Pipeline.from_stock(stock_key, upsampler=upsampler)
         result = pipeline.develop(scene.linear_rec2020, config=cfg, input_color_space="rec2020")
-        written = save_developed_outputs(result, output_dir=out_dir, stem=scene.source_path.stem)
+        written = save_developed_outputs(
+            result,
+            output_dir=out_dir,
+            stem=scene.source_path.stem,
+            export_format=export_format,
+        )
 
         stock = pipeline.stock
         height, width, _ = result.cmy_optical_density.shape

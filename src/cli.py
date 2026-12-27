@@ -24,7 +24,11 @@ from src.physics.lightbox import DEFAULT_READOUT_MODE, VALID_READOUT_MODES
 from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 from src.pipeline import DevelopConfig, E6Pipeline
 from src.utils.colorimetry import VALID_OUTPUT_COLOR_SPACES
-from src.utils.export import save_developed_outputs
+from src.utils.export import (
+    DEFAULT_EXPORT_FORMAT,
+    VALID_EXPORT_FORMATS,
+    save_developed_outputs,
+)
 from src.utils.raw_loader import VALID_WB_MODES, is_supported_input, load_linear_scene
 from src.utils.stocks import FILM_FORMATS_MM, list_stock_names, load_stock
 
@@ -135,6 +139,8 @@ def _cmd_develop(args: argparse.Namespace) -> int:
 
     wb_mode = args.wb
     honor_fuji_dr = not args.no_fuji_dr
+    render_microscope = args.microscope or args.microscope_xy is not None
+    microscope_center_xy = args.microscope_xy if args.microscope_xy is not None else (0.5, 0.5)
 
     for file_path in files:
         scene = load_linear_scene(
@@ -155,8 +161,8 @@ def _cmd_develop(args: argparse.Namespace) -> int:
             cfg = DevelopConfig(
                 film_format=args.format,
                 samples_per_pixel=args.samples,
-                render_microscope=args.microscope,
-                microscope_center_xy=args.microscope_xy,
+                render_microscope=render_microscope,
+                microscope_center_xy=microscope_center_xy,
                 color_space=args.color_space,
                 push_stops=args.push,
                 agitation=args.agitation,
@@ -181,8 +187,7 @@ def _cmd_develop(args: argparse.Namespace) -> int:
                 result,
                 output_dir=out_dir,
                 stem=scene.source_path.stem,
-                save_tiff16=not args.no_tiff,
-                save_jpeg=not args.no_jpg,
+                export_format=args.export,
             )
             height, width, _ = result.srgb_encoded.shape
             crystals_b = result.estimated_crystals_frame / 1e9
@@ -203,17 +208,17 @@ def _cmd_develop(args: argparse.Namespace) -> int:
 
 
 def _cmd_test_target(args: argparse.Namespace) -> int:
-    """Generate the synthetic 14-stop HDR test target in samples/ and develop it."""
+    """Generate the synthetic 14-stop HDR test target in `--out` and develop it."""
     stock_keys = _resolve_stock_selection(args.stock)
     target_path, results = run_synthetic_target_benchmark(
         stock_keys,
         output_dir=Path(args.out),
-        target_path=Path("samples") / "synthetic_test_target.tif",
         width=args.width,
         height=args.height,
         samples_per_pixel=args.samples,
         upsampler=args.upsampler,
         readout_mode=args.readout,
+        export_format=args.export,
     )
     _print_synthetic_target_results(target_path, args.width, args.height, results)
     return 0
@@ -337,10 +342,21 @@ def _add_shared_options(
     stock_help: str,
     include_samples: bool = False,
     include_chemistry: bool = False,
+    include_export: bool = False,
 ) -> None:
     """Register CLI flags shared across `develop`, `test-target`, and `benchmark`."""
     subparser.add_argument("--stock", default=stock_default, help=stock_help)
     subparser.add_argument("--out", default="output", help="Output directory (default: output/)")
+    if include_export:
+        subparser.add_argument(
+            "--export",
+            choices=VALID_EXPORT_FORMATS,
+            default=DEFAULT_EXPORT_FORMAT,
+            help=(
+                "Developed image export format: 'jpg' (default, quality-96 4:4:4 JPEG with ICC "
+                "profile), 'tiff' (16-bit deflate TIFF with ICC profile), or 'both'"
+            ),
+        )
     if include_samples:
         subparser.add_argument(
             "--samples",
@@ -406,6 +422,7 @@ def build_parser() -> argparse.ArgumentParser:
         stock_help="Stock key ('provia_100f', 'velvia_50', comma-separated, or 'all')",
         include_samples=True,
         include_chemistry=True,
+        include_export=True,
     )
     dev.add_argument(
         "--format",
@@ -435,7 +452,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     dev.add_argument(
         "--max-dim",
-        type=int,
+        type=_parse_positive_int,
         default=None,
         help="Optional max long-edge resolution in pixels for rapid previews (e.g. 2400)",
     )
@@ -447,8 +464,11 @@ def build_parser() -> argparse.ArgumentParser:
     dev.add_argument(
         "--microscope-xy",
         type=_parse_xy,
-        default=(0.5, 0.5),
-        help="Normalized 'x,y' center [0..1] for the Grain Microscope crop (default: 0.5,0.5)",
+        default=None,
+        help=(
+            "Normalized 'x,y' center [0..1] for the Grain Microscope crop "
+            "(implies --microscope; default: 0.5,0.5)"
+        ),
     )
     dev.add_argument(
         "--color-space",
@@ -459,21 +479,24 @@ def build_parser() -> argparse.ArgumentParser:
             "hue-preserving compression) or 'p3' (wide-gamut Display-P3 16-bit TIFF/JPEG)"
         ),
     )
-    dev.add_argument("--no-tiff", action="store_true", help="Skip 16-bit TIFF export")
-    dev.add_argument("--no-jpg", action="store_true", help="Skip sRGB JPEG export")
 
     tt = sub.add_parser(
         "test-target",
-        help="Generate synthetic 14-stop HDR test target in samples/ and develop across stocks",
+        help="Generate synthetic 14-stop HDR test target in --out and develop across stocks",
     )
     _add_shared_options(
         tt,
         stock_default="all",
         stock_help="Stock key or 'all' (default: all)",
         include_samples=True,
+        include_export=True,
     )
-    tt.add_argument("--width", type=int, default=1800, help="Synthetic target width")
-    tt.add_argument("--height", type=int, default=1200, help="Synthetic target height")
+    tt.add_argument(
+        "--width", type=_parse_positive_int, default=1800, help="Synthetic target width"
+    )
+    tt.add_argument(
+        "--height", type=_parse_positive_int, default=1200, help="Synthetic target height"
+    )
 
     bm = sub.add_parser(
         "benchmark",

@@ -24,8 +24,8 @@ Each frame goes through the same physical journey as a real E-6 slide film (orch
 4. **Billions of crystals turning into CMY dye clouds** ([`crystals.py`](./src/physics/crystals.py))  
    `filmsim` procedurally simulates billions of microscopic silver-halide crystals across the frame, each with its own size and sensitivity. Because slide film is a reversal process, the *unexposed* crystals become overlapping **Cyan, Magenta, and Yellow dye clouds**. Tone curve, sharpness, and organic format-dependent grain all come directly from this step—and you can zoom in with `--microscope` to inspect individual sub-micron dye clouds.
 
-5. **Viewing the slide on a lightbox** ([`lightbox.py`](./src/physics/lightbox.py), [`export.py`](./src/utils/export.py))  
-   Finally, a standardized **D55 daylight lightbox** shines through the stacked CMY dye clouds using the physical Beer-Lambert law (including real dye side-absorptions), converting the finished transparency into a 16-bit TIFF and sRGB JPEG.
+5. **Scanning or viewing the slide** ([`lightbox.py`](./src/physics/lightbox.py), [`export.py`](./src/utils/export.py))  
+   Finally, a narrowband RGB film scanner (`--readout scanner`, default) or standardized **D55 daylight lightbox** (`--readout lightbox`) reads the stacked CMY dye clouds using the physical Beer-Lambert law (including real dye side-absorptions), converting the finished transparency into an ICC-profiled JPEG (or optional 16-bit TIFF via `--export`).
 
 ## Included Film Stocks
 
@@ -95,7 +95,7 @@ uv run filmsim test-target --stock all
 # Run quantitative datasheet benchmarks (add --with-target to also render the visual target)
 uv run filmsim benchmark --stock all --with-target
 
-# Develop a single RAW file (writes 16-bit TIFF + sRGB JPEG into output/)
+# Develop a single RAW file (writes ICC-profiled JPEG into output/; pass --export tiff or --export both for 16-bit TIFF)
 uv run filmsim develop samples/DSCF0001.RAF --stock provia_100f
 
 # Batch-develop every RAW in samples/ across all stocks
@@ -107,11 +107,11 @@ uv run filmsim develop samples/ --stock all
 Because `filmsim` simulates real physical parameters, a few flags let you steer the darkroom just like shooting real film:
 
 ```bash
-# General use: Create JPG Files for all RAW files in samples and all available stocks
-uv run filmsim develop samples --stock all --no-tiff  
+# General use: Create JPG files for all RAW files in samples and all available stocks
+uv run filmsim develop samples --stock all
 
 # 1. Fast test strip: compare both stocks quickly as ~2000px JPEGs before full-res export
-uv run filmsim develop samples/DSCF0001.RAF --stock all --max-dim 2000 --no-tiff
+uv run filmsim develop samples/DSCF0001.RAF --stock all --max-dim 2000
 
 # 2. Authentic golden hour, blue hour, or night-street mood (locks film to fixed 5500K daylight balance)
 uv run filmsim develop samples/sunset.RAF --stock velvia_50 --wb daylight
@@ -132,10 +132,10 @@ uv run filmsim develop samples/dusk.RAF --stock provia_100f --push +1 --agitatio
 uv run filmsim develop samples/architecture.RAF --stock provia_100f --agitation stand
 
 # 7. Archival wide-gamut Display-P3 16-bit print master (higher crystal sampling, TIFF only)
-uv run filmsim develop samples/hero.RAF --stock velvia_50 --format 645 --color-space p3 --samples 24 --no-jpg
+uv run filmsim develop samples/hero.RAF --stock velvia_50 --format 645 --color-space p3 --samples 24 --export tiff
 
-# 8. Inspect individual CMY dye clouds at a specific spot in your photo (normalized x,y in 0..1)
-uv run filmsim develop samples/DSCF0001.RAF --stock provia_100f --microscope --microscope-xy 0.5,0.4
+# 8. Inspect individual CMY dye clouds at a specific spot in your photo (normalized x,y in 0..1; implies --microscope)
+uv run filmsim develop samples/DSCF0001.RAF --stock provia_100f --microscope-xy 0.5,0.4
 ```
 
 ### `filmsim develop` Options
@@ -147,6 +147,7 @@ uv run filmsim develop samples/DSCF0001.RAF --stock provia_100f --microscope --m
 | `--ev` | `0.0` | Exposure compensation in stops (e.g., `-0.3`, `+0.5`). Essential on slide film to protect highlights or open shadows. |
 | `--push` | `0.0` | E-6 First-Developer push/pull in stops (`-1.0` to `+2.0`). Pushing (`+1`, `+2`) extends First-Dev time to lift effective speed and steepen slide contrast; pulling (`-1`) softens contrast. Also supported on `filmsim benchmark`. |
 | `--agitation` | `rotary` | E-6 First-Developer agitation regime: `rotary` (continuous lab agitation, subtle acutance), `intermittent` (hand-tank inversion), or `stand` (minimal replenishment for pronounced Mackie-line border micro-contrast with unchanged mid-gray). Also supported on `filmsim benchmark`. |
+| `--readout` | `scanner` | Stage 5 film readout model: `scanner` (narrowband RGB film scanner for deep blacks and clean whites) or `lightbox` (physical D55 viewing table). Also supported on `filmsim test-target` and `filmsim benchmark`. |
 | `--upsampler` | `arctic2026` | Stage 1 spectral upsampling LUT: `arctic2026` (`arctic2026beta04`), `athanor` (`athanor2027`), or a local `.toml` descriptor path. Built-in CC BY-SA 4.0 LUTs are fetched from [`filmsim-spectral-luts`](https://github.com/ManuelFreytag/filmsim-spectral-luts), cached locally (`FILMSIM_CACHE_DIR`), and SHA-256 verified on first use. |
 | `--wb` | `as-shot` | White balance mode: `as-shot` (uses camera WB), `daylight` (fixed 5500K emulsion balance that preserves natural warm sunset/tungsten or cool shade casts), or `auto` (grey-world). |
 | `--auto-exposure` | off | Auto-meters the frame's geometric mean to middle gray—handy when batch-developing unevenly exposed RAWs. |
@@ -154,8 +155,8 @@ uv run filmsim develop samples/DSCF0001.RAF --stock provia_100f --microscope --m
 | `--color-space` | `srgb` | Output display gamut with embedded ICC profile: `srgb` (smooth hue-preserving gamut compression) or `p3` (wide-gamut Display-P3 16-bit TIFF/JPEG). |
 | `--max-dim` | full res | Caps the long edge in pixels (e.g., `2000`) for quick preview renders before committing to a full-resolution run. |
 | `--samples` | `12` | Sub-pixel Monte Carlo rays per pixel in the Metal crystal kernel. Use `4`–`6` for fast drafts or `24`+ for ultra-clean print masters. |
-| `--microscope` / `--microscope-xy` | off / `0.5,0.5` | Also saves a 0.14 µm/px Grain Microscope PNG centered at normalized `x,y` coordinates in `0..1`. |
-| `--no-tiff` / `--no-jpg` | both on | Skip 16-bit TIFF (faster & smaller during previews) or skip JPEG (when exporting print/edit masters only). |
+| `--microscope` / `--microscope-xy` | off / `0.5,0.5` | Also saves a 0.14 µm/px Grain Microscope PNG centered at normalized `x,y` coordinates in `0..1`. Passing `--microscope-xy` automatically enables `--microscope`. |
+| `--export` | `jpg` | Developed output format: `jpg` (quality-96 4:4:4 JPEG with ICC profile), `tiff` (16-bit deflate TIFF with ICC profile), or `both`. Also supported on `filmsim test-target`. |
 | `--out` | `output` | Output directory for developed files. |
 
 ## FAQ

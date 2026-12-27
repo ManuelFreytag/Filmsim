@@ -5,7 +5,7 @@ from __future__ import annotations
 import struct
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import tifffile
@@ -26,6 +26,10 @@ if TYPE_CHECKING:
 
 # ICC v2 PCS D50 white point (distinct from ASTM/CIE D50 used in IT8.7/1 spectral targets)
 _D50_PCS_XYZ = np.array([0.96420, 1.00000, 0.82490], dtype=np.float64)
+
+ExportFormat = Literal["jpg", "tiff", "both"]
+VALID_EXPORT_FORMATS: tuple[ExportFormat, ...] = ("jpg", "tiff", "both")
+DEFAULT_EXPORT_FORMAT: ExportFormat = "jpg"
 
 
 def _pack_s15fixed16(val: float) -> bytes:
@@ -138,16 +142,19 @@ def save_developed_outputs(
     result: DevelopResult,
     output_dir: Path,
     stem: str,
-    save_tiff16: bool = True,
-    save_jpeg: bool = True,
+    export_format: ExportFormat = DEFAULT_EXPORT_FORMAT,
 ) -> list[Path]:
-    """Write color-managed 16-bit TIFF, JPEG, and optional Grain Microscope PNG with ICC tags."""
+    """Write color-managed JPEG/16-bit TIFF and optional Grain Microscope PNG with ICC tags."""
+    if export_format not in VALID_EXPORT_FORMATS:
+        valid = ", ".join(VALID_EXPORT_FORMATS)
+        raise ValueError(f"Unknown export format '{export_format}'. Choose from: {valid}")
+
     output_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
     base = f"{stem}_{result.stock.key}"
     icc_bytes = get_icc_profile_bytes(result.color_space)
 
-    if save_tiff16:
+    if export_format in ("tiff", "both"):
         tiff_path = output_dir / f"{base}.tif"
         uint16_rgb = np.round(np.clip(result.srgb_encoded, 0.0, 1.0) * 65535.0).astype(np.uint16)
         tifffile.imwrite(
@@ -159,7 +166,7 @@ def save_developed_outputs(
         )
         written.append(tiff_path)
 
-    if save_jpeg:
+    if export_format in ("jpg", "both"):
         jpg_path = output_dir / f"{base}.jpg"
         uint8_rgb = np.round(np.clip(result.srgb_encoded, 0.0, 1.0) * 255.0).astype(np.uint8)
         Image.fromarray(uint8_rgb, mode="RGB").save(

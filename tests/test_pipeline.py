@@ -205,7 +205,7 @@ def test_provia_100f_slide_contrast_and_clean_highlights() -> None:
 
 
 def test_end_to_end_synthetic_target_and_cli(tmp_path: Path) -> None:
-    """Verify full file pipeline and CLI write 16-bit TIFF, JPEG, and Grain Microscope PNG."""
+    """Verify full file pipeline writes JPEG by default and optional 16-bit TIFF when requested."""
     target = write_synthetic_target_tiff(tmp_path / "target.tif", width=360, height=240)
     scene = load_linear_scene(target)
     result = E6Pipeline.from_stock("provia_100f").develop(
@@ -217,9 +217,18 @@ def test_end_to_end_synthetic_target_and_cli(tmp_path: Path) -> None:
         ),
         input_color_space="rec2020",
     )
-    written = save_developed_outputs(result, output_dir=tmp_path / "out", stem=target.stem)
-    assert len(written) == 3
-    assert all(p.is_file() for p in written)
+    for fmt, expected_suffixes in (
+        ("jpg", {".jpg", ".png"}),
+        ("tiff", {".tif", ".png"}),
+        ("both", {".tif", ".jpg", ".png"}),
+    ):
+        written = save_developed_outputs(
+            result, output_dir=tmp_path / f"out_{fmt}", stem=target.stem, export_format=fmt
+        )
+        assert {p.suffix for p in written} == expected_suffixes
+        assert all(p.is_file() for p in written)
+    with pytest.raises(ValueError, match="Unknown export format"):
+        save_developed_outputs(result, output_dir=tmp_path / "bad", stem="x", export_format="png")  # type: ignore[arg-type]
     assert result.microscope_srgb is not None
     assert result.microscope_srgb.shape == (128, 128, 3)
     assert float(np.std(result.microscope_srgb)) > 0.015
@@ -274,8 +283,10 @@ def test_sequential_multi_stock_microscope_releases_metal_cache(tmp_path: Path) 
         ]
     )
     assert rc == 0
-    # 2 input frames x 2 stocks x 3 artifacts (.tif, .jpg, _microscope.png) = 12 files
-    assert len(list(out_dir.iterdir())) == 12
+    # 2 input frames x all bundled stocks x 2 default artifacts (.jpg, _microscope.png)
+    written_files = list(out_dir.iterdir())
+    assert len(written_files) == 2 * len(list_stock_names()) * 2
+    assert not any(p.suffix == ".tif" for p in written_files)
     assert mx.get_cache_memory() == 0
 
 
@@ -1041,3 +1052,68 @@ def test_bundled_resources_resolve_outside_repo_cwd(
     assert (bench_dir / "reference_specs.yaml").is_file()
     assert stocks_dir != tmp_path / "stocks"
     assert bench_dir != tmp_path / "benchmarks"
+
+
+def test_cli_export_microscope_xy_and_test_target_out_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify `--export`, `--microscope-xy` auto-enable, and `test-target` writing into `--out`."""
+    parser = build_parser()
+    for subcmd in (["develop", "samples/"], ["test-target"]):
+        assert parser.parse_args(subcmd).export == "jpg"
+        assert parser.parse_args([*subcmd, "--export", "tiff"]).export == "tiff"
+        assert parser.parse_args([*subcmd, "--export", "both"]).export == "both"
+        with pytest.raises(SystemExit):
+            parser.parse_args([*subcmd, "--export", "png"])
+    for removed in ("--no-tiff", "--no-jpg"):
+        with pytest.raises(SystemExit):
+            parser.parse_args(["develop", "samples/", removed])
+
+    in_tif = write_synthetic_target_tiff(tmp_path / "frame.tif", width=160, height=120)
+    out_dev = tmp_path / "out_dev"
+    rc = cli_main(
+        [
+            "develop",
+            str(in_tif),
+            "--out",
+            str(out_dev),
+            "--stock",
+            "provia_100f",
+            "--samples",
+            "2",
+            "--export",
+            "tiff",
+            "--microscope-xy",
+            "0.3,0.4",
+        ]
+    )
+    assert rc == 0
+    assert sorted(p.name for p in out_dev.iterdir()) == [
+        "frame_provia_100f.tif",
+        "frame_provia_100f_microscope.png",
+    ]
+
+    monkeypatch.chdir(tmp_path)
+    out_tt = tmp_path / "out_tt"
+    rc = cli_main(
+        [
+            "test-target",
+            "--out",
+            str(out_tt),
+            "--stock",
+            "provia_100f",
+            "--width",
+            "160",
+            "--height",
+            "120",
+            "--samples",
+            "2",
+        ]
+    )
+    assert rc == 0
+    assert not (tmp_path / "samples").exists()
+    assert sorted(p.name for p in out_tt.iterdir()) == [
+        "synthetic_test_target.tif",
+        "synthetic_test_target_provia_100f.jpg",
+        "synthetic_test_target_provia_100f_microscope_triptych.png",
+    ]

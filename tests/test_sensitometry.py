@@ -649,7 +649,6 @@ def test_benchmark_cli_with_target_writes_visual_artifacts_in_out_dir(tmp_path: 
         "sensitometry_hd_curves.svg",
         "sensitometry_mtf_curves.svg",
         "synthetic_test_target.tif",
-        "synthetic_test_target_provia_100f.tif",
         "synthetic_test_target_provia_100f.jpg",
         "synthetic_test_target_provia_100f_microscope_triptych.png",
     )
@@ -657,6 +656,7 @@ def test_benchmark_cli_with_target_writes_visual_artifacts_in_out_dir(tmp_path: 
         artifact = tmp_path / name
         assert artifact.is_file(), f"Missing benchmark artifact: {name}"
         assert artifact.stat().st_size > 200
+    assert not (tmp_path / "synthetic_test_target_provia_100f.tif").exists()
 
     triptych_path = tmp_path / "synthetic_test_target_provia_100f_microscope_triptych.png"
     with Image.open(triptych_path) as img:

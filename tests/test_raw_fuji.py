@@ -375,12 +375,19 @@ def test_raw_sips_fallback_warns_only_on_libraw_errors(tmp_path: Path) -> None:
 
 
 def test_cli_rejects_non_positive_samples() -> None:
-    """Verify `--samples <= 0` is rejected on both `develop` and `test-target`."""
+    """Verify `--samples`, `--max-dim`, `--width`, and `--height` reject `<= 0`."""
     parser = build_parser()
-    for cmd in (["develop", "samples/"], ["test-target"]):
+    cases = (
+        (["develop", "samples/"], "--samples"),
+        (["develop", "samples/"], "--max-dim"),
+        (["test-target"], "--samples"),
+        (["test-target"], "--width"),
+        (["test-target"], "--height"),
+    )
+    for cmd, flag in cases:
         for bad in ("0", "-2"):
             with pytest.raises(SystemExit):
-                parser.parse_args([*cmd, "--samples", bad])
+                parser.parse_args([*cmd, flag, bad])
 
 
 def test_big_endian_short2_inline_decoding() -> None:

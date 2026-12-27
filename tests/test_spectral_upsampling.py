@@ -498,7 +498,9 @@ def test_display_p3_icc_profile_and_wide_gamut_export(tmp_path: Path) -> None:
         config=DevelopConfig(samples_per_pixel=4, color_space="p3"),
         input_color_space="rec2020",
     )
-    written = save_developed_outputs(p3_res, output_dir=tmp_path / "out", stem=in_tif.stem)
+    written = save_developed_outputs(
+        p3_res, output_dir=tmp_path / "out", stem=in_tif.stem, export_format="both"
+    )
     tif_out = next(p for p in written if p.suffix == ".tif")
     jpg_out = next(p for p in written if p.suffix == ".jpg")
 
