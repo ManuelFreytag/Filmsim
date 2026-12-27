@@ -108,7 +108,7 @@ def test_iso53_spectral_densitometry_modes_and_invariants() -> None:
     assert np.all(d_status[1] > d_status[0])
     assert np.all(d_status[2] > d_status[1])
 
-    net_dmax = stock.d_max_target - float(np.mean(stock.d_min_rgb))
+    net_dmax = stock.net_dmax
     cmy_dmax = np.full((1, 3), net_dmax, dtype=np.float32)
     dmax_status_a = float(np.mean(densitometer.status_density(cmy_dmax, status="status_a")[0]))
     dmax_visual = float(densitometer.visual_density(cmy_dmax)[0])

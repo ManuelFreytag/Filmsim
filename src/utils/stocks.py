@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import math
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Any, Literal
 import yaml
 
 DEFAULT_SPECTRAL_WAVELENGTHS_NM: tuple[float, ...] = tuple(float(wl) for wl in range(380, 740, 10))
+_D_MIN_ANCHOR_WAVELENGTHS_NM: tuple[float, float, float] = (630.0, 530.0, 440.0)
 
 DensitometryMode = Literal["status_a", "status_m", "visual"]
 VALID_DENSITOMETRY_MODES: tuple[DensitometryMode, ...] = ("status_a", "status_m", "visual")
@@ -32,37 +34,18 @@ FILM_FORMATS_MM: dict[str, tuple[float, float]] = {
 
 @dataclass(frozen=True)
 class SensitivityBand:
-    """Layer spectral sensitivity from digitized datasheet tables or Gaussian fallback."""
+    """Tabulated layer spectral sensitivity curve from manufacturer datasheets."""
 
-    peak_nm: float = 0.0
-    sigma_short_nm: float = 1.0
-    sigma_long_nm: float = 1.0
-    secondary_peak_nm: float = 0.0
-    secondary_sigma_nm: float = 1.0
-    secondary_weight: float = 0.0
-    wavelengths_nm: tuple[float, ...] | None = None
-    log10_sensitivity: tuple[float, ...] | None = None
-
-
-@dataclass(frozen=True)
-class SideAbsorption:
-    """Secondary unwanted spectral absorption lobe of a chromogenic image dye."""
-
-    peak_nm: float
-    sigma_nm: float
-    weight: float
+    wavelengths_nm: tuple[float, ...]
+    log10_sensitivity: tuple[float, ...]
 
 
 @dataclass(frozen=True)
 class DyeProfile:
-    """Chromogenic CMY dye density from digitized datasheet tables or Gaussian fallback."""
+    """Tabulated chromogenic CMY dye absorption curve from manufacturer datasheets."""
 
-    peak_nm: float = 0.0
-    sigma_short_nm: float = 1.0
-    sigma_long_nm: float = 1.0
-    side_absorptions: tuple[SideAbsorption, ...] = ()
-    wavelengths_nm: tuple[float, ...] | None = None
-    optical_density: tuple[float, ...] | None = None
+    wavelengths_nm: tuple[float, ...]
+    optical_density: tuple[float, ...]
 
 
 @dataclass(frozen=True)
@@ -137,6 +120,18 @@ class DyeSpaceReferenceSpec:
     illuminant: str = "D50"
 
 
+def _interp_1d(x: float, xs: tuple[float, ...], ys: tuple[float, ...]) -> float:
+    """Linearly interpolate a strictly increasing 1D table with endpoint clamping."""
+    if x <= xs[0]:
+        return ys[0]
+    if x >= xs[-1]:
+        return ys[-1]
+    hi = bisect.bisect_right(xs, x)
+    lo = hi - 1
+    alpha = (x - xs[lo]) / (xs[hi] - xs[lo])
+    return ys[lo] + alpha * (ys[hi] - ys[lo])
+
+
 @dataclass(frozen=True)
 class FilmStock:
     """Complete physical datasheet specification for a photographic film stock."""
@@ -151,22 +146,32 @@ class FilmStock:
     description: str
     sensitivity_rgb: tuple[SensitivityBand, SensitivityBand, SensitivityBand]
     dyes_cmy: tuple[DyeProfile, DyeProfile, DyeProfile]
-    d_min_rgb: tuple[float, float, float]
+    d_min_wavelengths_nm: tuple[float, ...]
+    d_min_spectrum: tuple[float, ...]
     d_max_target: float
     optics: OpticsSpec
     chemistry: ChemistrySpec
     crystals: CrystalSpec
     illuminant: str
     viewing_flare: float
-    d_min_wavelengths_nm: tuple[float, ...] | None = None
-    d_min_spectrum: tuple[float, ...] | None = None
     characteristic_curves: CharacteristicCurvesSpec | None = None
     dye_space_reference: DyeSpaceReferenceSpec | None = None
 
     @property
+    def mean_d_min(self) -> float:
+        """Return mean base+fog optical density at R/G/B filter peaks (630, 530, 440 nm)."""
+        return (
+            sum(
+                _interp_1d(wl, self.d_min_wavelengths_nm, self.d_min_spectrum)
+                for wl in _D_MIN_ANCHOR_WAVELENGTHS_NM
+            )
+            / 3.0
+        )
+
+    @property
     def net_dmax(self) -> float:
-        """Return net peak dye density (`d_max_target - mean(d_min_rgb)`), floored at 1.5 OD."""
-        return max(self.d_max_target - sum(self.d_min_rgb) / 3.0, 1.5)
+        """Return net peak dye density (`d_max_target - mean_d_min`), floored at 1.5 OD."""
+        return max(self.d_max_target - self.mean_d_min, 1.5)
 
 
 def default_stocks_dir() -> Path:
@@ -234,32 +239,15 @@ def _parse_sensitivity(
     label: str,
     default_wavelengths: list[Any] | None = None,
 ) -> SensitivityBand:
-    """Build a SensitivityBand from tabulated log10 sensitivity and/or Gaussian parameters."""
-    tab_wl: tuple[float, ...] | None = None
-    tab_log_sens: tuple[float, ...] | None = None
-    if raw.get("log10_sensitivity") is not None:
-        tab_wl, tab_log_sens = _parse_tabulated_curve(
-            raw["log10_sensitivity"],
-            raw.get("wavelengths_nm", default_wavelengths),
-            label=f"spectral_sensitivity.{label}",
-        )
-
-    has_gaussian = "peak_nm" in raw
-    if tab_log_sens is None and not has_gaussian:
-        raise ValueError(
-            f"spectral_sensitivity.{label} requires either 'log10_sensitivity' or Gaussian params"
-        )
-
-    return SensitivityBand(
-        peak_nm=float(raw["peak_nm"]) if has_gaussian else 0.0,
-        sigma_short_nm=float(raw["sigma_short_nm"]) if has_gaussian else 1.0,
-        sigma_long_nm=float(raw["sigma_long_nm"]) if has_gaussian else 1.0,
-        secondary_peak_nm=float(raw["secondary_peak_nm"]) if has_gaussian else 0.0,
-        secondary_sigma_nm=float(raw["secondary_sigma_nm"]) if has_gaussian else 1.0,
-        secondary_weight=float(raw["secondary_weight"]) if has_gaussian else 0.0,
-        wavelengths_nm=tab_wl,
-        log10_sensitivity=tab_log_sens,
+    """Build a SensitivityBand from tabulated datasheet log10 sensitivity values."""
+    if raw.get("log10_sensitivity") is None:
+        raise ValueError(f"spectral_sensitivity.{label} requires tabulated 'log10_sensitivity'")
+    tab_wl, tab_log_sens = _parse_tabulated_curve(
+        raw["log10_sensitivity"],
+        raw.get("wavelengths_nm", default_wavelengths),
+        label=f"spectral_sensitivity.{label}",
     )
+    return SensitivityBand(wavelengths_nm=tab_wl, log10_sensitivity=tab_log_sens)
 
 
 def _parse_dye(
@@ -268,40 +256,17 @@ def _parse_dye(
     label: str,
     default_wavelengths: list[Any] | None = None,
 ) -> DyeProfile:
-    """Build a DyeProfile from tabulated optical density and/or Gaussian coupler parameters."""
-    tab_wl: tuple[float, ...] | None = None
-    tab_od: tuple[float, ...] | None = None
-    if raw.get("optical_density") is not None:
-        tab_wl, tab_od = _parse_tabulated_curve(
-            raw["optical_density"],
-            raw.get("wavelengths_nm", default_wavelengths),
-            label=f"spectral_dyes.{label}",
-            non_negative=True,
-            require_positive_peak=True,
-        )
-
-    has_gaussian = "peak_nm" in raw
-    if tab_od is None and not has_gaussian:
-        raise ValueError(
-            f"spectral_dyes.{label} requires either 'optical_density' or Gaussian params"
-        )
-
-    sides = tuple(
-        SideAbsorption(
-            peak_nm=float(item["peak_nm"]),
-            sigma_nm=float(item["sigma_nm"]),
-            weight=float(item["weight"]),
-        )
-        for item in raw.get("side_absorptions", [])
+    """Build a DyeProfile from tabulated datasheet optical density values."""
+    if raw.get("optical_density") is None:
+        raise ValueError(f"spectral_dyes.{label} requires tabulated 'optical_density'")
+    tab_wl, tab_od = _parse_tabulated_curve(
+        raw["optical_density"],
+        raw.get("wavelengths_nm", default_wavelengths),
+        label=f"spectral_dyes.{label}",
+        non_negative=True,
+        require_positive_peak=True,
     )
-    return DyeProfile(
-        peak_nm=float(raw["peak_nm"]) if has_gaussian else 0.0,
-        sigma_short_nm=float(raw["sigma_short_nm"]) if has_gaussian else 1.0,
-        sigma_long_nm=float(raw["sigma_long_nm"]) if has_gaussian else 1.0,
-        side_absorptions=sides,
-        wavelengths_nm=tab_wl,
-        optical_density=tab_od,
-    )
+    return DyeProfile(wavelengths_nm=tab_wl, optical_density=tab_od)
 
 
 def _parse_characteristic_curves(raw: dict[str, Any]) -> CharacteristicCurvesSpec:
@@ -402,15 +367,14 @@ def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> Film
 
     sens_wl = sens.get("wavelengths_nm")
     dyes_wl = dyes.get("wavelengths_nm")
-    d_min_wl: tuple[float, ...] | None = None
-    d_min_spec: tuple[float, ...] | None = None
-    if dyes.get("d_min_spectrum") is not None:
-        d_min_wl, d_min_spec = _parse_tabulated_curve(
-            dyes["d_min_spectrum"],
-            dyes.get("d_min_wavelengths_nm", dyes_wl),
-            label="spectral_dyes.d_min_spectrum",
-            non_negative=True,
-        )
+    if dyes.get("d_min_spectrum") is None:
+        raise ValueError("spectral_dyes requires tabulated 'd_min_spectrum'")
+    d_min_wl, d_min_spec = _parse_tabulated_curve(
+        dyes["d_min_spectrum"],
+        dyes.get("d_min_wavelengths_nm", dyes_wl),
+        label="spectral_dyes.d_min_spectrum",
+        non_negative=True,
+    )
 
     char_curves = (
         _parse_characteristic_curves(data["characteristic_curves"])
@@ -442,11 +406,8 @@ def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> Film
             _parse_dye(dyes["magenta"], label="magenta", default_wavelengths=dyes_wl),
             _parse_dye(dyes["yellow"], label="yellow", default_wavelengths=dyes_wl),
         ),
-        d_min_rgb=(
-            float(dyes["d_min_rgb_approx"][0]),
-            float(dyes["d_min_rgb_approx"][1]),
-            float(dyes["d_min_rgb_approx"][2]),
-        ),
+        d_min_wavelengths_nm=d_min_wl,
+        d_min_spectrum=d_min_spec,
         d_max_target=float(dyes["d_max_target"]),
         optics=OpticsSpec(
             mtf_sigma_um=(
@@ -476,8 +437,6 @@ def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> Film
         ),
         illuminant=str(light["illuminant"]),
         viewing_flare=float(light["viewing_flare"]),
-        d_min_wavelengths_nm=d_min_wl,
-        d_min_spectrum=d_min_spec,
         characteristic_curves=char_curves,
         dye_space_reference=dye_space_ref,
     )

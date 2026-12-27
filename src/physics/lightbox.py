@@ -18,7 +18,6 @@ from src.physics.spectral import (
     WAVELENGTHS_NM,
     XYZ_D65_TO_DISPLAY_P3,
     XYZ_D65_TO_SRGB,
-    _asymmetric_gaussian,
     _cie_cmfs_and_illuminant,
 )
 from src.utils.colorimetry import (
@@ -206,51 +205,20 @@ class LightboxTables:
 
 
 def build_dye_curve(dye: DyeProfile, wavelengths_nm: np.ndarray = WAVELENGTHS_NM) -> np.ndarray:
-    """Construct a chromogenic dye's peak-normalized spectral density curve epsilon(lambda).
-
-    Uses digitized datasheet `optical_density` tables when provided and falls back to the
-    asymmetric Gaussian + side-absorption lobe parameterization otherwise.
-    """
-    if dye.optical_density is not None:
-        src_wl = (
-            np.asarray(dye.wavelengths_nm, dtype=np.float64)
-            if dye.wavelengths_nm is not None
-            else WAVELENGTHS_NM
-        )
-        od_vals = np.asarray(dye.optical_density, dtype=np.float64)
-        curve = np.maximum(np.interp(wavelengths_nm, src_wl, od_vals), 0.0)
-        return curve / np.max(curve)
-
-    curve = _asymmetric_gaussian(wavelengths_nm, dye.peak_nm, dye.sigma_short_nm, dye.sigma_long_nm)
-    for side in dye.side_absorptions:
-        curve = curve + side.weight * np.exp(
-            -0.5 * ((wavelengths_nm - side.peak_nm) / side.sigma_nm) ** 2
-        )
+    """Construct a chromogenic dye's peak-normalized spectral density curve epsilon(lambda)."""
+    src_wl = np.asarray(dye.wavelengths_nm, dtype=np.float64)
+    od_vals = np.asarray(dye.optical_density, dtype=np.float64)
+    curve = np.maximum(np.interp(wavelengths_nm, src_wl, od_vals), 0.0)
     return curve / np.max(curve)
 
 
 def build_d_min_spectrum(
     stock: FilmStock, wavelengths_nm: np.ndarray = WAVELENGTHS_NM
 ) -> np.ndarray:
-    """Construct the base+fog minimum optical density spectrum D_min(lambda) across 380-730 nm.
-
-    Uses the tabulated `stock.d_min_spectrum` when present and falls back to piecewise-linear
-    R/G/B interpolation of `stock.d_min_rgb`.
-    """
-    if stock.d_min_spectrum is not None:
-        src_wl = (
-            np.asarray(stock.d_min_wavelengths_nm, dtype=np.float64)
-            if stock.d_min_wavelengths_nm is not None
-            else WAVELENGTHS_NM
-        )
-        d_min_vals = np.asarray(stock.d_min_spectrum, dtype=np.float64)
-        return np.maximum(np.interp(wavelengths_nm, src_wl, d_min_vals), 0.0)
-
-    d_min_r, d_min_g, d_min_b = stock.d_min_rgb
-    weight_b = np.clip((500.0 - wavelengths_nm) / 80.0, 0.0, 1.0)
-    weight_r = np.clip((wavelengths_nm - 580.0) / 80.0, 0.0, 1.0)
-    weight_g = np.clip(1.0 - weight_b - weight_r, 0.0, 1.0)
-    return weight_r * d_min_r + weight_g * d_min_g + weight_b * d_min_b
+    """Construct the base+fog minimum optical density spectrum D_min(lambda) across 380-730 nm."""
+    src_wl = np.asarray(stock.d_min_wavelengths_nm, dtype=np.float64)
+    d_min_vals = np.asarray(stock.d_min_spectrum, dtype=np.float64)
+    return np.maximum(np.interp(wavelengths_nm, src_wl, d_min_vals), 0.0)
 
 
 def _calibrate_neutral_dye_weights(

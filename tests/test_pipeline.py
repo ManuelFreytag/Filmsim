@@ -662,7 +662,7 @@ def test_crystals_density_and_neutral_invariance_across_scales_and_samples() -> 
         pipeline = E6Pipeline.from_stock(stock_key)
         stock = pipeline.stock
         cal = pipeline.calibrated_crystals
-        target_dmax = stock.d_max_target - float(np.mean(stock.d_min_rgb))
+        target_dmax = stock.net_dmax
         target_mid = stock.crystals.midgray_density_target
 
         for label, pitch_um, spp, sz in macro_configs:

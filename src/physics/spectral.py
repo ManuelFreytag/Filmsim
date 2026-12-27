@@ -82,37 +82,12 @@ class SpectralTables:
         return self.cat_d65_to_scene @ base
 
 
-def _asymmetric_gaussian(
-    wl: np.ndarray, peak_nm: float, sigma_short_nm: float, sigma_long_nm: float
-) -> np.ndarray:
-    """Evaluate a smooth two-sided Gaussian spectral lobe at wavelengths `wl`."""
-    sigma = np.where(wl <= peak_nm, sigma_short_nm, sigma_long_nm)
-    return np.exp(-0.5 * ((wl - peak_nm) / sigma) ** 2)
-
-
 def build_sensitivity_curve(band: SensitivityBand, wl: np.ndarray = WAVELENGTHS_NM) -> np.ndarray:
-    """Construct a layer's normalized spectral sensitivity curve S(lambda) across 380-730 nm.
-
-    Uses digitized datasheet `log10_sensitivity` tables when provided (interpolating in log10
-    space so steep spectral cutoffs remain exponential) and falls back to the dual-asymmetric
-    Gaussian parameterization otherwise.
-    """
-    if band.log10_sensitivity is not None:
-        src_wl = (
-            np.asarray(band.wavelengths_nm, dtype=np.float64)
-            if band.wavelengths_nm is not None
-            else WAVELENGTHS_NM
-        )
-        log_vals = np.asarray(band.log10_sensitivity, dtype=np.float64)
-        log_interp = np.interp(wl, src_wl, log_vals)
-        return np.power(10.0, log_interp - np.max(log_interp))
-
-    primary = _asymmetric_gaussian(wl, band.peak_nm, band.sigma_short_nm, band.sigma_long_nm)
-    secondary = band.secondary_weight * np.exp(
-        -0.5 * ((wl - band.secondary_peak_nm) / band.secondary_sigma_nm) ** 2
-    )
-    curve = primary + secondary
-    return curve / np.max(curve)
+    """Construct a layer's normalized spectral sensitivity curve S(lambda) across 380-730 nm."""
+    src_wl = np.asarray(band.wavelengths_nm, dtype=np.float64)
+    log_vals = np.asarray(band.log10_sensitivity, dtype=np.float64)
+    log_interp = np.interp(wl, src_wl, log_vals)
+    return np.power(10.0, log_interp - np.max(log_interp))
 
 
 def _cie_cmfs_and_illuminant(illuminant_name: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

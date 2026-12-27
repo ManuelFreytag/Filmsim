@@ -413,7 +413,7 @@ def fit_stock_sublayers_to_datasheet(
     d_ds = np.column_stack([np.asarray(ch, dtype=np.float64) for ch in cc.density_rgb])
     active_mask = (d_ds >= 0.30) & (d_ds <= 3.00)
     dmax_ref = np.max(d_ds, axis=0)
-    mean_dmin = float(np.mean(stock.d_min_rgb))
+    mean_dmin = stock.mean_d_min
 
     slow0, med0, fast0 = stock.crystals.sublayers
     x0 = np.array(

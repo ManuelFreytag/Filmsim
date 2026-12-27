@@ -6,13 +6,13 @@ import io
 import math
 import time
 import warnings
-from dataclasses import replace
 from pathlib import Path
 
 import mlx.core as mx
 import numpy as np
 import pytest
 import tifffile
+import yaml
 from PIL import Image, ImageCms
 
 with warnings.catch_warnings():
@@ -52,9 +52,8 @@ from src.utils.export import (
 from src.utils.raw_loader import load_linear_scene
 from src.utils.stocks import (
     DEFAULT_SPECTRAL_WAVELENGTHS_NM,
-    DyeProfile,
-    SensitivityBand,
     _parse_tabulated_curve,
+    default_stocks_dir,
     load_stock,
 )
 from tests.helpers import gamut_map_linear_rgb_cpu, upsample_xyz_to_spectra
@@ -238,56 +237,33 @@ def test_tabulated_36band_datasheet_curves_load_and_validate() -> None:
         )
 
 
-def test_gaussian_fallback_remains_backwards_compatible() -> None:
-    """Verify stocks lacking tabulated arrays fall back cleanly to Gaussian parameterization."""
-    provia_tab = load_stock("provia_100f")
-    provia_gauss = replace(
-        provia_tab,
-        sensitivity_rgb=tuple(
-            SensitivityBand(
-                peak_nm=b.peak_nm,
-                sigma_short_nm=b.sigma_short_nm,
-                sigma_long_nm=b.sigma_long_nm,
-                secondary_peak_nm=b.secondary_peak_nm,
-                secondary_sigma_nm=b.secondary_sigma_nm,
-                secondary_weight=b.secondary_weight,
-            )
-            for b in provia_tab.sensitivity_rgb
-        ),
-        dyes_cmy=tuple(
-            DyeProfile(
-                peak_nm=d.peak_nm,
-                sigma_short_nm=d.sigma_short_nm,
-                sigma_long_nm=d.sigma_long_nm,
-                side_absorptions=d.side_absorptions,
-            )
-            for d in provia_tab.dyes_cmy
-        ),
-        d_min_wavelengths_nm=None,
-        d_min_spectrum=None,
-    )
+def test_missing_tabulated_curves_raise_value_error(tmp_path: Path) -> None:
+    """Verify stocks missing required tabulated sensitivity, dye, or d_min curves fail loudly."""
+    base_data = yaml.safe_load((default_stocks_dir() / "provia_100f.yaml").read_text("utf-8"))
 
-    tab_tables = build_spectral_tables(provia_tab)
-    gauss_tables = build_spectral_tables(provia_gauss)
-    tab_lightbox = build_lightbox_tables(provia_tab, lut_size=17)
-    gauss_lightbox = build_lightbox_tables(provia_gauss, lut_size=17)
+    # Missing log10_sensitivity
+    no_sens = yaml.safe_load(yaml.safe_dump(base_data))
+    del no_sens["spectral_sensitivity"]["red"]["log10_sensitivity"]
+    p_sens = tmp_path / "no_sens.yaml"
+    p_sens.write_text(yaml.safe_dump(no_sens), encoding="utf-8")
+    with pytest.raises(ValueError, match="log10_sensitivity"):
+        load_stock(p_sens)
 
-    assert tab_tables.sensitivity_curves_rgb.shape == (3, 36)
-    assert gauss_tables.sensitivity_curves_rgb.shape == (3, 36)
-    assert gauss_lightbox.dye_extinction_cmy.shape == (3, 36)
-    assert gauss_lightbox.d_min_spectrum.shape == (36,)
+    # Missing optical_density
+    no_dye = yaml.safe_load(yaml.safe_dump(base_data))
+    del no_dye["spectral_dyes"]["cyan"]["optical_density"]
+    p_dye = tmp_path / "no_dye.yaml"
+    p_dye.write_text(yaml.safe_dump(no_dye), encoding="utf-8")
+    with pytest.raises(ValueError, match="optical_density"):
+        load_stock(p_dye)
 
-    # Confirm tabulated datasheet curves are active and flatten the visible neutral dye sum
-    assert (
-        float(np.max(np.abs(tab_lightbox.dye_extinction_cmy - gauss_lightbox.dye_extinction_cmy)))
-        > 0.2
-    )
-    vis_band = (WAVELENGTHS_NM >= 420.0) & (WAVELENGTHS_NM <= 660.0)
-    tab_net_dmax = provia_tab.d_max_target - float(np.mean(provia_tab.d_min_rgb))
-    tab_unit_sum = np.sum(tab_lightbox.dye_extinction_cmy, axis=0) / tab_net_dmax
-    gauss_unit_sum = np.sum(gauss_lightbox.dye_extinction_cmy, axis=0) / tab_net_dmax
-    assert float(np.std(tab_unit_sum[vis_band])) < 0.12
-    assert float(np.std(tab_unit_sum[vis_band])) < 0.35 * float(np.std(gauss_unit_sum[vis_band]))
+    # Missing d_min_spectrum
+    no_dmin = yaml.safe_load(yaml.safe_dump(base_data))
+    del no_dmin["spectral_dyes"]["d_min_spectrum"]
+    p_dmin = tmp_path / "no_dmin.yaml"
+    p_dmin.write_text(yaml.safe_dump(no_dmin), encoding="utf-8")
+    with pytest.raises(ValueError, match="d_min_spectrum"):
+        load_stock(p_dmin)
 
 
 def test_tabulated_neutral_coupler_balancing_and_provia_vs_velvia_separation() -> None:
@@ -313,6 +289,10 @@ def test_tabulated_neutral_coupler_balancing_and_provia_vs_velvia_separation() -
         # With real broad overlapping Fujichrome dyes, visual D_max closely matches d_max_target
         vis_dmax = float(dens.visual_density(np.array([[dens.net_dmax] * 3], dtype=np.float32))[0])
         assert abs(vis_dmax - stock.d_max_target) < 0.12
+
+        # Real tabulated dye sum remains spectrally flat across the visible band
+        vis_band = (WAVELENGTHS_NM >= 420.0) & (WAVELENGTHS_NM <= 660.0)
+        assert float(np.std(unit_dye_od[vis_band])) < 0.12
 
     # Measured Fujifilm AF3-0221E2 vs AF3-036E physical spectral separation:
     # 1. Velvia 50 has lower R*G cross-overlap and a deeper 580-610 nm green-red spectral notch

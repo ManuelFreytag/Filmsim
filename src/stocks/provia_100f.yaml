@@ -11,8 +11,7 @@ description: >-
   deep Dmax~3.35 (Status A) shadows.
 
 # Spectral sensitivity curves (380-730 nm @ 10 nm, 36 bands)
-# Digitized directly from Fujifilm AF3-036E Section 19 (log10 sensitivity at D=1.0 above D_min);
-# Gaussian parameters retained as backwards-compatible fallback metadata.
+# Digitized directly from Fujifilm AF3-036E Section 19 (log10 sensitivity at D=1.0 above D_min).
 spectral_sensitivity:
   wavelengths_nm: [
     380, 390, 400, 410, 420, 430, 440, 450, 460,
@@ -21,12 +20,6 @@ spectral_sensitivity:
     650, 660, 670, 680, 690, 700, 710, 720, 730
   ]
   blue:
-    peak_nm: 445.0
-    sigma_short_nm: 28.0
-    sigma_long_nm: 22.0
-    secondary_peak_nm: 415.0
-    secondary_sigma_nm: 16.0
-    secondary_weight: 0.35
     log10_sensitivity: [
       -1.515, -0.661, 0.220, 0.847, 0.946, 0.957, 0.988, 1.070, 1.074,
       0.898, 0.492, -0.069, -0.631, -1.124, -1.653, -2.182, -2.711, -3.240,
@@ -34,12 +27,6 @@ spectral_sensitivity:
       -8.531, -9.060, -9.589, -10.119, -10.648, -11.177, -11.706, -12.235, -12.764
     ]
   green:
-    peak_nm: 545.0
-    sigma_short_nm: 26.0
-    sigma_long_nm: 19.0
-    secondary_peak_nm: 512.0
-    secondary_sigma_nm: 18.0
-    secondary_weight: 0.28
     log10_sensitivity: [
       -4.397, -3.997, -3.597, -3.197, -2.797, -2.397, -1.997, -1.597, -1.197,
       -0.797, -0.488, -0.161, 0.138, 0.346, 0.536, 0.689, 0.805, 0.794,
@@ -47,12 +34,6 @@ spectral_sensitivity:
       -5.660, -6.637, -7.613, -8.590, -9.566, -10.543, -11.520, -12.496, -13.473
     ]
   red:
-    peak_nm: 636.0
-    sigma_short_nm: 25.0
-    sigma_long_nm: 16.0
-    secondary_peak_nm: 598.0
-    secondary_sigma_nm: 20.0
-    secondary_weight: 0.25
     log10_sensitivity: [
       -8.181, -7.781, -7.381, -6.981, -6.581, -6.181, -5.781, -5.381, -4.981,
       -4.581, -4.181, -3.781, -3.381, -2.981, -2.581, -2.181, -1.781, -1.381,
@@ -70,7 +51,6 @@ spectral_dyes:
     560, 570, 580, 590, 600, 610, 620, 630, 640,
     650, 660, 670, 680, 690, 700, 710, 720, 730
   ]
-  d_min_rgb_approx: [0.105, 0.112, 0.128] # Status A R/G/B base+fog anchor (AF3-036E Sec. 18)
   d_min_spectrum: [
     0.420, 0.280, 0.185, 0.148, 0.136, 0.131, 0.128, 0.126, 0.123,
     0.120, 0.118, 0.116, 0.115, 0.114, 0.113, 0.112, 0.112, 0.111,
@@ -79,10 +59,6 @@ spectral_dyes:
   ]
   d_max_target: 3.27
   yellow:
-    peak_nm: 446.0
-    sigma_short_nm: 30.0
-    sigma_long_nm: 26.0
-    side_absorptions: []
     optical_density: [
       0.343, 0.429, 0.553, 0.700, 0.843, 0.945, 1.000, 0.990, 0.916,
       0.777, 0.609, 0.439, 0.303, 0.199, 0.125, 0.079, 0.054, 0.043,
@@ -90,11 +66,6 @@ spectral_dyes:
       0.031, 0.028, 0.023, 0.017, 0.013, 0.011, 0.010, 0.010, 0.010
     ]
   magenta:
-    peak_nm: 546.0
-    sigma_short_nm: 24.0
-    sigma_long_nm: 22.0
-    side_absorptions:
-      - { peak_nm: 442.0, sigma_nm: 28.0, weight: 0.13 }
     optical_density: [
       0.155, 0.161, 0.170, 0.184, 0.204, 0.218, 0.216, 0.207, 0.224,
       0.272, 0.350, 0.457, 0.590, 0.724, 0.859, 0.958, 1.000, 0.983,
@@ -102,12 +73,6 @@ spectral_dyes:
       0.088, 0.069, 0.054, 0.042, 0.035, 0.030, 0.026, 0.024, 0.022
     ]
   cyan:
-    peak_nm: 656.0
-    sigma_short_nm: 34.0
-    sigma_long_nm: 28.0
-    side_absorptions:
-      - { peak_nm: 545.0, sigma_nm: 35.0, weight: 0.08 }
-      - { peak_nm: 445.0, sigma_nm: 32.0, weight: 0.05 }
     optical_density: [
       0.323, 0.283, 0.245, 0.219, 0.199, 0.180, 0.163, 0.147, 0.134,
       0.122, 0.112, 0.108, 0.110, 0.119, 0.135, 0.162, 0.205, 0.253,
