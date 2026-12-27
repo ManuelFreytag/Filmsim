@@ -59,6 +59,23 @@ def measure_darkroom_matrix(
     calibrated = pipeline.calibrated_crystals
     scanner_lb = pipeline.get_lightbox_tables("scanner")
 
+    def _measure_hd(push: float, agitation: AgitationMode) -> HDCharacteristicResult:
+        """Run an H&D curve sweep for one push/agitation pair using the active preset."""
+        return measure_hd_curve(
+            stock,
+            tables,
+            scanner_lb,
+            calibrated,
+            n_steps=preset.hd_n_steps,
+            log10_h_min=preset.hd_log10_h_min,
+            log10_h_max=preset.hd_log10_h_max,
+            patch_px=preset.hd_patch_px,
+            samples_per_pixel=preset.hd_samples_per_pixel,
+            seed=seed,
+            push_stops=push,
+            agitation=agitation,
+        )
+
     # 1. Push/Pull sweep at rotary agitation
     hd_by_push: dict[float, HDCharacteristicResult] = {}
     for push in DARKROOM_PUSH_STOPS:
@@ -69,20 +86,7 @@ def measure_darkroom_matrix(
         ):
             hd_by_push[push] = base_report.hd
         else:
-            hd_by_push[push] = measure_hd_curve(
-                stock,
-                tables,
-                scanner_lb,
-                calibrated,
-                n_steps=preset.hd_n_steps,
-                log10_h_min=preset.hd_log10_h_min,
-                log10_h_max=preset.hd_log10_h_max,
-                patch_px=preset.hd_patch_px,
-                samples_per_pixel=preset.hd_samples_per_pixel,
-                seed=seed,
-                push_stops=push,
-                agitation="rotary",
-            )
+            hd_by_push[push] = _measure_hd(push, "rotary")
 
     nom_exp_d1 = hd_by_push[0.0].exposure_at_net_d1
     push_points = tuple(
@@ -116,23 +120,7 @@ def measure_darkroom_matrix(
             sc_mode = base_report.spatial_chemistry
             assert sc_mode is not None
         else:
-            if mode == "rotary":
-                hd_mode = hd_by_push[0.0]
-            else:
-                hd_mode = measure_hd_curve(
-                    stock,
-                    tables,
-                    scanner_lb,
-                    calibrated,
-                    n_steps=preset.hd_n_steps,
-                    log10_h_min=preset.hd_log10_h_min,
-                    log10_h_max=preset.hd_log10_h_max,
-                    patch_px=preset.hd_patch_px,
-                    samples_per_pixel=preset.hd_samples_per_pixel,
-                    seed=seed,
-                    push_stops=0.0,
-                    agitation=mode,
-                )
+            hd_mode = hd_by_push[0.0] if mode == "rotary" else _measure_hd(0.0, mode)
             mtf_mode = measure_slanted_edge_mtf(
                 stock,
                 tables,

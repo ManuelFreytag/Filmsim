@@ -148,13 +148,12 @@ def _cmd_develop(args: argparse.Namespace) -> int:
             max_dimension=args.max_dim,
             honor_fuji_dr=honor_fuji_dr,
         )
-        dr_note = ""
+        dr_label = ""
         if scene.fuji_metadata and scene.fuji_metadata.is_fujifilm:
             dr_pct = scene.fuji_metadata.effective_dr_percent
+            dr_label = f"DR{dr_pct}"
             if scene.fuji_dr_ev_applied > 0.0:
-                dr_note = f", DR{dr_pct} +{scene.fuji_dr_ev_applied:.1f} EV"
-            else:
-                dr_note = f", DR{dr_pct}"
+                dr_label += f" +{scene.fuji_dr_ev_applied:.1f} EV"
         for stock_key in stock_keys:
             cfg = DevelopConfig(
                 film_format=args.format,
@@ -166,21 +165,19 @@ def _cmd_develop(args: argparse.Namespace) -> int:
                 agitation=args.agitation,
                 readout_mode=args.readout,
             )
-            push_note = f", push={args.push:+.1f}EV" if args.push != 0.0 else ""
-            agit_note = f", agit={args.agitation}" if args.agitation != "rotary" else ""
-            readout_note = (
-                f", readout={args.readout}" if args.readout != DEFAULT_READOUT_MODE else ""
-            )
-            ups_note = (
-                f", upsampler={args.upsampler}"
-                if args.upsampler != DEFAULT_SPECTRAL_UPSAMPLER
-                else ""
-            )
-            print(
-                f"Developing {file_path.name} -> [{stock_key}] "
-                f"({args.format}, {args.color_space}, wb={wb_mode}{dr_note}"
-                f"{push_note}{agit_note}{readout_note}{ups_note}, {args.samples} spp)..."
-            )
+            details = [args.format, args.color_space, f"wb={wb_mode}"]
+            if dr_label:
+                details.append(dr_label)
+            if args.push != 0.0:
+                details.append(f"push={args.push:+.1f}EV")
+            if args.agitation != "rotary":
+                details.append(f"agit={args.agitation}")
+            if args.readout != DEFAULT_READOUT_MODE:
+                details.append(f"readout={args.readout}")
+            if args.upsampler != DEFAULT_SPECTRAL_UPSAMPLER:
+                details.append(f"upsampler={args.upsampler}")
+            details.append(f"{args.samples} spp")
+            print(f"Developing {file_path.name} -> [{stock_key}] ({', '.join(details)})...")
             pipeline = E6Pipeline.from_stock(stock_key, upsampler=args.upsampler)
             result = pipeline.develop(scene.linear_rec2020, config=cfg, input_color_space="rec2020")
             written = save_developed_outputs(
@@ -232,13 +229,15 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
 
     mode_label = "fast" if args.fast else "full"
     joined = ", ".join(stock_keys)
-    chem_note = ""
+    header_parts = [
+        mode_label,
+        f"seed={args.seed}",
+        f"readout={args.readout}",
+        f"upsampler={args.upsampler}",
+    ]
     if args.push != 0.0 or args.agitation != "rotary":
-        chem_note = f", push={args.push:+.1f}EV, agitation={args.agitation}"
-    print(
-        f"Running sensitometry benchmark ({mode_label}, seed={args.seed}, "
-        f"readout={args.readout}, upsampler={args.upsampler}{chem_note}) on: {joined}"
-    )
+        header_parts.extend([f"push={args.push:+.1f}EV", f"agitation={args.agitation}"])
+    print(f"Running sensitometry benchmark ({', '.join(header_parts)}) on: {joined}")
     suite = benchmark_stocks(
         stock_keys,
         seed=args.seed,
@@ -252,56 +251,54 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
     written = write_benchmark_artifacts(suite, output_dir=out_dir)
 
     for r in suite.stocks:
-        s1_note = ""
+        extras: list[str] = []
+        if r.hd.datasheet_fit is not None:
+            fit = r.hd.datasheet_fit
+            extras.append(f"HDfit={fit.overall_rms_od:.3f}/{fit.overall_max_abs_od:.3f}OD")
+        if r.granularity.nps_coarse_to_fine_ratio > 0.0:
+            extras.append(f"NPS={r.granularity.nps_coarse_to_fine_ratio:.1f}x")
+        if r.halation is not None:
+            extras.append(
+                f"haloR/B={r.halation.optical_halo_r_to_b_ratio:.1f}x/"
+                f"{r.halation.optical_halo_half_reach_um:.0f}um"
+            )
+        if r.spatial_chemistry is not None:
+            extras.append(f"edge={r.spatial_chemistry.border_contrast_boost_od:+.3f}OD")
+        segments = [
+            f"Dmin={r.hd.d_min_visual:.3f} Dmax={r.hd.d_max_visual:.2f}/{r.d_max_target:.2f} "
+            f"gamma={r.hd.gamma_midscale:.2f} lat={r.hd.exposure_latitude_stops:.2f}EV",
+            f"RMS={r.granularity.rms_visual:.2f}/{r.rms_granularity_target}",
+            f"Mackie={r.mtf.mackie_peak_5_15_cymm * 100.0:.1f}%@{r.mtf.mackie_peak_freq_cymm:.0f} "
+            f"MTF50={r.mtf.mtf_50_freq_cymm:.1f}cy/mm",
+            " ".join([f"neut={r.colorimetry.neutral_srgb_max_spread:.4f}", *extras]),
+        ]
         if r.colorimetry.spectral_upsampling is not None:
             su = r.colorimetry.spectral_upsampling
-            s1_note = (
-                f" | S1[{su.upsampler_id}] CC24={su.colorchecker_24.rms_stop_err:.3f}EV/"
+            segments.append(
+                f"S1[{su.upsampler_id}] CC24={su.colorchecker_24.rms_stop_err:.3f}EV/"
                 f"dE={su.colorchecker_24.pipeline_mean_delta_e2000:.2f} "
                 f"SkinFol={su.skin_foliage_heldout.rms_stop_err:.3f}EV/"
                 f"dE={su.skin_foliage_heldout.pipeline_mean_delta_e2000:.2f}"
             )
-        extra_note = ""
-        if r.hd.datasheet_fit is not None:
-            fit = r.hd.datasheet_fit
-            extra_note += f" HDfit={fit.overall_rms_od:.3f}/{fit.overall_max_abs_od:.3f}OD"
-        if r.granularity.nps_coarse_to_fine_ratio > 0.0:
-            extra_note += f" NPS={r.granularity.nps_coarse_to_fine_ratio:.1f}x"
-        if r.halation is not None:
-            extra_note += (
-                f" haloR/B={r.halation.optical_halo_r_to_b_ratio:.1f}x/"
-                f"{r.halation.optical_halo_half_reach_um:.0f}um"
-            )
-        if r.spatial_chemistry is not None:
-            extra_note += f" edge={r.spatial_chemistry.border_contrast_boost_od:+.3f}OD"
-        print(
-            f"  [{r.stock_key:<11}] "
-            f"Dmin={r.hd.d_min_visual:.3f} Dmax={r.hd.d_max_visual:.2f}/{r.d_max_target:.2f} "
-            f"gamma={r.hd.gamma_midscale:.2f} lat={r.hd.exposure_latitude_stops:.2f}EV | "
-            f"RMS={r.granularity.rms_visual:.2f}/{r.rms_granularity_target} | "
-            f"Mackie={r.mtf.mackie_peak_5_15_cymm * 100.0:.1f}%@{r.mtf.mackie_peak_freq_cymm:.0f} "
-            f"MTF50={r.mtf.mtf_50_freq_cymm:.1f}cy/mm | "
-            f"neut={r.colorimetry.neutral_srgb_max_spread:.4f}{extra_note}{s1_note} "
-            f"({r.elapsed_seconds:.2f}s)"
-        )
+        print(f"  [{r.stock_key:<11}] {' | '.join(segments)} ({r.elapsed_seconds:.2f}s)")
+
     for dm in suite.darkroom_matrix:
-        p1 = next((pt for pt in dm.push_points if abs(pt.push_stops - 1.0) < 1e-6), None)
-        ag_std = next((pt for pt in dm.agitation_points if pt.agitation == "stand"), None)
-        r_scan = next((pt for pt in dm.readout_points if pt.readout_mode == "scanner"), None)
-        r_lb = next((pt for pt in dm.readout_points if pt.readout_mode == "lightbox"), None)
-        p1_str = f"+1EV={p1.speed_shift_ev:+.2f}EV" if p1 else ""
-        std_str = (
-            f" stand_lift={ag_std.mackie_boost_over_optics_5_15 * 100.0:+.1f}%" if ag_std else ""
-        )
-        chroma_delta = (
-            r_scan.colorchecker_mean_chroma_ratio - r_lb.colorchecker_mean_chroma_ratio
-            if r_scan and r_lb
-            else None
-        )
-        ro_str = f" scan-lb={chroma_delta:+.3f}" if chroma_delta is not None else ""
-        print(
-            f"  [MATRIX {dm.stock_key:<11}] {p1_str}{std_str}{ro_str} ({dm.elapsed_seconds:.2f}s)"
-        )
+        push_by_stop = {round(pt.push_stops, 2): pt for pt in dm.push_points}
+        agit_by_mode = {pt.agitation: pt for pt in dm.agitation_points}
+        readout_by_mode = {pt.readout_mode: pt for pt in dm.readout_points}
+        matrix_parts: list[str] = []
+        if 1.0 in push_by_stop:
+            matrix_parts.append(f"+1EV={push_by_stop[1.0].speed_shift_ev:+.2f}EV")
+        if "stand" in agit_by_mode:
+            lift_pct = agit_by_mode["stand"].mackie_boost_over_optics_5_15 * 100.0
+            matrix_parts.append(f"stand_lift={lift_pct:+.1f}%")
+        if "scanner" in readout_by_mode and "lightbox" in readout_by_mode:
+            delta = (
+                readout_by_mode["scanner"].colorchecker_mean_chroma_ratio
+                - readout_by_mode["lightbox"].colorchecker_mean_chroma_ratio
+            )
+            matrix_parts.append(f"scan-lb={delta:+.3f}")
+        print(f"  [MATRIX {dm.stock_key:<11}] {' '.join(matrix_parts)} ({dm.elapsed_seconds:.2f}s)")
 
     n_pass = sum(g.status == "PASS" for g in suite.gates)
     n_fail = sum(g.status == "FAIL" for g in suite.gates)
@@ -336,6 +333,63 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
     return 0 if gates_ok else 1
 
 
+def _add_shared_options(
+    subparser: argparse.ArgumentParser,
+    *,
+    stock_default: str,
+    stock_help: str,
+    include_samples: bool = False,
+    include_chemistry: bool = False,
+) -> None:
+    """Register CLI flags shared across `develop`, `test-target`, and `benchmark`."""
+    subparser.add_argument("--stock", default=stock_default, help=stock_help)
+    subparser.add_argument("--out", default="output", help="Output directory (default: output/)")
+    if include_samples:
+        subparser.add_argument(
+            "--samples",
+            type=_parse_positive_int,
+            default=12,
+            help="Sub-pixel Monte Carlo rays per pixel in the Metal crystal kernel (default: 12)",
+        )
+    if include_chemistry:
+        subparser.add_argument(
+            "--push",
+            type=_parse_push_stops,
+            default=0.0,
+            help=(
+                f"E-6 First-Dev push/pull stops [{MIN_PUSH_STOPS:+.1f}, {MAX_PUSH_STOPS:+.1f}] "
+                "(default: 0.0)"
+            ),
+        )
+        subparser.add_argument(
+            "--agitation",
+            choices=VALID_AGITATION_MODES,
+            default="rotary",
+            help=(
+                "E-6 First-Developer agitation regime modulating Mackie-line border acutance: "
+                "'rotary' (default, continuous lab agitation), 'intermittent', or 'stand'"
+            ),
+        )
+    subparser.add_argument(
+        "--readout",
+        choices=VALID_READOUT_MODES,
+        default=DEFAULT_READOUT_MODE,
+        help=(
+            "Stage 5 film readout model: 'scanner' (default, Frontier/Noritsu-class narrowband "
+            "RGB LED scanner) or 'lightbox' (physical D55 viewing table)"
+        ),
+    )
+    subparser.add_argument(
+        "--upsampler",
+        default=DEFAULT_SPECTRAL_UPSAMPLER,
+        help=(
+            "Stage 1 spectral upsampler: 'arctic2026' (default) or 'athanor' ('athanor2027') "
+            "(CC BY-SA 4.0 reflectance LUTs cached & SHA-256 verified on first use), "
+            "or path to a local .toml spectral LUT descriptor"
+        ),
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Create the top-level `filmsim` CLI argument parser."""
     parser = argparse.ArgumentParser(
@@ -349,12 +403,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     dev = sub.add_parser("develop", help="Develop a Fujifilm X-S20 .RAF file or directory of RAWs")
     dev.add_argument("input", help="Path to a .RAF/.DNG/image file or directory (e.g. samples/)")
-    dev.add_argument(
-        "--stock",
-        default="provia_100f",
-        help="Stock key ('provia_100f', 'velvia_50', comma-separated, or 'all')",
+    _add_shared_options(
+        dev,
+        stock_default="provia_100f",
+        stock_help="Stock key ('provia_100f', 'velvia_50', comma-separated, or 'all')",
+        include_samples=True,
+        include_chemistry=True,
     )
-    dev.add_argument("--out", default="output", help="Output directory (default: output/)")
     dev.add_argument(
         "--format",
         default="35mm",
@@ -382,12 +437,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Disable automatic +1/+2 EV restoration for Fujifilm DR200/DR400 .RAF files",
     )
     dev.add_argument(
-        "--samples",
-        type=_parse_positive_int,
-        default=12,
-        help="Sub-pixel Monte Carlo rays per pixel in the Metal crystal kernel (default: 12)",
-    )
-    dev.add_argument(
         "--max-dim",
         type=int,
         default=None,
@@ -413,40 +462,6 @@ def build_parser() -> argparse.ArgumentParser:
             "hue-preserving compression) or 'p3' (wide-gamut Display-P3 16-bit TIFF/JPEG)"
         ),
     )
-    dev.add_argument(
-        "--push",
-        type=_parse_push_stops,
-        default=0.0,
-        help=(
-            f"E-6 First-Dev push/pull stops [{MIN_PUSH_STOPS:+.1f}, {MAX_PUSH_STOPS:+.1f}] "
-            "(default: 0.0)"
-        ),
-    )
-    dev.add_argument(
-        "--agitation",
-        choices=VALID_AGITATION_MODES,
-        default="rotary",
-        help=(
-            "E-6 First-Developer agitation regime modulating Mackie-line border acutance: "
-            "'rotary' (default, continuous lab agitation), 'intermittent', or 'stand'"
-        ),
-    )
-    readout_help = (
-        "Stage 5 film readout model: 'scanner' (default, Frontier/Noritsu-class narrowband RGB "
-        "LED scanner) or 'lightbox' (physical D55 viewing table)"
-    )
-    dev.add_argument(
-        "--readout",
-        choices=VALID_READOUT_MODES,
-        default=DEFAULT_READOUT_MODE,
-        help=readout_help,
-    )
-    upsampler_help = (
-        "Stage 1 spectral upsampler: 'arctic2026' (default) or 'athanor' ('athanor2027') "
-        "(CC BY-SA 4.0 reflectance LUTs cached & SHA-256 verified on first use), "
-        "or path to a local .toml spectral LUT descriptor"
-    )
-    dev.add_argument("--upsampler", default=DEFAULT_SPECTRAL_UPSAMPLER, help=upsampler_help)
     dev.add_argument("--no-tiff", action="store_true", help="Skip 16-bit TIFF export")
     dev.add_argument("--no-jpg", action="store_true", help="Skip sRGB JPEG export")
 
@@ -454,30 +469,25 @@ def build_parser() -> argparse.ArgumentParser:
         "test-target",
         help="Generate synthetic 14-stop HDR test target in samples/ and develop across stocks",
     )
-    tt.add_argument("--stock", default="all", help="Stock key or 'all' (default: all)")
-    tt.add_argument("--out", default="output", help="Output directory (default: output/)")
+    _add_shared_options(
+        tt,
+        stock_default="all",
+        stock_help="Stock key or 'all' (default: all)",
+        include_samples=True,
+    )
     tt.add_argument("--width", type=int, default=1800, help="Synthetic target width")
     tt.add_argument("--height", type=int, default=1200, help="Synthetic target height")
-    tt.add_argument(
-        "--samples",
-        type=_parse_positive_int,
-        default=12,
-        help="Monte Carlo samples per pixel",
-    )
-    tt.add_argument(
-        "--readout",
-        choices=VALID_READOUT_MODES,
-        default=DEFAULT_READOUT_MODE,
-        help=readout_help,
-    )
-    tt.add_argument("--upsampler", default=DEFAULT_SPECTRAL_UPSAMPLER, help=upsampler_help)
 
     bm = sub.add_parser(
         "benchmark",
         help="Run quantitative sensitometry (H&D, ISO 10508 RMS, MTF, ColorChecker) benchmarks",
     )
-    bm.add_argument("--stock", default="all", help="Stock key, comma-separated list, or 'all'")
-    bm.add_argument("--out", default="output", help="Output directory (default: output/)")
+    _add_shared_options(
+        bm,
+        stock_default="all",
+        stock_help="Stock key, comma-separated list, or 'all'",
+        include_chemistry=True,
+    )
     bm.add_argument(
         "--seed",
         type=int,
@@ -489,28 +499,6 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Use smaller patches / fewer realizations for rapid iteration",
     )
-    bm.add_argument(
-        "--push",
-        type=_parse_push_stops,
-        default=0.0,
-        help=(
-            f"E-6 First-Dev push/pull stops [{MIN_PUSH_STOPS:+.1f}, {MAX_PUSH_STOPS:+.1f}] "
-            "(default: 0.0)"
-        ),
-    )
-    bm.add_argument(
-        "--agitation",
-        choices=VALID_AGITATION_MODES,
-        default="rotary",
-        help="E-6 First-Developer agitation regime ('rotary', 'intermittent', or 'stand')",
-    )
-    bm.add_argument(
-        "--readout",
-        choices=VALID_READOUT_MODES,
-        default=DEFAULT_READOUT_MODE,
-        help=readout_help,
-    )
-    bm.add_argument("--upsampler", default=DEFAULT_SPECTRAL_UPSAMPLER, help=upsampler_help)
     bm.add_argument(
         "--with-target",
         action="store_true",

@@ -72,6 +72,15 @@ def format_markdown_report(
     return re.sub(r"\n{3,}", "\n\n", rendered).rstrip() + "\n"
 
 
+def _format_log_h_tick(tick: float) -> str:
+    """Format a relative `log10 H` axis tick label (`0` anchored to 18% middle gray)."""
+    if abs(tick) < 1e-9:
+        return "0 (18%)"
+    if abs(tick - round(tick)) < 1e-6:
+        return f"{tick:+.0f}"
+    return f"{tick:+.1f}"
+
+
 def _polyline_points(
     xs: Sequence[float],
     ys: Sequence[float],
@@ -128,11 +137,7 @@ def render_hd_curves_svg(suite: BenchmarkSuiteReport) -> str:
                 "x": map_x(tick),
                 "stroke": "#9ca3af" if abs(tick) < 1e-9 else "#e5e7eb",
                 "dash": "3,3" if abs(tick) < 1e-9 else "",
-                "label": (
-                    "0 (18%)"
-                    if abs(tick) < 1e-9
-                    else (f"{tick:+.0f}" if abs(tick - round(tick)) < 1e-6 else f"{tick:+.1f}")
-                ),
+                "label": _format_log_h_tick(tick),
             }
             for tick in x_tick_vals
         ]
