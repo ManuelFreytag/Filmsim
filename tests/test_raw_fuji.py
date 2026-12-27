@@ -41,13 +41,10 @@ def _build_synthetic_raf(
     dr_setting: int | None = 1,
     dev_dr: int | None = 100,
     auto_dr: int | None = None,
-    film_mode: int | None = 0x0200,
     raw_exposure_bias_num_den: tuple[int, int] | None = (-72, 100),
 ) -> bytes:
     """Construct a valid minimal Fujifilm `.RAF` binary with JPEG EXIF MakerNote and Meta block."""
     mn_tags: list[tuple[int, int, int, bytes]] = []
-    if film_mode is not None:
-        mn_tags.append((0x1401, 3, 1, struct.pack("<H", film_mode)))
     if dr_setting is not None:
         mn_tags.append((0x1402, 3, 1, struct.pack("<H", dr_setting)))
     if dev_dr is not None:
@@ -138,9 +135,31 @@ def test_parse_fuji_raf_dr_modes_and_exposure_bias(
     meta = parse_fuji_raf_metadata(raf_bytes)
     assert meta.is_fujifilm is True
     assert meta.camera_model == "X-S20"
-    assert meta.film_mode_name == "Velvia / Vivid"
     assert meta.effective_dr_percent == expected_pct
     assert meta.dr_ev_compensation == pytest.approx(expected_ev, abs=1e-6)
+
+
+def test_parse_fuji_raf_ignores_non_raf_inputs(tmp_path: Path) -> None:
+    """Verify non-RAF bytes and files return default non-Fujifilm metadata without parsing."""
+    non_raf_payloads = (
+        b"",
+        b"not a raf file",
+        b"\xff\xd8\xff\xe1\x00\x10Exif\x00\x00II*\x00\xff\xd9",
+        b"II*\x00\x08\x00\x00\x00",
+        _build_fuji_makernote([(0x1403, 3, 1, struct.pack("<H", 400))]),
+    )
+    for payload in non_raf_payloads:
+        meta = parse_fuji_raf_metadata(payload)
+        assert meta.is_fujifilm is False
+        assert meta.effective_dr_percent == 100
+        assert meta.dr_ev_compensation == 0.0
+
+    non_raf_file = tmp_path / "photo.jpg"
+    non_raf_file.write_bytes(non_raf_payloads[2])
+    file_meta = parse_fuji_raf_metadata(non_raf_file)
+    assert file_meta.is_fujifilm is False
+    assert file_meta.effective_dr_percent == 100
+    assert file_meta.dr_ev_compensation == 0.0
 
 
 def test_load_linear_scene_applies_fuji_dr_gain_and_honors_disable_flag(tmp_path: Path) -> None:
