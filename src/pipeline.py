@@ -42,14 +42,7 @@ from src.utils.export import linear_to_srgb
 from src.utils.stocks import FILM_FORMATS_MM, FilmStock, default_stocks_dir, load_stock
 
 _CacheToken = str | tuple[str, int, int]
-_StockCoreCacheEntry = tuple[
-    FilmStock,
-    SpectralTables,
-    CalibratedCrystalParams,
-    dict[ReadoutMode, LightboxTables],
-]
-_STOCK_CORE_CACHE: dict[tuple[_CacheToken, _CacheToken], _StockCoreCacheEntry] = {}
-_PIPELINE_CACHE: dict[tuple[_CacheToken, _CacheToken, ReadoutMode], E6Pipeline] = {}
+_PIPELINE_CACHE: dict[tuple[_CacheToken, _CacheToken], dict[ReadoutMode, E6Pipeline]] = {}
 
 
 def _file_cache_token(path: Path) -> tuple[str, int, int]:
@@ -236,26 +229,29 @@ class E6Pipeline:
         """Load, pre-integrate, and calibrate a film stock into a cached `E6Pipeline`."""
         mode = validate_readout_mode(readout_mode)
         core_key = (_stock_cache_token(stock_name_or_path), _upsampler_cache_token(upsampler))
-        pipe_key = (*core_key, mode)
-        if pipe_key not in _PIPELINE_CACHE:
-            if core_key not in _STOCK_CORE_CACHE:
+        by_mode = _PIPELINE_CACHE.setdefault(core_key, {})
+        if mode not in by_mode:
+            if by_mode:
+                peer = next(iter(by_mode.values()))
+                stock = peer.stock
+                spectral_tables = peer.spectral_tables
+                calibrated_crystals = peer.calibrated_crystals
+                readout_tables = peer._readout_tables
+            else:
                 stock = load_stock(stock_name_or_path)
                 spectral_tables = build_spectral_tables(stock, upsampler=upsampler)
                 calibrated_crystals = calibrate_stock_crystals(stock)
-                _STOCK_CORE_CACHE[core_key] = (stock, spectral_tables, calibrated_crystals, {})
-            stock, spectral_tables, calibrated_crystals, readout_tables = _STOCK_CORE_CACHE[
-                core_key
-            ]
+                readout_tables = {}
             if mode not in readout_tables:
-                readout_tables[mode] = build_lightbox_tables(stock, lut_size=64, readout_mode=mode)
-            _PIPELINE_CACHE[pipe_key] = cls(
+                readout_tables[mode] = build_lightbox_tables(stock, readout_mode=mode)
+            by_mode[mode] = cls(
                 stock=stock,
                 spectral_tables=spectral_tables,
                 lightbox_tables=readout_tables[mode],
                 calibrated_crystals=calibrated_crystals,
                 readout_tables=readout_tables,
             )
-        return _PIPELINE_CACHE[pipe_key]
+        return by_mode[mode]
 
     @staticmethod
     def pixel_pitch_for_frame(height: int, width: int, film_format: str) -> float:

@@ -8,6 +8,7 @@ import tomllib
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -84,9 +85,6 @@ class LoadedSpectralLUT:
     observer: str = "CIE 1931 2 Degree Standard Observer"
     scene_illuminant: str | None = None
     midgray: float = 0.184
-
-
-_LOADED_LUT_CACHE: dict[tuple[Path, int, int], LoadedSpectralLUT] = {}
 
 
 def filmsim_cache_dir(subdir: str) -> Path:
@@ -187,23 +185,9 @@ def _resolve_toml_path(upsampler: str | Path, cache_dir: Path | None = None) -> 
     )
 
 
-def load_spectral_lut(
-    upsampler: str | Path,
-    *,
-    cache_dir: Path | None = None,
-) -> LoadedSpectralLUT:
-    """Resolve, validate, and nearest-valid pad a 2D chromaticity spectral LUT.
-
-    Accepts a built-in LUT name/alias (`"arctic2026"`, `"athanor"`), a local `.toml` sidecar, or a
-    directory containing a single `.toml` sidecar. Out-of-locus zero cells are padded via Euclidean
-    distance transform so 2D cubic B-spline interpolation stays smooth across wide-gamut primaries.
-    """
-    resolved = _resolve_toml_path(upsampler, cache_dir=cache_dir)
-    stat = resolved.stat()
-    cache_key = (resolved, stat.st_mtime_ns, stat.st_size)
-    if cache_key in _LOADED_LUT_CACHE:
-        return _LOADED_LUT_CACHE[cache_key]
-
+@lru_cache(maxsize=8)
+def _load_spectral_lut_cached(resolved: Path, _mtime_ns: int, _size: int) -> LoadedSpectralLUT:
+    """Parse, validate, and boundary-pad a local `.toml` spectral LUT descriptor."""
     raw = tomllib.loads(resolved.read_text(encoding="utf-8"))
     for key in ("identifier", "file", "kind"):
         if not isinstance(raw.get(key), str) or not raw[key].strip():
@@ -294,7 +278,7 @@ def load_spectral_lut(
         )
         spectra_2d = arr_f64[nearest_idx[0], nearest_idx[1]]
 
-    loaded = LoadedSpectralLUT(
+    return LoadedSpectralLUT(
         identifier=raw["identifier"].strip(),
         kind=kind,
         wavelengths_nm=np.linspace(wl_start, wl_end, bands, dtype=np.float64),
@@ -303,8 +287,22 @@ def load_spectral_lut(
         scene_illuminant=scene_illuminant,
         midgray=midgray,
     )
-    _LOADED_LUT_CACHE[cache_key] = loaded
-    return loaded
+
+
+def load_spectral_lut(
+    upsampler: str | Path,
+    *,
+    cache_dir: Path | None = None,
+) -> LoadedSpectralLUT:
+    """Resolve, validate, and nearest-valid pad a 2D chromaticity spectral LUT.
+
+    Accepts a built-in LUT name/alias (`"arctic2026"`, `"athanor"`), a local `.toml` sidecar, or a
+    directory containing a single `.toml` sidecar. Out-of-locus zero cells are padded via Euclidean
+    distance transform so 2D cubic B-spline interpolation stays smooth across wide-gamut primaries.
+    """
+    resolved = _resolve_toml_path(upsampler, cache_dir=cache_dir)
+    stat = resolved.stat()
+    return _load_spectral_lut_cached(resolved, stat.st_mtime_ns, stat.st_size)
 
 
 def xyz_to_tc_b(xyz: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

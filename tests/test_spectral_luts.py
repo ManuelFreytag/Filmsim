@@ -160,7 +160,7 @@ def test_dropin_local_toml_supports_reflectance_non_d65_and_irradiance(tmp_path:
         assert tables.upsampler_id == expected_id
         assert len(tables.lut_sha256) == 64
         assert np.all(np.isfinite(tables.actinic_lut_2d))
-        assert tables.spline_coeffs_2d.shape == (11, 11, 4)
+        assert tables.spline_coeffs_mx.shape == (11, 11, 4)
 
         act = np.asarray(apply_actinic_spectral_lut(grays, tables))
         np.testing.assert_allclose(act, grays, atol=1e-4, rtol=1e-4)
@@ -196,7 +196,7 @@ def test_builtin_lut_invariants_neutral_hdr_shadows_rec2020_and_hash(
 
     assert p_tables_1.upsampler_id == canonical
     assert p_tables_1.actinic_lut_2d.shape == (192, 192, 3)
-    assert p_tables_1.spline_coeffs_2d.shape == (195, 195, 4)
+    assert p_tables_1.spline_coeffs_mx.shape == (195, 195, 4)
     assert len(p_tables_1.lut_sha256) == 64
     assert p_tables_1.lut_sha256 == p_tables_2.lut_sha256
     assert p_tables_1.lut_sha256 != v_tables.lut_sha256

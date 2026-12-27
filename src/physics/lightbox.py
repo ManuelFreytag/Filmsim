@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
@@ -167,6 +166,7 @@ def get_status_filter_weights(status: DensitometryMode | str) -> np.ndarray:
 ReadoutMode = Literal["scanner", "lightbox"]
 VALID_READOUT_MODES: tuple[ReadoutMode, ...] = ("scanner", "lightbox")
 DEFAULT_READOUT_MODE: ReadoutMode = "scanner"
+DEFAULT_CMY_LUT_SIZE: int = 64
 SCANNER_OPTICAL_FLARE: float = 0.0002
 
 # Frontier SP-3000 / Noritsu HS-1800-class narrowband RGB LED (peak_nm, fwhm_nm).
@@ -194,6 +194,7 @@ class LightboxTables:
     dye_extinction_cmy: np.ndarray
     d_min_spectrum: np.ndarray
     cmy_density_lut: np.ndarray
+    cmy_density_lut_mx: mx.array
     cmy_lut_max_density: float
     readout_mode: ReadoutMode = DEFAULT_READOUT_MODE
 
@@ -415,7 +416,7 @@ def _build_scanner_cmy_lut(
 
 def build_lightbox_tables(
     stock: FilmStock,
-    lut_size: int = 64,
+    lut_size: int = DEFAULT_CMY_LUT_SIZE,
     readout_mode: ReadoutMode = DEFAULT_READOUT_MODE,
 ) -> LightboxTables:
     """Precompute the 64^3 unclipped Beer-Lambert Stage 5 readout 3D LUT.
@@ -460,11 +461,14 @@ def build_lightbox_tables(
             out_rgb[start:end] = (xyz @ xyz_to_d65_srgb).astype(np.float32)
 
     lut_3d = out_rgb.reshape((lut_size, lut_size, lut_size, 3))
+    lut_mx = mx.array(lut_3d.reshape(-1))
+    mx.eval(lut_mx)
     return LightboxTables(
         wavelengths_nm=wavelengths.astype(np.float32),
         dye_extinction_cmy=weighted_dyes.astype(np.float32),
         d_min_spectrum=d_min_spectrum.astype(np.float32),
         cmy_density_lut=lut_3d,
+        cmy_density_lut_mx=lut_mx,
         cmy_lut_max_density=float(u_max * net_dmax),
         readout_mode=mode,
     )
@@ -649,8 +653,14 @@ rgb_out[base3 + 1u] = out_c.y;
 rgb_out[base3 + 2u] = out_c.z;
 """
 
-_LIGHTBOX_LUT_GPU_CACHE: dict[int, mx.array] = {}
-_GAMUT_MAT_GPU_CACHE: dict[OutputColorSpace, mx.array] = {}
+
+@lru_cache(maxsize=2)
+def _get_gamut_matrix_mx(target_space: OutputColorSpace) -> mx.array:
+    """Return the cached flat 3x3 float32 `XYZ -> target RGB` GPU matrix."""
+    mat = XYZ_D65_TO_SRGB if target_space == "srgb" else XYZ_D65_TO_DISPLAY_P3
+    mat_mx = mx.array(mat.astype(np.float32).reshape(-1))
+    mx.eval(mat_mx)
+    return mat_mx
 
 
 @lru_cache(maxsize=1)
@@ -706,13 +716,7 @@ def apply_cmy_spectral_lut(
     """Evaluate 36-band Beer-Lambert transmission and D55 lightbox colorimetry via Metal 3D LUT."""
     kernel = _get_lut3d_kernel()
     lut_size = lightbox_tables.cmy_density_lut.shape[0]
-    cache_key = id(lightbox_tables)
-    if cache_key not in _LIGHTBOX_LUT_GPU_CACHE:
-        lut_arr = mx.array(lightbox_tables.cmy_density_lut.reshape(-1))
-        mx.eval(lut_arr)
-        _LIGHTBOX_LUT_GPU_CACHE[cache_key] = lut_arr
-        weakref.finalize(lightbox_tables, _LIGHTBOX_LUT_GPU_CACHE.pop, cache_key, None)
-    lut_mx = _LIGHTBOX_LUT_GPU_CACHE[cache_key]
+    lut_mx = lightbox_tables.cmy_density_lut_mx
     inv_max = mx.array(np.array([1.0 / lightbox_tables.cmy_lut_max_density], dtype=np.float32))
 
     def _launch(flat_in: mx.array, n_pixels: int) -> mx.array:
@@ -747,13 +751,7 @@ def gamut_map_linear_rgb(
         if isinstance(unclipped_linear_srgb, mx.array)
         else mx.array(np.asarray(unclipped_linear_srgb, dtype=np.float32))
     )
-
-    if target_space not in _GAMUT_MAT_GPU_CACHE:
-        mat = XYZ_D65_TO_SRGB if target_space == "srgb" else XYZ_D65_TO_DISPLAY_P3
-        mat_mx = mx.array(mat.astype(np.float32).reshape(-1))
-        mx.eval(mat_mx)
-        _GAMUT_MAT_GPU_CACHE[target_space] = mat_mx
-    mat_gpu = _GAMUT_MAT_GPU_CACHE[target_space]
+    mat_gpu = _get_gamut_matrix_mx(target_space)
     knee_mx = mx.array(np.array([float(knee)], dtype=np.float32))
 
     def _launch(flat_in: mx.array, n_pixels: int) -> mx.array:

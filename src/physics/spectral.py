@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import warnings
-import weakref
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -38,6 +37,7 @@ WAVELENGTHS_NM = np.arange(380.0, 740.0, 10.0, dtype=np.float64)
 
 InputColorSpace = Literal["rec2020", "srgb"]
 
+
 @dataclass(frozen=True)
 class SpectralTables:
     """Pre-integrated 36-band Stage 1 spectral sensitization 2D `tc` LUT for GPU execution."""
@@ -45,7 +45,9 @@ class SpectralTables:
     wavelengths_nm: np.ndarray
     sensitivity_curves_rgb: np.ndarray
     actinic_lut_2d: np.ndarray
-    spline_coeffs_2d: np.ndarray
+    spline_coeffs_mx: mx.array
+    rec2020_to_xyz_mx: mx.array
+    srgb_to_xyz_mx: mx.array
     cat_d65_to_scene: np.ndarray
     input_color_space: InputColorSpace = "rec2020"
     upsampler_id: str = DEFAULT_SPECTRAL_UPSAMPLER
@@ -156,14 +158,21 @@ def build_spectral_tables(
         cat_d65_to_scene=cat_d65_to_scene,
     )
     act_2d_f32 = act_2d_f64.astype(np.float32)
-    spline_coeffs_2d = _prefilter_cubic_2d_float4(act_2d_f64)
+    spline_coeffs_mx = mx.array(_prefilter_cubic_2d_float4(act_2d_f64))
+    rec2020_to_xyz_mx = mx.array(
+        (cat_d65_to_scene @ REC2020_TO_XYZ_D65).astype(np.float32).reshape(-1)
+    )
+    srgb_to_xyz_mx = mx.array((cat_d65_to_scene @ SRGB_TO_XYZ_D65).astype(np.float32).reshape(-1))
+    mx.eval(spline_coeffs_mx, rec2020_to_xyz_mx, srgb_to_xyz_mx)
     lut_sha256 = hashlib.sha256(act_2d_f32.tobytes()).hexdigest()
 
     return SpectralTables(
         wavelengths_nm=wavelengths.astype(np.float32),
         sensitivity_curves_rgb=sens_rgb.astype(np.float32),
         actinic_lut_2d=act_2d_f32,
-        spline_coeffs_2d=spline_coeffs_2d,
+        spline_coeffs_mx=spline_coeffs_mx,
+        rec2020_to_xyz_mx=rec2020_to_xyz_mx,
+        srgb_to_xyz_mx=srgb_to_xyz_mx,
         cat_d65_to_scene=cat_d65_to_scene,
         input_color_space=input_color_space,
         upsampler_id=loaded.identifier,
@@ -313,10 +322,6 @@ if (idx4 == n_quads) {
 }
 """
 
-_ACTINIC_LUT_GPU_CACHE: dict[int, mx.array] = {}
-_ACTINIC_MAT_GPU_CACHE: dict[int, dict[InputColorSpace, mx.array]] = {}
-_ACTINIC_PARAMS_CACHE: dict[tuple[int, int], mx.array] = {}
-
 
 @lru_cache(maxsize=1)
 def _get_actinic_lut2d_kernel():
@@ -351,23 +356,8 @@ def apply_actinic_spectral_lut(
     )
     height, width, _ = rgb_mx.shape
     lut_n = int(tables.actinic_lut_2d.shape[0])
-
-    cache_key = id(tables)
-    if cache_key not in _ACTINIC_LUT_GPU_CACHE:
-        lut_arr = mx.array(tables.spline_coeffs_2d.reshape(-1))
-        mx.eval(lut_arr)
-        _ACTINIC_LUT_GPU_CACHE[cache_key] = lut_arr
-        _ACTINIC_MAT_GPU_CACHE[cache_key] = {}
-        weakref.finalize(tables, _ACTINIC_LUT_GPU_CACHE.pop, cache_key, None)
-        weakref.finalize(tables, _ACTINIC_MAT_GPU_CACHE.pop, cache_key, None)
-    lut_mx = _ACTINIC_LUT_GPU_CACHE[cache_key]
-
-    mat_cache = _ACTINIC_MAT_GPU_CACHE[cache_key]
-    if src_space not in mat_cache:
-        mat_arr = mx.array(tables.rgb_to_xyz_scene(src_space).astype(np.float32).reshape(-1))
-        mx.eval(mat_arr)
-        mat_cache[src_space] = mat_arr
-    mat_mx = mat_cache[src_space]
+    lut_mx = tables.spline_coeffs_mx.reshape(-1)
+    mat_mx = tables.rec2020_to_xyz_mx if src_space == "rec2020" else tables.srgb_to_xyz_mx
 
     max_single_dispatch = 67_108_864
     single_dispatch = (height * width) <= max_single_dispatch
@@ -378,17 +368,8 @@ def apply_actinic_spectral_lut(
         row_end = min(row_start + strip_rows, height)
         strip_height = row_end - row_start
         spixels = strip_height * width
-        if single_dispatch:
-            p_key = (spixels, lut_n)
-            if p_key not in _ACTINIC_PARAMS_CACHE:
-                p_arr = mx.array(np.array([spixels, lut_n], dtype=np.int32))
-                mx.eval(p_arr)
-                _ACTINIC_PARAMS_CACHE[p_key] = p_arr
-            params = _ACTINIC_PARAMS_CACHE[p_key]
-            chunk_in = rgb_mx
-        else:
-            params = mx.array(np.array([spixels, lut_n], dtype=np.int32))
-            chunk_in = mx.contiguous(rgb_mx[row_start:row_end])
+        params = mx.array([spixels, lut_n], dtype=mx.int32)
+        chunk_in = rgb_mx if single_dispatch else mx.contiguous(rgb_mx[row_start:row_end])
 
         n_threads = (spixels >> 2) + (1 if (spixels & 3) else 0)
         (strip_flat,) = kernel(

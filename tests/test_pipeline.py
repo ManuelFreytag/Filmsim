@@ -83,7 +83,8 @@ def test_spectral_tables_preserve_achromatic_neutrality() -> None:
         np.testing.assert_allclose(white_actinic, np.ones(3, dtype=np.float32), atol=1e-4)
 
         # Mid-table diagonal (u_C == u_M == u_Y) must remain close to neutral D65 gray
-        mid_rgb = lightbox.cmy_density_lut[20, 20, 20]
+        mid_idx = lightbox.cmy_density_lut.shape[0] // 3
+        mid_rgb = lightbox.cmy_density_lut[mid_idx, mid_idx, mid_idx]
         channel_spread = float(np.max(mid_rgb) - np.min(mid_rgb))
         assert channel_spread < 0.025
 
@@ -961,8 +962,10 @@ def test_scanner_readout_clear_base_black_floor_neutrality_and_p3_gamut() -> Non
 
     for stock_key in ("provia_100f", "velvia_50"):
         stock = load_stock(stock_key)
-        scan_tbl = build_lightbox_tables(stock, lut_size=64, readout_mode="scanner")
-        lb_tbl = build_lightbox_tables(stock, lut_size=64, readout_mode="lightbox")
+        scan_tbl = build_lightbox_tables(stock, readout_mode="scanner")
+        lb_tbl = build_lightbox_tables(stock, readout_mode="lightbox")
+        assert scan_tbl.cmy_density_lut.shape == (64, 64, 64, 3)
+        assert lb_tbl.cmy_density_lut.shape == (64, 64, 64, 3)
 
         # 1. Clear film base (u = 0) calibrates to exact (1, 1, 1) in scanner mode
         np.testing.assert_allclose(scan_tbl.cmy_density_lut[0, 0, 0], [1.0, 1.0, 1.0], atol=1e-5)

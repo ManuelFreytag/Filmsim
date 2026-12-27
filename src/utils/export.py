@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import struct
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -25,7 +26,6 @@ if TYPE_CHECKING:
 
 # ICC v2 PCS D50 white point (distinct from ASTM/CIE D50 used in IT8.7/1 spectral targets)
 _D50_PCS_XYZ = np.array([0.96420, 1.00000, 0.82490], dtype=np.float64)
-_ICC_PROFILE_CACHE: dict[str, bytes] = {}
 
 
 def _pack_s15fixed16(val: float) -> bytes:
@@ -112,19 +112,17 @@ def _build_icc_v2_rgb_profile(description: str, rgb_to_xyz_d65: np.ndarray) -> b
     return bytes(header) + struct.pack(">I", len(tags)) + b"".join(entries) + bytes(payload)
 
 
+@lru_cache(maxsize=2)
+def _cached_icc_profile_bytes(target: OutputColorSpace) -> bytes:
+    """Build and cache ICC v2.4 profile bytes for a validated output color space."""
+    if target == "p3":
+        return _build_icc_v2_rgb_profile("Display P3", DISPLAY_P3_TO_XYZ_D65)
+    return _build_icc_v2_rgb_profile("sRGB IEC61966-2.1", SRGB_TO_XYZ_D65)
+
+
 def get_icc_profile_bytes(color_space: OutputColorSpace | str = "srgb") -> bytes:
     """Return cached portable ICC v2.4 profile bytes for `'srgb'` or `'p3'` (Display P3)."""
-    target = validate_output_color_space(color_space)
-    if target not in _ICC_PROFILE_CACHE:
-        if target == "p3":
-            _ICC_PROFILE_CACHE[target] = _build_icc_v2_rgb_profile(
-                "Display P3", DISPLAY_P3_TO_XYZ_D65
-            )
-        else:
-            _ICC_PROFILE_CACHE[target] = _build_icc_v2_rgb_profile(
-                "sRGB IEC61966-2.1", SRGB_TO_XYZ_D65
-            )
-    return _ICC_PROFILE_CACHE[target]
+    return _cached_icc_profile_bytes(validate_output_color_space(color_space))
 
 
 def linear_to_srgb(linear_rgb: np.ndarray) -> np.ndarray:
