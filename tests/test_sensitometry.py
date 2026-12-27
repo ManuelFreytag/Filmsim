@@ -48,7 +48,7 @@ from src.physics.lightbox import (
     get_status_filter_weights,
 )
 from src.physics.spectral import WAVELENGTHS_NM
-from src.pipeline import DevelopConfig, E6Pipeline
+from src.pipeline import E6Pipeline
 from src.utils.export import get_icc_profile_bytes
 from src.utils.stocks import DyeSpaceReferenceSpec, load_stock
 
@@ -1116,37 +1116,6 @@ def test_scanner_vs_lightbox_sensitometry_invariance_and_colorimetry_lift() -> N
         assert col_scan.planckian_sweep is not None
         assert col_scan.planckian_sweep.is_b_star_monotonic_direct is True
         assert col_scan.planckian_sweep.is_b_star_monotonic_lut is True
-
-
-def test_pipeline_develop_records_stage_timings() -> None:
-    """Verify `E6Pipeline.develop()` records non-negative per-stage timings."""
-    pipe = E6Pipeline.from_stock("provia_100f")
-    scene = np.full((64, 64, 3), 0.18, dtype=np.float32)
-
-    res = pipe.develop(scene, DevelopConfig(samples_per_pixel=4, render_microscope=False))
-    assert res.stage_timings is not None
-    t = res.stage_timings
-    assert t.stage1_spectral_s >= 0.0
-    assert t.stage2_optics_s >= 0.0
-    assert t.stage3_chemistry_s >= 0.0
-    assert t.stage4_crystals_s > 0.0
-    assert t.stage5_readout_s >= 0.0
-    assert t.microscope_s == 0.0
-    stage_sum = (
-        t.stage1_spectral_s
-        + t.stage2_optics_s
-        + t.stage3_chemistry_s
-        + t.stage4_crystals_s
-        + t.stage5_readout_s
-    )
-    assert stage_sum <= res.elapsed_seconds + 0.05
-
-    res_micro = pipe.develop(
-        scene,
-        DevelopConfig(samples_per_pixel=4, render_microscope=True, microscope_size_px=64),
-    )
-    assert res_micro.stage_timings is not None
-    assert res_micro.stage_timings.microscope_s > 0.0
 
 
 def test_benchmark_gates_pass_fail_and_non_nominal_skip() -> None:

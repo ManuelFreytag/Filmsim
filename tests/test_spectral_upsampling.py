@@ -149,6 +149,7 @@ def test_unbounded_hdr_scaling_is_continuous_and_unclipped() -> None:
     np.testing.assert_allclose(e_4x, cpu_4x, rtol=1e-4, atol=1e-4)
 
 
+@pytest.mark.perf
 def test_gpu_actinic_lut_adds_under_3ms_on_26mp_frame() -> None:
     """Verify Metal GPU 2D `tc` spectral upsampling LUT adds `< 3 ms` on a 26.1 MP X-S20 frame."""
     stock = load_stock("provia_100f")

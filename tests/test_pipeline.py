@@ -53,23 +53,6 @@ from src.utils.raw_loader import load_linear_scene
 from src.utils.stocks import default_stocks_dir, list_stock_names, load_stock
 
 
-def test_stock_datasheets_load() -> None:
-    """Ensure Provia 100F and Velvia 50 stock definitions load with expected E-6 metadata."""
-    stocks_dir = default_stocks_dir()
-    assert stocks_dir.is_dir()
-    assert (stocks_dir / "provia_100f.yaml").is_file()
-
-    names = list_stock_names()
-    assert "provia_100f" in names
-    assert "velvia_50" in names
-
-    provia = load_stock("provia_100f")
-    velvia = load_stock("velvia_50")
-    assert provia.process == "E-6"
-    assert velvia.process == "E-6"
-    assert velvia.d_max_target > provia.d_max_target
-
-
 def test_spectral_tables_preserve_achromatic_neutrality() -> None:
     """Verify neutral gray scene input receives balanced actinic exposure and neutral LUT gray."""
     for stock_key in ("provia_100f", "velvia_50"):

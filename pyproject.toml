@@ -52,3 +52,5 @@ known-first-party = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not perf'"
+markers = ["perf: wall-clock performance checks (run with -m perf)"]
