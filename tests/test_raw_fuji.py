@@ -12,8 +12,7 @@ import rawpy
 import tifffile
 
 from src.cli import build_parser
-from src.physics.lightbox import validate_output_color_space
-from src.physics.spectral import REC2020_TO_SRGB
+from src.utils.colorimetry import REC2020_TO_SRGB, validate_output_color_space
 from src.utils.exif_fuji import (
     FUJI_MAKERNOTE_MAGIC,
     RAF_MAGIC,

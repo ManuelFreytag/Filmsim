@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from src.physics.spectral import WAVELENGTHS_NM
+from src.physics.spectral import WAVELENGTHS_NM, InputColorSpace, SpectralTables
 from src.physics.spectral_luts import (
     LoadedSpectralLUT,
     resample_spectral_grid,
@@ -26,6 +26,26 @@ _LAB_DELTA3 = _LAB_DELTA**3
 _LAB_THREE_DELTA2 = 3.0 * (_LAB_DELTA**2)
 _LAB_INV_3D2 = 1.0 / _LAB_THREE_DELTA2
 _LAB_FOUR_29 = 4.0 / 29.0
+
+
+def evaluate_actinic_lut_cpu(
+    linear_rgb: np.ndarray,
+    tables: SpectralTables,
+    *,
+    input_color_space: InputColorSpace | None = None,
+) -> np.ndarray:
+    """Evaluate the 2D `tc` spectral exposure LUT on CPU via SciPy 2D cubic B-splines."""
+    rgb = np.maximum(np.asarray(linear_rgb, dtype=np.float64), 0.0)
+    orig_shape = rgb.shape
+    mat = tables.rgb_to_xyz_scene(input_color_space)
+    tc, brightness = xyz_to_tc_b(rgb.reshape(-1, 3) @ mat.T)
+
+    out = np.zeros((tc.shape[0], 3), dtype=np.float64)
+    nonzero = brightness > 1e-12
+    if np.any(nonzero):
+        unit_act = sample_lut_cubic_2d(tables.actinic_lut_2d, tc[nonzero])
+        out[nonzero] = np.maximum(unit_act, 0.0) * brightness[nonzero, None]
+    return out.astype(np.float32).reshape(orig_shape)
 
 
 def upsample_xyz_to_spectra(xyz: np.ndarray, loaded: LoadedSpectralLUT) -> np.ndarray:

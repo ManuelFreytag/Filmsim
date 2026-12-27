@@ -39,13 +39,15 @@ from src.physics.lightbox import (
 )
 from src.physics.optics import apply_emulsion_optics
 from src.physics.spectral import (
-    DISPLAY_P3_TO_XYZ_D65,
-    SRGB_TO_XYZ_D65,
-    XYZ_D65_TO_DISPLAY_P3,
     apply_actinic_spectral_lut,
     build_spectral_tables,
 )
 from src.pipeline import DevelopConfig, E6Pipeline, _upsampler_cache_token
+from src.utils.colorimetry import (
+    DISPLAY_P3_TO_XYZ_D65,
+    SRGB_TO_XYZ_D65,
+    XYZ_D65_TO_DISPLAY_P3,
+)
 from src.utils.export import linear_to_srgb, save_developed_outputs
 from src.utils.raw_loader import load_linear_scene
 from src.utils.stocks import default_stocks_dir, list_stock_names, load_stock

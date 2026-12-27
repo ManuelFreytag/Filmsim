@@ -20,13 +20,10 @@ from src.physics.chemistry import (
     VALID_AGITATION_MODES,
     validate_push_stops,
 )
-from src.physics.lightbox import (
-    DEFAULT_READOUT_MODE,
-    VALID_OUTPUT_COLOR_SPACES,
-    VALID_READOUT_MODES,
-)
+from src.physics.lightbox import DEFAULT_READOUT_MODE, VALID_READOUT_MODES
 from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 from src.pipeline import DevelopConfig, E6Pipeline
+from src.utils.colorimetry import VALID_OUTPUT_COLOR_SPACES
 from src.utils.export import save_developed_outputs
 from src.utils.raw_loader import VALID_WB_MODES, is_supported_input, load_linear_scene
 from src.utils.stocks import FILM_FORMATS_MM, list_stock_names, load_stock

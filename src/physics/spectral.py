@@ -1,4 +1,4 @@
-"""Stage 1: 36-band (380-730 nm) spectral upsampling, 2D `tc` LUTs, and shared colorimetry."""
+"""Stage 1: 36-band (380-730 nm) spectral upsampling and 2D `tc` LUTs on MLX GPU."""
 
 from __future__ import annotations
 
@@ -28,39 +28,15 @@ from src.physics.spectral_luts import (
 )
 from src.utils.colorimetry import (
     D65_WHITE_XYZ,
-    DISPLAY_P3_TO_SRGB,
-    DISPLAY_P3_TO_XYZ_D65,
-    REC2020_TO_SRGB,
     REC2020_TO_XYZ_D65,
-    SRGB_TO_REC2020,
     SRGB_TO_XYZ_D65,
-    XYZ_D65_TO_DISPLAY_P3,
-    XYZ_D65_TO_REC2020,
-    XYZ_D65_TO_SRGB,
     bradford_cat_matrix,
-    linear_srgb_to_rec2020,
 )
 from src.utils.stocks import FilmStock, SensitivityBand
 
 WAVELENGTHS_NM = np.arange(380.0, 740.0, 10.0, dtype=np.float64)
 
 InputColorSpace = Literal["rec2020", "srgb"]
-
-# Re-export shared CIE/RGB matrices and helpers so existing `src.physics.spectral` callers work.
-__all_colorimetry__ = (
-    D65_WHITE_XYZ,
-    DISPLAY_P3_TO_SRGB,
-    DISPLAY_P3_TO_XYZ_D65,
-    REC2020_TO_SRGB,
-    REC2020_TO_XYZ_D65,
-    SRGB_TO_REC2020,
-    SRGB_TO_XYZ_D65,
-    XYZ_D65_TO_DISPLAY_P3,
-    XYZ_D65_TO_REC2020,
-    XYZ_D65_TO_SRGB,
-    linear_srgb_to_rec2020,
-)
-
 
 @dataclass(frozen=True)
 class SpectralTables:
@@ -158,26 +134,6 @@ def _build_actinic_2d_lut(
     if not np.all(np.isfinite(act_2d_norm)):
         raise ValueError(f"Integrated 2D actinic LUT for '{loaded.identifier}' is non-finite")
     return act_2d_norm
-
-
-def evaluate_actinic_lut_cpu(
-    linear_rgb: np.ndarray,
-    tables: SpectralTables,
-    *,
-    input_color_space: InputColorSpace | None = None,
-) -> np.ndarray:
-    """Evaluate the 2D `tc` spectral exposure LUT on CPU via SciPy 2D cubic B-splines."""
-    rgb = np.maximum(np.asarray(linear_rgb, dtype=np.float64), 0.0)
-    orig_shape = rgb.shape
-    mat = tables.rgb_to_xyz_scene(input_color_space)
-    tc, brightness = xyz_to_tc_b(rgb.reshape(-1, 3) @ mat.T)
-
-    out = np.zeros((tc.shape[0], 3), dtype=np.float64)
-    nonzero = brightness > 1e-12
-    if np.any(nonzero):
-        unit_act = sample_lut_cubic_2d(tables.actinic_lut_2d, tc[nonzero])
-        out[nonzero] = np.maximum(unit_act, 0.0) * brightness[nonzero, None]
-    return out.astype(np.float32).reshape(orig_shape)
 
 
 def build_spectral_tables(

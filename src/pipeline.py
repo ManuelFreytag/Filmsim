@@ -23,12 +23,10 @@ from src.physics.crystals import (
 from src.physics.lightbox import (
     DEFAULT_READOUT_MODE,
     LightboxTables,
-    OutputColorSpace,
     ReadoutMode,
     apply_cmy_spectral_lut,
     build_lightbox_tables,
     gamut_map_linear_rgb,
-    validate_output_color_space,
     validate_readout_mode,
 )
 from src.physics.optics import apply_emulsion_optics
@@ -39,6 +37,7 @@ from src.physics.spectral import (
     build_spectral_tables,
 )
 from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
+from src.utils.colorimetry import OutputColorSpace, validate_output_color_space
 from src.utils.export import linear_to_srgb
 from src.utils.stocks import FILM_FORMATS_MM, FilmStock, default_stocks_dir, load_stock
 
