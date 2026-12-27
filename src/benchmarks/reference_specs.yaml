@@ -18,6 +18,14 @@ datasheets:
     gamma_low: 1.50
     gamma_high: 1.85
     mtf_50_cymm: 60.0
+  velvia_100:
+    ref: "AF3-202E"
+    d_min: 0.13
+    d_max: 3.63
+    rms_granularity: 8
+    gamma_low: 1.70
+    gamma_high: 2.00
+    mtf_50_cymm: 45.0
 
 # Canonical Macbeth ColorChecker 24 patch names matching COLORCHECKER_24_LINEAR_SRGB order
 colorchecker_24_names:

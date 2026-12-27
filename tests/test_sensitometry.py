@@ -61,6 +61,7 @@ def test_reference_specs_yaml_and_circular_aperture_invariants() -> None:
 
     specs = load_reference_specs()
     assert "provia_100f" in specs.datasheets
+    assert "velvia_100" in specs.datasheets
     assert "velvia_50" in specs.datasheets
     assert len(specs.colorchecker_24_names) == 24
     assert len(specs.saturated_primary_probes) == 6
@@ -443,7 +444,7 @@ def test_signed_iie_preserves_neutral_chemistry_invariance() -> None:
 
 def test_planckian_illuminant_sweep_smoothness_and_daylight_neutrality() -> None:
     """Verify 2700-12000 K sweep stays monotonic warm-to-cool with neutral 5500 K daylight."""
-    for stock_key in ("provia_100f", "velvia_50"):
+    for stock_key in ("provia_100f", "velvia_100", "velvia_50"):
         pipe = E6Pipeline.from_stock(stock_key)
         sweep = measure_planckian_sweep(
             pipe.stock,
@@ -605,10 +606,11 @@ def test_benchmark_cli_writes_json_markdown_and_svg_plots(tmp_path: Path) -> Non
     assert payload["agitation"] == "rotary"
     assert payload["readout_mode"] == "scanner"
     stock_keys = [s["stock_key"] for s in payload["stocks"]]
-    assert stock_keys == ["provia_100f", "velvia_50"]
+    assert stock_keys == ["provia_100f", "velvia_100", "velvia_50"]
 
     md_text = md_path.read_text(encoding="utf-8")
     assert "Fujichrome Provia 100F" in md_text
+    assert "Fujichrome Velvia 100" in md_text
     assert "Fujichrome Velvia 50" in md_text
     assert "ISO 10508" in md_text
     assert "+0.0 EV" in md_text
@@ -623,7 +625,7 @@ def test_benchmark_cli_writes_json_markdown_and_svg_plots(tmp_path: Path) -> Non
         root = ET.fromstring(svg_path.read_text(encoding="utf-8"))
         assert root.tag.endswith("svg")
         polylines = [el for el in root.iter() if el.tag.endswith("polyline")]
-        assert len(polylines) >= 8  # 4 series x 2 stocks
+        assert len(polylines) >= 12  # 4 series x 3 stocks
 
 
 def test_benchmark_cli_with_target_writes_visual_artifacts_in_out_dir(tmp_path: Path) -> None:
@@ -1087,8 +1089,8 @@ def test_scanner_vs_lightbox_sensitometry_invariance_and_colorimetry_lift() -> N
     )
     assert mtf_scan == mtf_lb
 
-    # Narrowband LED scanner lifts CC24 chroma ratio over broadband lightbox on both stocks
-    for stock_key in ("provia_100f", "velvia_50"):
+    # Narrowband LED scanner lifts CC24 chroma ratio over broadband lightbox on all stocks
+    for stock_key in ("provia_100f", "velvia_100", "velvia_50"):
         pipe = E6Pipeline.from_stock(stock_key)
         col_scan = measure_colorimetry_audit(
             pipe.stock,
@@ -1309,7 +1311,7 @@ def test_batched_uniform_chemistry_matches_2d_patches() -> None:
         (-1.0, "stand"),
     )
 
-    for stock_key in ("provia_100f", "velvia_50"):
+    for stock_key in ("provia_100f", "velvia_100", "velvia_50"):
         pipe = E6Pipeline.from_stock(stock_key)
         sens = pipe.calibrated_crystals.base_sensitivities_rgb
         row = mx.array(probes[None, :, :])
@@ -1336,3 +1338,124 @@ def test_batched_uniform_chemistry_matches_2d_patches() -> None:
                 np.testing.assert_allclose(
                     inh_batch[0, idx], np.mean(np.asarray(inh_2d), axis=(0, 1)), atol=1e-5
                 )
+
+
+def test_velvia_100_sensitometry_granularity_mtf_and_character() -> None:
+    """Verify Velvia 100 (AF3-202E) tracks Status A H&D, RMS 8, MTF50 ~45, and vivid chroma."""
+    p_pipe = E6Pipeline.from_stock("provia_100f")
+    v100_pipe = E6Pipeline.from_stock("velvia_100")
+    v50_pipe = E6Pipeline.from_stock("velvia_50")
+
+    p_hd = measure_hd_curve(
+        p_pipe.stock,
+        p_pipe.spectral_tables,
+        p_pipe.lightbox_tables,
+        p_pipe.calibrated_crystals,
+        patch_px=32,
+        samples_per_pixel=4,
+        seed=101,
+    )
+    v100_hd = measure_hd_curve(
+        v100_pipe.stock,
+        v100_pipe.spectral_tables,
+        v100_pipe.lightbox_tables,
+        v100_pipe.calibrated_crystals,
+        patch_px=32,
+        samples_per_pixel=4,
+        seed=101,
+    )
+    v50_hd = measure_hd_curve(
+        v50_pipe.stock,
+        v50_pipe.spectral_tables,
+        v50_pipe.lightbox_tables,
+        v50_pipe.calibrated_crystals,
+        patch_px=32,
+        samples_per_pixel=4,
+        seed=101,
+    )
+
+    assert v100_hd.densitometry_mode == "status_a"
+    assert float(np.mean(v100_hd.d_max_cmy)) > 3.50
+    assert 1.65 <= v100_hd.gamma_midscale <= 2.05
+    assert v100_hd.max_channel_mismatch_od < 0.40
+    assert v100_hd.datasheet_fit is not None
+    assert v100_hd.datasheet_fit.overall_rms_od < 0.11
+    assert v100_hd.datasheet_fit.overall_max_abs_od < 0.22
+    assert v100_hd.datasheet_fit.channels[1].overall.rms_od < 0.05
+
+    # ISO 100 speed anchor sits near Provia 100F and ~1 EV faster than ISO 50 Velvia 50
+    assert p_hd.midgray_log10_h is not None
+    assert v100_hd.midgray_log10_h is not None
+    assert v50_hd.midgray_log10_h is not None
+    offset_vs_provia_ev = abs(v100_hd.midgray_log10_h - p_hd.midgray_log10_h) / math.log10(2.0)
+    offset_vs_v50_ev = (v50_hd.midgray_log10_h - v100_hd.midgray_log10_h) / math.log10(2.0)
+    assert offset_vs_provia_ev < 0.25
+    assert 0.90 <= offset_vs_v50_ev <= 1.30
+
+    # ISO 10508 RMS granularity: fine (target 8), strictly finer than Velvia 50, Selwyn scaling
+    v100_gran = measure_iso10508_granularity(
+        v100_pipe.stock,
+        v100_pipe.lightbox_tables,
+        v100_pipe.calibrated_crystals,
+        exposure_at_net_d1=v100_hd.exposure_at_net_d1,
+        patch_size_px=1536,
+        selwyn_patch_px=128,
+        selwyn_samples=8,
+        seed=101,
+    )
+    v50_gran = measure_iso10508_granularity(
+        v50_pipe.stock,
+        v50_pipe.lightbox_tables,
+        v50_pipe.calibrated_crystals,
+        exposure_at_net_d1=v50_hd.exposure_at_net_d1,
+        patch_size_px=1536,
+        selwyn_patch_px=128,
+        selwyn_samples=8,
+        seed=101,
+    )
+    assert 7.0 <= v100_gran.rms_visual <= 9.0
+    assert v100_gran.rms_visual < v50_gran.rms_visual
+    assert v100_gran.selwyn_ratio_apsc_to_35mm > 1.15
+    assert 0.45 < v100_gran.selwyn_ratio_645_to_35mm < 0.90
+
+    # Slanted-edge MTF: AF3-202E Mackie overshoot, MTF50 ~45 cy/mm, and B > R layer hierarchy
+    v100_mtf = measure_slanted_edge_mtf(
+        v100_pipe.stock,
+        v100_pipe.spectral_tables,
+        v100_pipe.lightbox_tables,
+        v100_pipe.calibrated_crystals,
+        hd=v100_hd,
+        height_px=256,
+        samples_per_pixel=8,
+        crystal_realizations=2,
+        seed=202,
+    )
+    assert v100_mtf.optics_energy_conservation_err < 1e-5
+    assert v100_mtf.mackie_peak_5_15_cymm > 1.04
+    assert 36.0 <= v100_mtf.mtf_50_freq_cymm <= 54.0
+    mtf50_r, _, mtf50_b = v100_mtf.mtf_50_freq_rgb_cymm
+    assert mtf50_b > mtf50_r
+
+    # Colorimetry safety rails and stronger chroma than Provia 100F
+    p_col = measure_colorimetry_audit(
+        p_pipe.stock,
+        p_pipe.spectral_tables,
+        p_pipe.lightbox_tables,
+        p_pipe.calibrated_crystals,
+        patch_px=32,
+        samples_per_pixel=8,
+        seed=303,
+    )
+    v100_col = measure_colorimetry_audit(
+        v100_pipe.stock,
+        v100_pipe.spectral_tables,
+        v100_pipe.lightbox_tables,
+        v100_pipe.calibrated_crystals,
+        patch_px=32,
+        samples_per_pixel=8,
+        seed=303,
+    )
+    assert v100_col.neutral_actinic_max_rel_spread < 1e-4
+    assert v100_col.neutral_srgb_max_spread < 0.04
+    assert v100_col.primary_max_clipping_hue_twist_deg < 0.5
+    assert v100_col.colorchecker_mean_chroma_ratio > p_col.colorchecker_mean_chroma_ratio + 0.08

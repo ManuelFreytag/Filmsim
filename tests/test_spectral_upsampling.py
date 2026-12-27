@@ -195,8 +195,8 @@ def test_gpu_actinic_lut_adds_under_3ms_on_26mp_frame() -> None:
 
 
 def test_tabulated_36band_datasheet_curves_load_and_validate() -> None:
-    """Verify Provia 100F and Velvia 50 load 36-band datasheet tables and validate schema bounds."""
-    for stock_key in ("provia_100f", "velvia_50"):
+    """Verify bundled stocks load 36-band datasheet tables and validate schema bounds."""
+    for stock_key in ("provia_100f", "velvia_100", "velvia_50"):
         stock = load_stock(stock_key)
         assert stock.d_min_spectrum is not None
         assert len(stock.d_min_spectrum) == 36

@@ -1,0 +1,140 @@
+name: "Fujichrome Velvia 100"
+code: "RVP 100"
+datasheet_ref: "Fujifilm AF3-202E"
+process: "E-6"
+iso: 100
+rms_granularity: 8
+description: >-
+  Ultra-high-saturation ISO 100 daylight E-6 color reversal slide film. Combines
+  new-generation X/V/S dye-forming couplers (drastically reduced unwanted blue/green
+  secondary absorptions), Color-Extension Layer (CEL) spectral separation, steep
+  AF3-202E gradation (Dmax~3.63 Status A), and Provia 100F-class MSSC micro-fine
+  grain (RMS 8) with +1 stop speed over Velvia 50.
+
+# Spectral sensitivity curves (380-730 nm @ 10 nm, 36 bands)
+# Digitized directly from Fujifilm AF3-202E Section 22 (log10 sensitivity at D=1.0 above D_min).
+spectral_sensitivity:
+  wavelengths_nm: [
+    380, 390, 400, 410, 420, 430, 440, 450, 460,
+    470, 480, 490, 500, 510, 520, 530, 540, 550,
+    560, 570, 580, 590, 600, 610, 620, 630, 640,
+    650, 660, 670, 680, 690, 700, 710, 720, 730
+  ]
+  blue:
+    log10_sensitivity: [
+      -2.080, -1.180, -0.186, 0.651, 0.886, 0.938, 1.019, 1.027, 0.864,
+      0.815, 0.596, 0.342, 0.185, -0.206, -0.640, -1.092, -1.542, -1.992,
+      -2.442, -2.892, -3.342, -3.792, -4.242, -4.692, -5.142, -5.592, -6.042,
+      -6.492, -6.942, -7.392, -7.842, -8.292, -8.742, -9.192, -9.642, -10.092
+    ]
+  green:
+    log10_sensitivity: [
+      -5.303, -4.853, -4.403, -3.953, -3.503, -3.053, -2.603, -2.153, -1.703,
+      -1.253, -0.803, -0.401, -0.020, 0.314, 0.537, 0.792, 0.930, 1.020,
+      0.928, 0.880, 0.823, 0.403, -0.514, -1.474, -2.424, -3.374, -4.324,
+      -5.274, -6.224, -7.174, -8.124, -9.074, -10.024, -10.974, -11.924, -12.874
+    ]
+  red:
+    log10_sensitivity: [
+      -8.352, -7.902, -7.452, -7.002, -6.552, -6.102, -5.652, -5.202, -4.752,
+      -4.302, -3.852, -3.402, -2.952, -2.502, -2.052, -1.602, -1.152, -0.702,
+      -0.548, -0.420, -0.146, 0.160, 0.370, 0.549, 0.726, 0.898, 1.031,
+      0.956, 0.660, 0.379, -0.020, -0.766, -1.533, -2.300, -3.067, -3.834
+    ]
+
+# Spectral dye absorption profiles (380-730 nm @ 10 nm, 36 bands) after E-6/CR-56 development.
+# Digitized directly from Fujifilm AF3-202E Section 24 (Separated Exposure, peak-normalized OD),
+# featuring X/V/S low-secondary-absorption couplers + cellulose triacetate base+fog D_min(lambda).
+spectral_dyes:
+  wavelengths_nm: [
+    380, 390, 400, 410, 420, 430, 440, 450, 460,
+    470, 480, 490, 500, 510, 520, 530, 540, 550,
+    560, 570, 580, 590, 600, 610, 620, 630, 640,
+    650, 660, 670, 680, 690, 700, 710, 720, 730
+  ]
+  d_min_spectrum: [
+    0.450, 0.305, 0.205, 0.165, 0.150, 0.145, 0.140, 0.137, 0.134,
+    0.132, 0.130, 0.129, 0.128, 0.127, 0.126, 0.126, 0.125, 0.125,
+    0.124, 0.124, 0.123, 0.123, 0.122, 0.122, 0.122, 0.121, 0.121,
+    0.121, 0.121, 0.120, 0.120, 0.120, 0.120, 0.120, 0.120, 0.120
+  ]
+  d_max_target: 3.588
+  yellow:
+    optical_density: [
+      0.457, 0.549, 0.638, 0.738, 0.841, 0.933, 0.997, 1.000, 0.918,
+      0.767, 0.571, 0.375, 0.238, 0.139, 0.081, 0.045, 0.023, 0.010,
+      0.004, 0.003, 0.003, 0.003, 0.002, 0.002, 0.002, 0.002, 0.001,
+      0.001, 0.001, 0.000, 0.000, 0.000, 0.000, 0.000, 0.000, 0.000
+    ]
+  magenta:
+    optical_density: [
+      0.054, 0.045, 0.035, 0.028, 0.025, 0.027, 0.035, 0.052, 0.079,
+      0.127, 0.196, 0.291, 0.423, 0.573, 0.716, 0.839, 0.935, 1.000,
+      0.978, 0.849, 0.644, 0.436, 0.274, 0.167, 0.108, 0.069, 0.042,
+      0.023, 0.009, 0.002, 0.002, 0.002, 0.001, 0.001, 0.001, 0.001
+    ]
+  cyan:
+    optical_density: [
+      0.106, 0.093, 0.079, 0.067, 0.055, 0.045, 0.034, 0.025, 0.020,
+      0.020, 0.022, 0.026, 0.031, 0.039, 0.049, 0.063, 0.089, 0.127,
+      0.175, 0.236, 0.318, 0.427, 0.546, 0.660, 0.761, 0.846, 0.913,
+      0.968, 1.000, 0.965, 0.869, 0.726, 0.544, 0.293, 0.156, 0.083
+    ]
+
+# Intra-emulsion optical scattering calibrated to AF3-202E Section 23 MTF (MTF50 ~ 45 cy/mm,
+# 46% @ 50 cy/mm, resolving power 80/160 lines/mm) and E-6 AHU base halation.
+optics:
+  mtf_sigma_um:
+    blue: 2.75
+    green: 4.00
+    red: 5.55
+  halation:
+    radius_um: [160.0, 105.0, 58.0]
+    strength: [0.022, 0.008, 0.001]
+
+# E-6 First-Developer 2D reaction-diffusion & Color-Extension Layer (CEL) iodide inhibition.
+# Strong border acutance matches AF3-202E Section 23 (~108-109% Mackie peak around 5-8 cy/mm);
+# modest positive IIE complements the ultra-pure X/V/S dye couplers without neon oversaturation.
+chemistry:
+  diffusion_steps: 40
+  developer_diffusion_um: 95.0
+  exhaustion_strength: 0.42
+  agitation_rate: 0.24
+  inter_image_matrix:
+    - [0.00, 0.25, 0.08]
+    - [0.17, 0.00, 0.21]
+    - [0.08, 0.30, 0.00]
+
+# Multi-Structured Sigma Crystal (MSSC) packing calibrated to ISO 10508 RMS = 8 (AF3-202E Sec. 19)
+# and full-curve Status A H&D fit (AF3-202E Sec. 21).
+crystals:
+  cell_size_um: 1.26
+  photon_threshold: 4
+  dye_cloud_sigma_multiplier: 1.70
+  midgray_density_target: 0.74
+  sublayers:                           # Full-curve fit to AF3-202E Sec. 21 (Status A)
+    - { name: "slow",   weight: 0.380, radius_factor: 0.76, sensitivity_factor: 0.448 }
+    - { name: "medium", weight: 0.417, radius_factor: 1.00, sensitivity_factor: 1.000 }
+    - { name: "fast",   weight: 0.203, radius_factor: 1.28, sensitivity_factor: 1.640 }
+  layers:
+    red:   { crystals_per_cell: 15, mean_radius_um: 0.26, lognormal_sigma: 0.23 }
+    green: { crystals_per_cell: 16, mean_radius_um: 0.24, lognormal_sigma: 0.22 }
+    blue:  { crystals_per_cell: 14, mean_radius_um: 0.28, lognormal_sigma: 0.24 }
+
+lightbox:
+  illuminant: "D55"
+  viewing_flare: 0.0014
+
+# Digitized H&D characteristic curves from Fujifilm AF3-202E Section 21 (Status A, lux-seconds).
+# Physical mid-gray anchor (-0.961) sits at ISO 100 (~1.1 EV faster than ISO 50 Velvia 50).
+characteristic_curves:
+  densitometry: "status_a"
+  source: "Fujifilm AF3-202E Section 21 (Status A)"
+  midgray_log10_h: -0.961
+  log10_h: [
+    -3.20, -3.00, -2.80, -2.60, -2.40, -2.20, -2.00, -1.80, -1.60, -1.40, -1.20,
+    -1.00, -0.80, -0.60, -0.40, -0.20,  0.00,  0.20,  0.40,  0.60,  0.80
+  ]
+  red:   [3.383, 3.384, 3.384, 3.379, 3.364, 3.317, 3.183, 2.887, 2.324, 1.804, 1.351, 0.974, 0.671, 0.437, 0.270, 0.178, 0.153, 0.143, 0.136, 0.132, 0.130]
+  green: [3.819, 3.819, 3.821, 3.820, 3.787, 3.674, 3.454, 3.065, 2.395, 1.828, 1.357, 0.975, 0.674, 0.443, 0.276, 0.177, 0.143, 0.132, 0.127, 0.126, 0.127]
+  blue:  [3.689, 3.689, 3.687, 3.680, 3.654, 3.548, 3.330, 2.956, 2.457, 1.904, 1.389, 0.967, 0.646, 0.414, 0.260, 0.176, 0.149, 0.140, 0.135, 0.131, 0.130]

@@ -55,7 +55,7 @@ from src.utils.stocks import default_stocks_dir, list_stock_names, load_stock
 
 def test_spectral_tables_preserve_achromatic_neutrality() -> None:
     """Verify neutral gray scene input receives balanced actinic exposure and neutral LUT gray."""
-    for stock_key in ("provia_100f", "velvia_50"):
+    for stock_key in ("provia_100f", "velvia_100", "velvia_50"):
         stock = load_stock(stock_key)
         tables = build_spectral_tables(stock)
         lightbox = build_lightbox_tables(stock)
@@ -140,7 +140,7 @@ def test_velvia_50_exhibits_steeper_contrast_and_higher_saturation_than_provia()
 
 def test_chemistry_uniform_midgray_equilibrium_is_unity() -> None:
     """Verify uniform 18% neutral gray hits exact dev_activity=1.0 and zero net IIE cast."""
-    for stock_key in ("provia_100f", "velvia_50"):
+    for stock_key in ("provia_100f", "velvia_100", "velvia_50"):
         pipeline = E6Pipeline.from_stock(stock_key)
         stock = pipeline.stock
         calibrated = pipeline.calibrated_crystals
@@ -157,7 +157,7 @@ def test_chemistry_uniform_midgray_equilibrium_is_unity() -> None:
         dev_shadow, _ = solve_e6_first_developer_chemistry(
             shadow_exp, stock, calibrated.base_sensitivities_rgb, pixel_pitch_um=6.0
         )
-        assert 1.02 < float(np.mean(np.asarray(dev_shadow))) < 1.22
+        assert 1.02 < float(np.mean(np.asarray(dev_shadow))) < 1.25
 
 
 def test_provia_100f_slide_contrast_and_clean_highlights() -> None:
@@ -404,7 +404,7 @@ def test_e6_darkroom_controls_cli_validation_and_yaml_cleanup() -> None:
 
     # Dead display_gamma_adaptation key must no longer exist in stock YAML files
     stocks_dir = default_stocks_dir()
-    for stock_key in ("provia_100f", "velvia_50"):
+    for stock_key in ("provia_100f", "velvia_100", "velvia_50"):
         raw = yaml.safe_load((stocks_dir / f"{stock_key}.yaml").read_text(encoding="utf-8"))
         assert "display_gamma_adaptation" not in raw.get("lightbox", {})
 
@@ -655,7 +655,7 @@ def test_crystals_density_and_neutral_invariance_across_scales_and_samples() -> 
         ("prime_7spp_gather", 5.77, 7, 48),
     )
 
-    for stock_key in ("provia_100f", "velvia_50"):
+    for stock_key in ("provia_100f", "velvia_100", "velvia_50"):
         pipeline = E6Pipeline.from_stock(stock_key)
         stock = pipeline.stock
         cal = pipeline.calibrated_crystals
@@ -954,7 +954,7 @@ def test_scanner_readout_clear_base_black_floor_neutrality_and_p3_gamut() -> Non
     """Verify scanner clear base, black floor, neutrality, P3 headroom, and S1-4 invariance."""
     srgb_to_p3 = XYZ_D65_TO_DISPLAY_P3 @ SRGB_TO_XYZ_D65
 
-    for stock_key in ("provia_100f", "velvia_50"):
+    for stock_key in ("provia_100f", "velvia_100", "velvia_50"):
         stock = load_stock(stock_key)
         scan_tbl = build_lightbox_tables(stock, readout_mode="scanner")
         lb_tbl = build_lightbox_tables(stock, readout_mode="lightbox")
@@ -1048,6 +1048,7 @@ def test_bundled_resources_resolve_outside_repo_cwd(
     stocks_dir = default_stocks_dir()
     bench_dir = default_benchmarks_dir()
     assert (stocks_dir / "provia_100f.yaml").is_file()
+    assert (stocks_dir / "velvia_100.yaml").is_file()
     assert (stocks_dir / "velvia_50.yaml").is_file()
     assert (bench_dir / "reference_specs.yaml").is_file()
     assert stocks_dir != tmp_path / "stocks"

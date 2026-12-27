@@ -29,13 +29,16 @@ Each frame goes through the same physical journey as a real E-6 slide film (orch
 
 ## Included Film Stocks
 
-Currently includes two datasheet-calibrated **E-6 Color Reversal (slide)** emulsions for direct comparison against **Fujifilm X-S20** in-camera Film Simulations:
+Currently includes three datasheet-calibrated **E-6 Color Reversal (slide)** emulsions for direct comparison against **Fujifilm X-S20** in-camera Film Simulations:
 
 ### `provia_100f` — Fujichrome Provia 100F (`RDP III`, ISO 100, RMS 8, $D_{\max} = 3.35$)
 Best all-rounder for everyday photography, travel, street scenes, architecture, and portraits where accurate, believable color matters. Its balanced neutral-to-crisp palette keeps skin tones natural and highlights clean, while still delivering classic slide-film depth, ultra-fine grain, and rich blacks. It handles bright daylight, overcast skies, and mixed contrast more forgivingly than Velvia, giving you noticeably more breathing room in highlights and shadows. Reach for Provia when you want a refined, true-to-life look that elevates a scene without overpowering it.
 
 ### `velvia_50` — Fujichrome Velvia 50 (`RVP 50`, ISO 50, RMS 9, $D_{\max} = 3.62$)
 Built for dramatic landscapes, nature, autumn foliage, sunrises, sunsets, and bold color studies—generally avoid it for portraits, as its strong red/magenta response can make skin tones overly warm. Expect jewel-like color separation with deep cobalt skies, lush emerald greens, glowing golden reds, crisp edge pop, and velvety, ink-deep shadows. It shines brightest in soft, directional light—golden hour, blue hour, or overcast forest light—where its steep contrast turns subtle scenes vivid without blowing out highlights. Because Velvia has tight slide-film exposure latitude, harsh midday sun can crush shadows or clip bright clouds, so fine-tuning `--ev` in ±0.3 stop increments makes a big difference.
+
+### `velvia_100` — Fujichrome Velvia 100 (`RVP 100`, ISO 100, RMS 8, $D_{\max} = 3.63$)
+Combines Velvia's ultra-high saturation and steep slide contrast with a full stop of extra speed (ISO 100) and Provia 100F-class micro-fine grain (RMS 8). Built around Fujifilm's newer X/V/S dye couplers and Color-Extension Layer (`AF3-202E`), it delivers deep, clean reds, vivid skies and foliage with slightly cooler, cleaner color separation than Velvia 50, and pronounced Mackie-line edge bite. Great for landscapes, travel, and graphic scenes where you want bold slide punch without Velvia 50's warmer yellow-green bias or coarser grain.
 
 ## Install & Upgrade
 
@@ -142,7 +145,7 @@ uv run filmsim develop samples/DSCF0001.RAF --stock provia_100f --microscope-xy 
 
 | Flag | Default | What it does for your photo |
 | :--- | :--- | :--- |
-| `--stock` | `provia_100f` | Stock to develop (`provia_100f`, `velvia_50`, comma-separated list, or `all`). |
+| `--stock` | `provia_100f` | Stock to develop (`provia_100f`, `velvia_50`, `velvia_100`, comma-separated list, or `all`). |
 | `--format` | `35mm` | Physical film gate size (`apsc`, `35mm`, `645`). Larger formats shrink crystal/grain size relative to the frame and increase perceived micro-detail. |
 | `--ev` | `0.0` | Exposure compensation in stops (e.g., `-0.3`, `+0.5`). Essential on slide film to protect highlights or open shadows. |
 | `--push` | `0.0` | E-6 First-Developer push/pull in stops (`-1.0` to `+2.0`). Pushing (`+1`, `+2`) extends First-Dev time to lift effective speed and steepen slide contrast; pulling (`-1`) softens contrast. Also supported on `filmsim benchmark`. |
