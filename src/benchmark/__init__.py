@@ -7,6 +7,7 @@ from core emulsion simulation modules in `src/physics/`.
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -20,6 +21,13 @@ from src.benchmark.colorimetry import (
     measure_planckian_sweep,
     measure_spectral_upsampling_ground_truth,
 )
+from src.benchmark.darkroom import (
+    DARKROOM_AGITATION_MODES,
+    DARKROOM_PUSH_STOPS,
+    DARKROOM_READOUT_MODES,
+    measure_darkroom_matrix,
+)
+from src.benchmark.gates import evaluate_benchmark_gates
 from src.benchmark.it8 import (
     default_it8_cache_dir,
     measure_dye_space_it8_check,
@@ -43,10 +51,16 @@ from src.benchmark.specs import (
     ColorPatchAudit,
     ColorProbe,
     CrossStockSeparationAudit,
+    DarkroomAgitationPoint,
+    DarkroomMatrixStockResult,
+    DarkroomPushPoint,
+    DarkroomReadoutPoint,
     DatasheetReference,
     DensityGranularityPoint,
     DyeSpaceIT8CheckResult,
     FormatSelwynResult,
+    GateCheckResult,
+    GateStatus,
     GranularityResult,
     HalationProfileResult,
     HDChannelFitAudit,
@@ -244,6 +258,8 @@ def benchmark_stocks(
     agitation: AgitationMode = "rotary",
     upsampler: str | Path = DEFAULT_SPECTRAL_UPSAMPLER,
     readout_mode: ReadoutMode = DEFAULT_READOUT_MODE,
+    *,
+    include_darkroom_matrix: bool = False,
 ) -> BenchmarkSuiteReport:
     """Run the quantitative benchmark suite across one or more film stocks."""
     resolved_readout = validate_readout_mode(readout_mode)
@@ -266,7 +282,25 @@ def benchmark_stocks(
         if reports and reports[0].colorimetry.spectral_upsampling is not None
         else str(upsampler)
     )
-    return BenchmarkSuiteReport(
+    darkroom_results = (
+        tuple(
+            measure_darkroom_matrix(
+                name,
+                base_report=report,
+                base_push_stops=push_stops,
+                base_agitation=agitation,
+                base_readout_mode=resolved_readout,
+                seed=seed,
+                fast=fast,
+                specs=ref_specs,
+                upsampler=upsampler,
+            )
+            for name, report in zip(stock_names, reports, strict=True)
+        )
+        if include_darkroom_matrix
+        else ()
+    )
+    suite = BenchmarkSuiteReport(
         generated_utc=datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         seed=seed,
         fast_mode=fast,
@@ -276,21 +310,32 @@ def benchmark_stocks(
         agitation=agitation,
         readout_mode=resolved_readout,
         cross_stock_separation=compute_cross_stock_separation(reports),
+        darkroom_matrix=darkroom_results,
     )
+    return replace(suite, gates=evaluate_benchmark_gates(suite, specs=ref_specs))
 
 
 __all__ = [
     "COLORCHECKER_24_LINEAR_SRGB",
+    "DARKROOM_AGITATION_MODES",
+    "DARKROOM_PUSH_STOPS",
+    "DARKROOM_READOUT_MODES",
     "BenchmarkPreset",
     "BenchmarkSuiteReport",
     "ColorPatchAudit",
     "ColorProbe",
     "ColorimetryAuditResult",
     "CrossStockSeparationAudit",
+    "DarkroomAgitationPoint",
+    "DarkroomMatrixStockResult",
+    "DarkroomPushPoint",
+    "DarkroomReadoutPoint",
     "DatasheetReference",
     "DensityGranularityPoint",
     "DyeSpaceIT8CheckResult",
     "FormatSelwynResult",
+    "GateCheckResult",
+    "GateStatus",
     "GranularityResult",
     "HDChannelFitAudit",
     "HDCharacteristicResult",
@@ -315,10 +360,12 @@ __all__ = [
     "compute_cross_stock_separation",
     "default_benchmarks_dir",
     "default_it8_cache_dir",
+    "evaluate_benchmark_gates",
     "format_markdown_report",
     "generate_synthetic_test_target",
     "load_reference_specs",
     "measure_colorimetry_audit",
+    "measure_darkroom_matrix",
     "measure_dye_space_it8_check",
     "measure_halation_profile",
     "measure_hd_curve",

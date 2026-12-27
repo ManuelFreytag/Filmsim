@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="{{ total_w }}" height="{{ total_h }}" viewBox="0 0 {{ total_w }} {{ total_h }}">
+<style>
+  text { font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif; }
+  .title { font-size: 14px; font-weight: 600; fill: #111827; }
+  .subtitle { font-size: 11px; fill: #4b5563; }
+  .axis { font-size: 10px; fill: #374151; }
+  .grid { stroke: #e5e7eb; stroke-width: 1; }
+  .box { fill: #ffffff; stroke: #d1d5db; stroke-width: 1; }
+</style>
+<rect width="{{ total_w }}" height="{{ total_h }}" fill="#f9fafb" />
+{% for panel in panels %}
+<rect x="{{ panel.ox + 6 }}" y="6" width="{{ panel_w - 12 }}" height="{{ total_h - 12 }}" rx="8" class="box" />
+<text x="{{ panel.px0 }}" y="26" class="title">{{ panel.title }}</text>
+<text x="{{ panel.px0 }}" y="41" class="subtitle">{{ panel.subtitle }}</text>
+<text x="{{ "%.1f"|format(panel.px0 + plot_w / 2) }}" y="{{ panel.py0 + plot_h + 34 }}" text-anchor="middle" class="axis">{{ panel.x_label }}</text>
+<text x="{{ panel.ox + 18 }}" y="{{ "%.1f"|format(panel.py0 + plot_h / 2) }}" text-anchor="middle" transform="rotate(-90 {{ panel.ox + 18 }} {{ "%.1f"|format(panel.py0 + plot_h / 2) }})" class="axis">{{ panel.y_label }}</text>
+{% if panel.band %}
+<rect x="{{ "%.1f"|format(panel.band.x) }}" y="{{ "%.1f"|format(panel.band.y) }}" width="{{ "%.1f"|format(panel.band.width) }}" height="{{ "%.1f"|format(panel.band.height) }}" fill="{{ panel.band.fill }}" opacity="{{ panel.band.opacity }}" />
+{% endif %}
+{% for tick in panel.x_ticks %}
+<line x1="{{ "%.1f"|format(tick.x) }}" y1="{{ panel.py0 }}" x2="{{ "%.1f"|format(tick.x) }}" y2="{{ panel.py0 + plot_h }}" stroke="{{ tick.stroke }}" stroke-width="1"{% if tick.dash %} stroke-dasharray="{{ tick.dash }}"{% endif %} />
+<text x="{{ "%.1f"|format(tick.x) }}" y="{{ panel.py0 + plot_h + 15 }}" text-anchor="middle" class="axis">{{ tick.label }}</text>
+{% endfor %}
+{% for tick in panel.y_ticks %}
+<line x1="{{ panel.px0 }}" y1="{{ "%.1f"|format(tick.y) }}" x2="{{ panel.px0 + plot_w }}" y2="{{ "%.1f"|format(tick.y) }}" class="grid" />
+{% if tick.label %}
+<text x="{{ panel.px0 - 8 }}" y="{{ "%.1f"|format(tick.y + 3) }}" text-anchor="end" class="axis">{{ tick.label }}</text>
+{% endif %}
+{% endfor %}
+{% for ref_y in panel.ref_lines_y %}
+<line x1="{{ panel.px0 }}" y1="{{ "%.1f"|format(ref_y) }}" x2="{{ panel.px0 + plot_w }}" y2="{{ "%.1f"|format(ref_y) }}" stroke="#6b7280" stroke-width="1" stroke-dasharray="4,3" />
+{% endfor %}
+<rect x="{{ panel.px0 }}" y="{{ panel.py0 }}" width="{{ plot_w }}" height="{{ plot_h }}" fill="none" stroke="#9ca3af" stroke-width="1" />
+{% for series in panel.series %}
+<polyline fill="none" stroke="{{ series.color }}" stroke-width="{{ series.width }}"{% if series.dash %} stroke-dasharray="{{ series.dash }}"{% endif %}{% if series.opacity %} opacity="{{ series.opacity }}"{% endif %} points="{{ series.points }}" />
+{% endfor %}
+<rect x="{{ panel.legend.x - 6 }}" y="{{ panel.legend.y - 11 }}" width="{{ panel.legend.width }}" height="{{ panel.legend.entries | length * 14 + 10 }}" rx="4" fill="#ffffff" fill-opacity="0.88" stroke="#e5e7eb" />
+{% for item in panel.legend.entries %}
+{% set iy = panel.legend.y + loop.index0 * 14 %}
+<line x1="{{ panel.legend.x }}" y1="{{ iy }}" x2="{{ panel.legend.x + 16 }}" y2="{{ iy }}" stroke="{{ item.color }}" stroke-width="2"{% if item.dash %} stroke-dasharray="{{ item.dash }}"{% endif %} />
+<text x="{{ panel.legend.x + 21 }}" y="{{ iy + 3 }}" class="axis">{{ item.label }}</text>
+{% endfor %}
+{% endfor %}
+</svg>

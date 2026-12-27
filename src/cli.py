@@ -247,6 +247,7 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
         agitation=args.agitation,
         upsampler=args.upsampler,
         readout_mode=args.readout,
+        include_darkroom_matrix=args.darkroom_matrix,
     )
     written = write_benchmark_artifacts(suite, output_dir=out_dir)
 
@@ -283,6 +284,38 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
             f"neut={r.colorimetry.neutral_srgb_max_spread:.4f}{extra_note}{s1_note} "
             f"({r.elapsed_seconds:.2f}s)"
         )
+    for dm in suite.darkroom_matrix:
+        p1 = next((pt for pt in dm.push_points if abs(pt.push_stops - 1.0) < 1e-6), None)
+        ag_std = next((pt for pt in dm.agitation_points if pt.agitation == "stand"), None)
+        r_scan = next((pt for pt in dm.readout_points if pt.readout_mode == "scanner"), None)
+        r_lb = next((pt for pt in dm.readout_points if pt.readout_mode == "lightbox"), None)
+        p1_str = f"+1EV={p1.speed_shift_ev:+.2f}EV" if p1 else ""
+        std_str = (
+            f" stand_lift={ag_std.mackie_boost_over_optics_5_15 * 100.0:+.1f}%" if ag_std else ""
+        )
+        chroma_delta = (
+            r_scan.colorchecker_mean_chroma_ratio - r_lb.colorchecker_mean_chroma_ratio
+            if r_scan and r_lb
+            else None
+        )
+        ro_str = f" scan-lb={chroma_delta:+.3f}" if chroma_delta is not None else ""
+        print(
+            f"  [MATRIX {dm.stock_key:<11}] {p1_str}{std_str}{ro_str} ({dm.elapsed_seconds:.2f}s)"
+        )
+
+    n_pass = sum(g.status == "PASS" for g in suite.gates)
+    n_fail = sum(g.status == "FAIL" for g in suite.gates)
+    n_skip = sum(g.status == "SKIP" for g in suite.gates)
+    gates_ok = n_fail == 0
+    verdict = "PASS" if gates_ok else "FAIL"
+    print(f"  Gates: {verdict} ({n_pass} passed, {n_fail} failed, {n_skip} skipped)")
+    for gate in suite.gates:
+        if gate.status == "FAIL":
+            print(
+                f"    FAIL [{gate.scope}] {gate.pillar} / {gate.name}: "
+                f"{gate.measured} (target: {gate.target})"
+            )
+
     for p in written:
         print(f"  -> {p}")
 
@@ -300,7 +333,7 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
         )
         _print_synthetic_target_results(target_path, width, height, target_results)
 
-    return 0
+    return 0 if gates_ok else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -482,6 +515,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--with-target",
         action="store_true",
         help="Also render the 14-stop HDR synthetic test target and Grain Microscope triptych",
+    )
+    bm.add_argument(
+        "--darkroom-matrix",
+        action="store_true",
+        help=(
+            "Sweep push/pull (-1..+2 EV), agitation (rotary/intermittent/stand), and "
+            "readout (scanner/lightbox) controls"
+        ),
     )
 
     return parser

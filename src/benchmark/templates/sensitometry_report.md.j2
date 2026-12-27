@@ -1,0 +1,211 @@
+# `filmsim` Quantitative Sensitometry & Physics Benchmark Report
+
+- **Generated (UTC):** `{{ suite.generated_utc }}`
+- **Seed:** `{{ suite.seed }}` | **Mode:** `{{ 'fast' if suite.fast_mode else 'full' }}` | **Readout:** `{{ suite.readout_mode }}` | **Upsampler:** `{{ suite.upsampler }}` | **Push:** `{{ "%+.1f"|format(suite.push_stops) }} EV` | **Agitation:** `{{ suite.agitation }}`
+- **Plots:** `sensitometry_hd_curves.svg`, `sensitometry_mtf_curves.svg`
+
+## 1. Executive Summary vs. Fujifilm Datasheets
+
+| Stock | Datasheet | D_min (V) | D_max (V / Target) | Gamma (0.5-2.0) | Lat (D=0.3..2.5) | ISO 10508 RMS (Meas / Target) | Mackie Peak (5-15 cy/mm) | MTF50 (cy/mm) | Neutral Spread (sRGB) |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+{% for r in suite.stocks %}
+| **{{ r.stock_name }}** (`{{ r.stock_key }}`) | {{ r.datasheet_ref }} | {{ "%.3f"|format(r.hd.d_min_visual) }} | {{ "%.2f"|format(r.hd.d_max_visual) }} / {{ "%.2f"|format(r.d_max_target) }} | {{ "%.2f"|format(r.hd.gamma_midscale) }} | {{ "%.2f"|format(r.hd.exposure_latitude_stops) }} stops | {{ "%.2f"|format(r.granularity.rms_visual) }} / {{ r.rms_granularity_target }} | {{ "%.1f"|format(r.mtf.mackie_peak_5_15_cymm * 100.0) }}% @ {{ "%.0f"|format(r.mtf.mackie_peak_freq_cymm) }} | {{ "%.1f"|format(r.mtf.mtf_50_freq_cymm) }} | {{ "%.4f"|format(r.colorimetry.neutral_srgb_max_spread) }} |
+{% endfor %}
+{% if suite.cross_stock_separation %}
+
+### Cross-Stock Character Separation
+
+| Comparison vs. Reference | dChroma Ratio | Sector dCR (skin / foliage / sky / warm) | dPeak Gamma | dD_max (V) | dISO RMS |
+| :--- | ---: | :--- | ---: | ---: | ---: |
+{% for cs in suite.cross_stock_separation %}
+{% set sec = cs.sector_chroma_deltas %}
+| `{{ cs.comparison_stock }}` vs. `{{ cs.reference_stock }}` | **{{ "%+.3f"|format(cs.delta_mean_chroma_ratio) }}** | `{{ "%+.3f"|format(sec.get('skin_tones', 0.0)) }} / {{ "%+.3f"|format(sec.get('foliage', 0.0)) }} / {{ "%+.3f"|format(sec.get('blue_sky', 0.0)) }} / {{ "%+.3f"|format(sec.get('warm_reds_oranges', 0.0)) }}` | {{ "%+.2f"|format(cs.delta_peak_gamma) }} | {{ "%+.2f"|format(cs.delta_d_max_visual) }} | {{ "%+.2f"|format(cs.delta_rms_granularity) }} |
+{% endfor %}
+{% endif %}
+{% if gates %}
+
+### Datasheet & Physics Gate Status
+
+- **Overall Verdict:** {{ '**PASS**' if gates_passed else '**FAIL**' }} (`{{ n_pass }}` passed, `{{ n_fail }}` failed, `{{ n_skip }}` skipped)
+
+| Scope | Pillar | Gate | Measured | Target | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+{% for gate in gates %}
+| `{{ gate.scope }}` | {{ gate.pillar }} | {{ gate.name }} | `{{ gate.measured }}` | `{{ gate.target }}` | {% if gate.status == 'PASS' %}**PASS**{% elif gate.status == 'FAIL' %}**FAIL**{% elif gate.detail %}SKIP ({{ gate.detail }}){% else %}SKIP{% endif %} |
+{% endfor %}
+{% endif %}
+{% if suite.darkroom_matrix %}
+
+---
+
+## Darkroom Control Matrix
+{% for dm in suite.darkroom_matrix %}
+
+### {{ dm.stock_name }} (`{{ dm.stock_key }}`, {{ "%.2f"|format(dm.elapsed_seconds) }} s)
+
+#### Push / Pull Processing (`agitation=rotary`)
+
+| Push (EV) | Mid-Gray D (V) | Exp @ net D=1 | Speed Shift (EV) | Mid-Scale Gamma | D_max (V) | Max CMY Spread |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+{% for pt in dm.push_points %}
+| `{{ "%+.1f"|format(pt.push_stops) }}` | {{ "%.3f"|format(pt.midgray_density_visual) }} | {{ "%.4f"|format(pt.exposure_at_net_d1) }} | **{{ "%+.2f"|format(pt.speed_shift_ev) }}** | {{ "%.3f"|format(pt.gamma_midscale) }} | {{ "%.2f"|format(pt.d_max_visual) }} | {{ "%.3f"|format(pt.max_channel_mismatch_od) }} |
+{% endfor %}
+
+#### Tank Agitation Regimes (`push=0.0 EV`)
+
+| Agitation | Mid-Gray D (V) | dMid vs Rotary (OD) | Mackie Peak (5-15 cy/mm) | Mackie Lift vs Optics | MTF50 (cy/mm) | Seam Contrast Boost (OD) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+{% for ag in dm.agitation_points %}
+| `{{ ag.agitation }}` | {{ "%.3f"|format(ag.midgray_density_visual) }} | {{ "%+.4f"|format(ag.midgray_delta_vs_rotary_od) }} | {{ "%.1f"|format(ag.mackie_peak_5_15_cymm * 100.0) }}% | **{{ "%+.1f"|format(ag.mackie_boost_over_optics_5_15 * 100.0) }}%** | {{ "%.1f"|format(ag.mtf_50_freq_cymm) }} | {{ "%+.4f"|format(ag.border_contrast_boost_od) }} |
+{% endfor %}
+
+#### Stage 5 Readout Modes (`push=0.0 EV`, `agitation=rotary`)
+
+| Readout | CC24 Mean Chroma Ratio | Neutral sRGB Spread | Max Clip Twist (deg) | 18% Mid-Gray sRGB |
+| :--- | ---: | ---: | ---: | :--- |
+{% for ro in dm.readout_points %}
+| `{{ ro.readout_mode }}` | **{{ "%.3f"|format(ro.colorchecker_mean_chroma_ratio) }}** | {{ "%.4f"|format(ro.neutral_srgb_max_spread) }} | {{ "%.2f"|format(ro.primary_max_clipping_hue_twist_deg) }} | `({{ "%.3f"|format(ro.midgray_srgb[0]) }}, {{ "%.3f"|format(ro.midgray_srgb[1]) }}, {{ "%.3f"|format(ro.midgray_srgb[2]) }})` |
+{% endfor %}
+{% endfor %}
+{% endif %}
+{% for r in suite.stocks %}
+{% set ref = datasheets.get(r.stock_key) %}
+{% set n_hd = r.hd.log10_h | length %}
+{% set hd_lo = r.hd.log10_h[0] if n_hd else -3.0 %}
+{% set hd_hi = r.hd.log10_h[-1] if n_hd else 1.5 %}
+{% set dens_label = densitometry_labels.get(r.hd.densitometry_mode, r.hd.densitometry_mode) %}
+
+---
+
+## {{ r.stock_name }} (`{{ r.stock_key }}` — {{ r.stock_code }}, {{ r.datasheet_ref }})
+
+*Completed in {{ "%.2f"|format(r.elapsed_seconds) }} s.*
+
+### A. Per-Channel H&D Characteristic Curves ({{ n_hd }} Steps, {{ "%+.1f"|format(hd_lo) }} to {{ "%+.1f"|format(hd_hi) }} log10 H)
+
+- **Densitometry:** `{{ dens_label }}`{% if r.hd.midgray_log10_h is not none %} | **Physical 18% gray anchor:** `{{ "%+.3f"|format(r.hd.midgray_log10_h) }} log10 H (lux·s)`{% endif %}
+
+| Channel | D_min | Mid-Gray (0 EV) | D_max | Mid-Scale Gamma | Notes |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| **Visual (Beer-Lambert)** | {{ "%.3f"|format(r.hd.d_min_visual) }} | {{ "%.3f"|format(r.hd.midgray_density_visual) }} | {{ "%.3f"|format(r.hd.d_max_visual) }} | {{ "%.3f"|format(r.hd.gamma_midscale) }} | Peak gamma = {{ "%.2f"|format(r.hd.gamma_max) }}, Lat = {{ "%.2f"|format(r.hd.exposure_latitude_stops) }} stops |
+| Cyan (Red layer) | {{ "%.3f"|format(r.hd.d_min_cmy[0]) }} | {{ "%.3f"|format(r.hd.midgray_density_cmy[0]) }} | {{ "%.3f"|format(r.hd.d_max_cmy[0]) }} | {{ "%.3f"|format(r.hd.gamma_midscale_cmy[0]) }} | Max CMY spread (active) = {{ "%.3f"|format(r.hd.max_channel_mismatch_od) }} OD |
+| Magenta (Green layer) | {{ "%.3f"|format(r.hd.d_min_cmy[1]) }} | {{ "%.3f"|format(r.hd.midgray_density_cmy[1]) }} | {{ "%.3f"|format(r.hd.d_max_cmy[1]) }} | {{ "%.3f"|format(r.hd.gamma_midscale_cmy[1]) }} | Exposure @ net D=1.00: {{ "%.4f"|format(r.hd.exposure_at_net_d1) }} |
+| Yellow (Blue layer) | {{ "%.3f"|format(r.hd.d_min_cmy[2]) }} | {{ "%.3f"|format(r.hd.midgray_density_cmy[2]) }} | {{ "%.3f"|format(r.hd.d_max_cmy[2]) }} | {{ "%.3f"|format(r.hd.gamma_midscale_cmy[2]) }} | {% if ref %}Datasheet target gamma {{ "%.2f"|format(ref.gamma_low) }}-{{ "%.2f"|format(ref.gamma_high) }}{% endif %} |
+{% if r.hd.datasheet_fit is not none %}
+{% set fit = r.hd.datasheet_fit %}
+
+#### Datasheet H&D Curve Tracking (`D = 0.3–3.0`, {{ dens_label }})
+
+- **Reference:** {{ fit.source }} | **Overall RMS / Max:** **{{ "%.3f"|format(fit.overall_rms_od) }} / {{ "%.3f"|format(fit.overall_max_abs_od) }} OD**
+
+| Channel | Overall RMS / Max | Toe (0.3–0.8) | Mid-scale (0.8–2.0) | Shoulder (2.0–3.0) | D_max (Meas / Ref) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+{% for ch in fit.channels %}
+| {{ ch.channel|capitalize }} | {{ "%.3f"|format(ch.overall.rms_od) }} / {{ "%.3f"|format(ch.overall.max_abs_od) }} | {{ "%.3f"|format(ch.toe.rms_od) }} / {{ "%.3f"|format(ch.toe.max_abs_od) }} | {{ "%.3f"|format(ch.midscale.rms_od) }} / {{ "%.3f"|format(ch.midscale.max_abs_od) }} | {{ "%.3f"|format(ch.shoulder.rms_od) }} / {{ "%.3f"|format(ch.shoulder.max_abs_od) }} | {{ "%.2f"|format(ch.d_max_measured) }} / {{ "%.2f"|format(ch.d_max_datasheet) }} |
+{% endfor %}
+{% endif %}
+
+### B. ISO 10508 Diffuse RMS Granularity & Selwyn Format Scaling
+
+- **48.0 um Circular Aperture (`{{ "%.2f"|format(r.granularity.sample_pitch_um) }} um/px`, `{{ r.granularity.patch_size_px }}x{{ r.granularity.patch_size_px }}` patch at net D = {{ "%.3f"|format(r.granularity.measured_net_density_visual) }}):** **RMS Visual = {{ "%.2f"|format(r.granularity.rms_visual) }}** (Datasheet target: **{{ r.granularity.datasheet_rms_target }}**; C/M/Y = {{ "%.2f"|format(r.granularity.rms_cmy[0]) }} / {{ "%.2f"|format(r.granularity.rms_cmy[1]) }} / {{ "%.2f"|format(r.granularity.rms_cmy[2]) }})
+- **Selwyn Format Scaling Ratios (vs. 35mm):** `apsc/35mm` = **{{ "%.3f"|format(r.granularity.selwyn_ratio_apsc_to_35mm) }}** (ideal 1.532), `645/35mm` = **{{ "%.3f"|format(r.granularity.selwyn_ratio_645_to_35mm) }}** (ideal 0.643)
+
+| Format | Long Edge (mm) | Pitch @ 6000px (um) | Net D (V) | Per-Pixel RMS | Selwyn G (OD*um) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+{% for sf in r.granularity.selwyn_formats %}
+| `{{ sf.film_format }}` | {{ "%.1f"|format(sf.film_long_mm) }} | {{ "%.3f"|format(sf.pixel_pitch_um) }} | {{ "%.3f"|format(sf.mean_net_density_visual) }} | {{ "%.2f"|format(sf.rms_per_pixel) }} | {{ "%.4f"|format(sf.selwyn_g_od_um) }} |
+{% endfor %}
+{% if r.granularity.nps_coarse_to_fine_ratio > 0.0 %}
+
+- **Grain Texture (Radial NPS, `OD^2·um^2`):** 10-40 cy/mm = `{{ "%.4f"|format(r.granularity.nps_low_10_40) }}`, 40-100 cy/mm = `{{ "%.4f"|format(r.granularity.nps_mid_40_100) }}`, 100-250 cy/mm = `{{ "%.4f"|format(r.granularity.nps_high_100_250) }}`, coarse/fine = **{{ "%.2f"|format(r.granularity.nps_coarse_to_fine_ratio) }}x**
+{% endif %}
+{% if r.granularity.multi_density_rms %}
+
+| Tone Zone | Target Net D | Measured Net D | ISO 10508 RMS | Exposure |
+| :--- | ---: | ---: | ---: | ---: |
+{% for pt in r.granularity.multi_density_rms %}
+| {{ pt.label }} | {{ "%.2f"|format(pt.target_net_density) }} | {{ "%.3f"|format(pt.measured_net_density_visual) }} | **{{ "%.2f"|format(pt.rms_visual) }}** | {{ "%.4f"|format(pt.exposure_linear) }} |
+{% endfor %}
+{% endif %}
+
+### C. Slanted-Edge MTF (ISO 12233, 1-120 cy/mm) & Optics Energy Conservation
+
+- **Optics Energy Conservation Max Error:** `{{ "%.2e"|format(r.mtf.optics_energy_conservation_err) }}`
+- **First-Developer Mackie-Line Peak (5-15 cy/mm):** **{{ "%.1f"|format(r.mtf.mackie_peak_5_15_cymm * 100.0) }}%** @ **{{ "%.0f"|format(r.mtf.mackie_peak_freq_cymm) }} cy/mm** (**{{ "%+.1f"|format(r.mtf.mackie_boost_over_optics_5_15 * 100.0) }}%** chemical lift above pure emulsion optics)
+- **Key Frequencies (Visual):** 10 cy/mm = {{ "%.1f"|format(r.mtf.mtf_at_10_cymm * 100.0) }}%, 30 cy/mm = {{ "%.1f"|format(r.mtf.mtf_at_30_cymm * 100.0) }}%, 50 cy/mm = {{ "%.1f"|format(r.mtf.mtf_at_50_cymm * 100.0) }}%
+- **50% MTF Frequency:** Visual = **{{ "%.1f"|format(r.mtf.mtf_50_freq_cymm) }} cy/mm** (R / G / B = {{ "%.1f"|format(r.mtf.mtf_50_freq_rgb_cymm[0]) }} / {{ "%.1f"|format(r.mtf.mtf_50_freq_rgb_cymm[1]) }} / {{ "%.1f"|format(r.mtf.mtf_50_freq_rgb_cymm[2]) }} cy/mm)
+{% if r.halation is not none %}
+{% set hal = r.halation %}
+
+#### HDR Specular Halation Profile (Point Source on Black)
+
+- **Specular Core / Far BG (Visual):** core D = **{{ "%.3f"|format(hal.core_density_visual) }}** (`E={{ "%.1f"|format(hal.peak_exposure) }}`), bg D = **{{ "%.3f"|format(hal.bg_density_visual) }}** (`E={{ "%.2f"|format(hal.background_exposure) }}`)
+- **Optical Halo Excess (30-100 um from rim):** R/G/B = `({{ "%.2e"|format(hal.optical_halo_excess_rgb_30_100[0]) }}, {{ "%.2e"|format(hal.optical_halo_excess_rgb_30_100[1]) }}, {{ "%.2e"|format(hal.optical_halo_excess_rgb_30_100[2]) }})`, R/B ratio = **{{ "%.2f"|format(hal.optical_halo_r_to_b_ratio) }}x**, red half-decay = **{{ "%.1f"|format(hal.optical_halo_half_reach_um) }} um**
+- **Slide Halo Density Lift (30-100 um from rim):** Visual = **{{ "%+.4f"|format(hal.halo_density_lift_visual_30_100) }} OD** (C/M/Y = `{{ "%+.4f"|format(hal.halo_density_lift_cmy_30_100[0]) }}` / `{{ "%+.4f"|format(hal.halo_density_lift_cmy_30_100[1]) }}` / `{{ "%+.4f"|format(hal.halo_density_lift_cmy_30_100[2]) }}` OD)
+{% endif %}
+{% if r.spatial_chemistry is not none %}
+{% set sc = r.spatial_chemistry %}
+
+#### 2D Spatial Chemistry & Inter-Image Boundary Check (Stage 3 Isolated)
+
+- **Dark/Bright Seam (6-30 um vs. 280-600 um):** dark shift = `{{ "%+.4f"|format(sc.dark_edge_density_shift_od) }} OD` ({{ "%.3f"|format(sc.dark_edge_d_visual) }} vs {{ "%.3f"|format(sc.dark_interior_d_visual) }}), bright shift = `{{ "%+.4f"|format(sc.bright_edge_density_shift_od) }} OD` ({{ "%.3f"|format(sc.bright_edge_d_visual) }} vs {{ "%.3f"|format(sc.bright_interior_d_visual) }}), **border contrast boost = `{{ "%+.4f"|format(sc.border_contrast_boost_od) }} OD`**, dev activity delta = `{{ "%.4f"|format(sc.dev_activity_edge_delta) }}`
+- **Red/Green Seam (IIE Cross-Layer Shift):** max CMY shift = `{{ "%.4f"|format(sc.chroma_max_edge_shift_od) }} OD`, red-side C/M/Y = `({{ "%+.4f"|format(sc.red_side_cmy_edge_shift_od[0]) }}, {{ "%+.4f"|format(sc.red_side_cmy_edge_shift_od[1]) }}, {{ "%+.4f"|format(sc.red_side_cmy_edge_shift_od[2]) }})`, green-side C/M/Y = `({{ "%+.4f"|format(sc.green_side_cmy_edge_shift_od[0]) }}, {{ "%+.4f"|format(sc.green_side_cmy_edge_shift_od[1]) }}, {{ "%+.4f"|format(sc.green_side_cmy_edge_shift_od[2]) }})`
+{% endif %}
+
+### D. Stock-Character & Colorimetry Audit
+
+- **Hard Safety Rails:** Neutral sRGB spread = `{{ "%.4f"|format(r.colorimetry.neutral_srgb_max_spread) }}` (Stage-1 actinic rel. spread `{{ "%.2e"|format(r.colorimetry.neutral_actinic_max_rel_spread) }}`, max Lab C* `{{ "%.2f"|format(r.colorimetry.neutral_max_chroma_ab) }}`), 18% mid-gray sRGB = `({{ "%.3f"|format(r.colorimetry.midgray_srgb[0]) }}, {{ "%.3f"|format(r.colorimetry.midgray_srgb[1]) }}, {{ "%.3f"|format(r.colorimetry.midgray_srgb[2]) }})`, **Max Clipping Hue Twist = {{ "%.2f"|format(r.colorimetry.primary_max_clipping_hue_twist_deg) }} deg** (< 0.50 deg)
+- **Overall Stock Character (24-Patch ColorChecker):** Mean Chroma Ratio = **{{ "%.3f"|format(r.colorimetry.colorchecker_mean_chroma_ratio) }}**, Tonal L* Span = **{{ "%.1f"|format(r.colorimetry.colorchecker_tonal_l_star_span) }}**, Mean/Max |Hue Shift| = {{ "%.2f"|format(r.colorimetry.colorchecker_mean_abs_hue_shift_deg) }} / {{ "%.2f"|format(r.colorimetry.colorchecker_max_abs_hue_shift_deg) }} deg, Out-of-sRGB Rate = **{{ "%.1f"|format(r.colorimetry.colorchecker_gamut_clip_rate * 100.0) }}%**
+- **Saturated Primaries (6 Probes):** Max |Hue Shift| = {{ "%.2f"|format(r.colorimetry.primary_max_abs_hue_shift_deg) }} deg, Out-of-sRGB Rate = **{{ "%.1f"|format(r.colorimetry.primary_gamut_clip_rate * 100.0) }}%**
+{% if r.colorimetry.sector_audits %}
+
+#### Memory-Color Sector Character
+
+| Sector | Patches | Chroma Ratio | Signed Hue Shift (deg) | Mean dL* | Tonal L* Span |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+{% for sec in r.colorimetry.sector_audits %}
+| `{{ sec.sector }}` | {{ sec.n_patches }} | **{{ "%.3f"|format(sec.mean_chroma_ratio) }}** | {{ "%+.2f"|format(sec.mean_hue_shift_deg) }} | {{ "%+.2f"|format(sec.mean_delta_l_star) }} | {{ "%.1f"|format(sec.tonal_l_star_span) }} |
+{% endfor %}
+{% endif %}
+
+| Saturated Probe | Output sRGB | Unclipped Slide sRGB | Hue Shift (deg) | Clip Twist (deg) | Out of sRGB? |
+| :--- | :--- | :--- | ---: | ---: | :--- |
+{% for p in r.colorimetry.patches if p.category == 'saturated_primary' %}
+| {{ p.name }} | `({{ "%.2f"|format(p.output_srgb_encoded[0]) }}, {{ "%.2f"|format(p.output_srgb_encoded[1]) }}, {{ "%.2f"|format(p.output_srgb_encoded[2]) }})` | `({{ "%+.2f"|format(p.unclipped_slide_linear_srgb[0]) }}, {{ "%+.2f"|format(p.unclipped_slide_linear_srgb[1]) }}, {{ "%+.2f"|format(p.unclipped_slide_linear_srgb[2]) }})` | {{ "%+.2f"|format(p.hue_shift_deg) }} | {{ "%+.2f"|format(p.clipping_hue_twist_deg) }} | {{ 'YES' if p.is_out_of_srgb_gamut else 'no' }} |
+{% endfor %}
+{% if r.colorimetry.planckian_sweep is not none %}
+{% set ps = r.colorimetry.planckian_sweep %}
+
+#### Planckian Illuminant Sweep ({{ ps.temperatures_k[0]|int }}–{{ ps.temperatures_k[-1]|int }} K, {{ ps.reference_white_k|int }} K Daylight Ref)
+
+- **5500 K Daylight Neutrality:** Direct Lab C* = `{{ "%.2f"|format(ps.neutral_5500k_direct_chroma_ab) }}`, LUT Lab C* = `{{ "%.2f"|format(ps.neutral_5500k_lut_chroma_ab) }}`, LUT sRGB spread = `{{ "%.4f"|format(ps.neutral_5500k_lut_srgb_spread) }}`
+- **Trajectory Smoothness & Agreement:** Max bend (Direct / LUT) = `{{ "%.1f"|format(ps.direct_max_bend_deg) }}° @ {{ ps.direct_max_bend_temp_k|int }} K` / `{{ "%.1f"|format(ps.lut_max_bend_deg) }}° @ {{ ps.lut_max_bend_temp_k|int }} K`, LUT vs. Direct dE2000 (mean / max) = `{{ "%.2f"|format(ps.lut_vs_direct_mean_delta_e2000) }} / {{ "%.2f"|format(ps.lut_vs_direct_max_delta_e2000) }}`, Monotonic b* (Direct / LUT) = `{{ ps.is_b_star_monotonic_direct }}` / `{{ ps.is_b_star_monotonic_lut }}`
+{% endif %}
+{% if r.colorimetry.spectral_upsampling is not none %}
+{% set su = r.colorimetry.spectral_upsampling %}
+
+#### Stage 1 Spectral Upsampling Ground Truth (`{{ su.upsampler_id }}`, LUT SHA-256 `{{ su.lut_sha256[:12] }}`)
+
+| Measured Dataset | Illuminant | R/G/B Mean Stop Err (EV) | RMS Stop Err (EV) | Max Stop Err (EV) | Pipeline Mean / Max dE2000 | Worst Patch |
+| :--- | :--- | :--- | ---: | ---: | ---: | :--- |
+{% for ds in [su.colorchecker_24, su.skin_foliage_heldout] + (su.non_d65_illuminants | list) %}
+| {{ ds.dataset_name }} | {{ ds.illuminant }} | `({{ "%.3f"|format(ds.mean_abs_stop_err_rgb[0]) }}, {{ "%.3f"|format(ds.mean_abs_stop_err_rgb[1]) }}, {{ "%.3f"|format(ds.mean_abs_stop_err_rgb[2]) }})` | {{ "%.4f"|format(ds.rms_stop_err) }} | {{ "%.4f"|format(ds.max_abs_stop_err) }} | {{ "%.2f"|format(ds.pipeline_mean_delta_e2000) }} / {{ "%.2f"|format(ds.pipeline_max_delta_e2000) }} | {{ ds.worst_patch_name }} ({{ "%.2f"|format(ds.worst_patch_delta_e2000) }}) |
+{% endfor %}
+{% if su.colorchecker_24.sector_breakdown %}
+
+| ColorChecker Sector (D65) | Patches | RMS Stop Err (EV) | Max Stop Err (EV) | Mean / Max dE2000 | Worst Patch |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+{% for sec in su.colorchecker_24.sector_breakdown %}
+| `{{ sec.sector }}` | {{ sec.n_patches }} | {{ "%.4f"|format(sec.rms_stop_err) }} | {{ "%.4f"|format(sec.max_abs_stop_err) }} | {{ "%.2f"|format(sec.pipeline_mean_delta_e2000) }} / {{ "%.2f"|format(sec.pipeline_max_delta_e2000) }} | {{ sec.worst_patch_name }} |
+{% endfor %}
+{% endif %}
+{% endif %}
+{% if r.colorimetry.dye_space_check is not none %}
+{% set it8 = r.colorimetry.dye_space_check %}
+
+#### Optional IT8 Dye-Space Cross-Check (`{{ it8.target_id }}`, {{ it8.standard }})
+
+- **Dye Reconstruction ({{ it8.n_patches }} patches):** Mean / p95 dE2000 = **{{ "%.2f"|format(it8.dye_reconstruction_mean_delta_e2000) }} / {{ "%.2f"|format(it8.dye_reconstruction_p95_delta_e2000) }}**, <= 3.0 dE2000 = **{{ "%.1f"|format(it8.within_3de_fraction * 100.0) }}%**, Gamut Area Ratio = **{{ "%.3f"|format(it8.gamut_area_ratio) }}**
+- **Neutral Gray Scale ({{ it8.n_neutral_patches }} patches):** Mean dE2000 = `{{ "%.2f"|format(it8.neutral_mean_delta_e2000) }}`, max Lab C* = `{{ "%.2f"|format(it8.neutral_max_chroma_ab) }}`, SHA-256 = `{{ it8.sha256[:12] }}`
+{% endif %}
+{% endfor %}

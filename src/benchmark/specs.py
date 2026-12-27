@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Literal
 
 import yaml
 
 from src.physics.chemistry import AgitationMode
 from src.physics.lightbox import DEFAULT_READOUT_MODE, ReadoutMode
 from src.utils.stocks import DensitometryMode
+
+GateStatus = Literal["PASS", "FAIL", "SKIP"]
 
 
 @dataclass(frozen=True)
@@ -425,6 +428,68 @@ class CrossStockSeparationAudit:
 
 
 @dataclass(frozen=True)
+class GateCheckResult:
+    """Single quantitative PASS/FAIL/SKIP verification check against a physical gate."""
+
+    pillar: str
+    name: str
+    status: GateStatus
+    measured: str
+    target: str
+    scope: str = "suite"
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class DarkroomPushPoint:
+    """Sensitometric response for one E-6 First-Developer push/pull stop setting."""
+
+    push_stops: float
+    midgray_density_visual: float
+    exposure_at_net_d1: float
+    speed_shift_ev: float
+    gamma_midscale: float
+    d_max_visual: float
+    max_channel_mismatch_od: float
+
+
+@dataclass(frozen=True)
+class DarkroomAgitationPoint:
+    """Mid-gray invariance and Mackie-line acutance response for one agitation regime."""
+
+    agitation: AgitationMode
+    midgray_density_visual: float
+    midgray_delta_vs_rotary_od: float
+    mackie_peak_5_15_cymm: float
+    mackie_boost_over_optics_5_15: float
+    mtf_50_freq_cymm: float
+    border_contrast_boost_od: float
+
+
+@dataclass(frozen=True)
+class DarkroomReadoutPoint:
+    """ColorChecker chroma and safety-rail response for one Stage 5 readout mode."""
+
+    readout_mode: ReadoutMode
+    colorchecker_mean_chroma_ratio: float
+    neutral_srgb_max_spread: float
+    primary_max_clipping_hue_twist_deg: float
+    midgray_srgb: tuple[float, float, float]
+
+
+@dataclass(frozen=True)
+class DarkroomMatrixStockResult:
+    """Darkroom control matrix sweep across push/pull, agitation, and readout for one stock."""
+
+    stock_key: str
+    stock_name: str
+    push_points: tuple[DarkroomPushPoint, ...]
+    agitation_points: tuple[DarkroomAgitationPoint, ...]
+    readout_points: tuple[DarkroomReadoutPoint, ...]
+    elapsed_seconds: float
+
+
+@dataclass(frozen=True)
 class BenchmarkSuiteReport:
     """Collection of per-stock quantitative reports with reproducible run metadata."""
 
@@ -437,6 +502,8 @@ class BenchmarkSuiteReport:
     agitation: AgitationMode = "rotary"
     readout_mode: ReadoutMode = DEFAULT_READOUT_MODE
     cross_stock_separation: tuple[CrossStockSeparationAudit, ...] = ()
+    gates: tuple[GateCheckResult, ...] = ()
+    darkroom_matrix: tuple[DarkroomMatrixStockResult, ...] = ()
 
     def to_dict(self) -> dict:
         """Convert the full benchmark suite report into a JSON-serializable dict."""

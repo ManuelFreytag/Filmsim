@@ -23,9 +23,11 @@ from src.benchmark import (
     StockBenchmarkReport,
     circular_aperture_kernel,
     default_benchmarks_dir,
+    evaluate_benchmark_gates,
     format_markdown_report,
     load_reference_specs,
     measure_colorimetry_audit,
+    measure_darkroom_matrix,
     measure_dye_space_it8_check,
     measure_halation_profile,
     measure_hd_curve,
@@ -46,7 +48,7 @@ from src.physics.lightbox import (
     get_status_filter_weights,
 )
 from src.physics.spectral import WAVELENGTHS_NM
-from src.pipeline import E6Pipeline
+from src.pipeline import DevelopConfig, E6Pipeline
 from src.utils.export import get_icc_profile_bytes
 from src.utils.stocks import DyeSpaceReferenceSpec, load_stock
 
@@ -995,6 +997,9 @@ def test_report_metadata_and_dynamic_hd_svg_bounds() -> None:
     assert "`stand`" in md
     assert "**Readout:** `lightbox`" in md
     assert "(4 Steps, -4.0 to +2.0 log10 H)" in md
+    assert "### Datasheet & Physics Gate Status" in md
+    assert "**PASS**" in md
+    assert "SKIP (" in md
 
     svg_root = ET.fromstring(render_hd_curves_svg(suite))
     tick_texts = {el.text for el in svg_root.iter() if el.tag.endswith("text")}
@@ -1111,3 +1116,207 @@ def test_scanner_vs_lightbox_sensitometry_invariance_and_colorimetry_lift() -> N
         assert col_scan.planckian_sweep is not None
         assert col_scan.planckian_sweep.is_b_star_monotonic_direct is True
         assert col_scan.planckian_sweep.is_b_star_monotonic_lut is True
+
+
+def test_pipeline_develop_records_stage_timings() -> None:
+    """Verify `E6Pipeline.develop()` records non-negative per-stage timings."""
+    pipe = E6Pipeline.from_stock("provia_100f")
+    scene = np.full((64, 64, 3), 0.18, dtype=np.float32)
+
+    res = pipe.develop(scene, DevelopConfig(samples_per_pixel=4, render_microscope=False))
+    assert res.stage_timings is not None
+    t = res.stage_timings
+    assert t.stage1_spectral_s >= 0.0
+    assert t.stage2_optics_s >= 0.0
+    assert t.stage3_chemistry_s >= 0.0
+    assert t.stage4_crystals_s > 0.0
+    assert t.stage5_readout_s >= 0.0
+    assert t.microscope_s == 0.0
+    stage_sum = (
+        t.stage1_spectral_s
+        + t.stage2_optics_s
+        + t.stage3_chemistry_s
+        + t.stage4_crystals_s
+        + t.stage5_readout_s
+    )
+    assert stage_sum <= res.elapsed_seconds + 0.05
+
+    res_micro = pipe.develop(
+        scene,
+        DevelopConfig(samples_per_pixel=4, render_microscope=True, microscope_size_px=64),
+    )
+    assert res_micro.stage_timings is not None
+    assert res_micro.stage_timings.microscope_s > 0.0
+
+
+def test_benchmark_gates_pass_fail_and_non_nominal_skip() -> None:
+    """Verify quality gates pass, catch regressions, and skip nominal targets on push."""
+    log_h = (-3.0, -1.5, 0.0, 1.5)
+    dens = (3.35, 2.1, 0.85, 0.10)
+    hd = HDCharacteristicResult(
+        log10_h=log_h,
+        exposure_linear=(1.8e-4, 5.7e-3, 0.18, 5.7),
+        ev_relative=(-9.97, -4.98, 0.0, 4.98),
+        density_c=dens,
+        density_m=dens,
+        density_y=dens,
+        density_visual=dens,
+        d_min_visual=0.10,
+        d_max_visual=3.35,
+        d_min_cmy=(0.10, 0.10, 0.10),
+        d_max_cmy=(3.35, 3.35, 3.35),
+        midgray_density_visual=0.85,
+        midgray_density_cmy=(0.85, 0.85, 0.85),
+        gamma_midscale=1.60,
+        gamma_midscale_cmy=(1.60, 1.60, 1.60),
+        gamma_max=2.0,
+        exposure_latitude_stops=4.8,
+        log10_h_at_d03=1.0,
+        log10_h_at_d25=-2.0,
+        max_channel_mismatch_od=0.10,
+        exposure_at_net_d1=0.16,
+    )
+    gran = GranularityResult(
+        aperture_diameter_um=48.0,
+        sample_pitch_um=0.25,
+        patch_size_px=256,
+        exposure_at_net_d1=0.16,
+        measured_net_density_visual=1.0,
+        rms_visual=8.2,
+        rms_cmy=(8.2, 8.2, 8.2),
+        datasheet_rms_target=8,
+        selwyn_formats=(),
+        selwyn_ratio_apsc_to_35mm=1.45,
+        selwyn_ratio_645_to_35mm=0.66,
+    )
+    mtf = SlantedEdgeMTFResult(
+        pixel_pitch_um=3.0,
+        edge_angle_deg=5.0,
+        frequencies_cymm=(1.0, 10.0, 50.0),
+        mtf_visual=(1.0, 1.04, 0.5),
+        mtf_red=(1.0, 1.0, 0.4),
+        mtf_green=(1.0, 1.04, 0.5),
+        mtf_blue=(1.0, 1.06, 0.6),
+        mackie_peak_5_15_cymm=1.04,
+        mackie_peak_freq_cymm=10.0,
+        mackie_boost_over_optics_5_15=0.07,
+        mtf_at_10_cymm=1.04,
+        mtf_at_30_cymm=0.75,
+        mtf_at_50_cymm=0.5,
+        mtf_50_freq_cymm=51.0,
+        mtf_50_freq_rgb_cymm=(40.0, 51.0, 60.0),
+        optics_energy_conservation_err=0.0,
+    )
+    col = ColorimetryAuditResult(
+        neutral_ramp_exposures=(0.18,),
+        neutral_actinic_max_rel_spread=1e-6,
+        neutral_srgb_max_spread=0.005,
+        neutral_max_chroma_ab=0.5,
+        midgray_srgb=(0.46, 0.46, 0.46),
+        colorchecker_mean_delta_e2000=5.0,
+        colorchecker_mean_chroma_ratio=1.0,
+        colorchecker_mean_abs_hue_shift_deg=2.0,
+        colorchecker_max_abs_hue_shift_deg=5.0,
+        colorchecker_gamut_clip_rate=0.0,
+        primary_max_abs_hue_shift_deg=2.0,
+        primary_max_clipping_hue_twist_deg=0.05,
+        primary_gamut_clip_rate=0.5,
+        patches=(),
+    )
+    report = StockBenchmarkReport(
+        stock_key="provia_100f",
+        stock_name="Fujichrome Provia 100F",
+        stock_code="RDP III",
+        datasheet_ref="AF3-036E",
+        iso=100,
+        d_max_target=3.35,
+        rms_granularity_target=8,
+        hd=hd,
+        granularity=gran,
+        mtf=mtf,
+        colorimetry=col,
+        elapsed_seconds=1.0,
+    )
+    suite_ok = BenchmarkSuiteReport(
+        generated_utc="2026-12-27T00:00:00Z",
+        seed=42,
+        fast_mode=True,
+        stocks=(report,),
+    )
+    gates_ok = evaluate_benchmark_gates(suite_ok)
+    assert all(g.status != "FAIL" for g in gates_ok)
+    assert sum(g.status == "PASS" for g in gates_ok) >= 8
+
+    # Broken quality metric (high neutral spread) triggers FAIL and renders **FAIL** in Markdown
+    bad_report = replace(report, colorimetry=replace(col, neutral_srgb_max_spread=0.09))
+    suite_bad = replace(suite_ok, stocks=(bad_report,))
+    gates_bad = evaluate_benchmark_gates(suite_bad)
+    assert any(g.status == "FAIL" for g in gates_bad)
+    assert any(g.name == "Neutral Axis Achromaticity" and g.status == "FAIL" for g in gates_bad)
+    md_bad = format_markdown_report(replace(suite_bad, gates=gates_bad))
+    assert "**FAIL**" in md_bad
+
+    # Non-nominal push=+1 skips datasheet targets while keeping hard safety rails PASS
+    suite_push = replace(suite_ok, push_stops=1.0)
+    gates_push = evaluate_benchmark_gates(suite_push)
+    assert all(g.status != "FAIL" for g in gates_push)
+    by_name = {g.name: g for g in gates_push}
+    assert by_name["Status A Mean D_max"].status == "SKIP"
+    assert by_name["Mid-Scale Gamma"].status == "SKIP"
+    assert by_name["ISO 10508 RMS"].status == "SKIP"
+    assert by_name["Neutral Axis Achromaticity"].status == "PASS"
+    assert by_name["Zero Clipping Hue Twist"].status == "PASS"
+
+
+def test_darkroom_matrix_push_agitation_and_readout_invariants() -> None:
+    """Verify darkroom matrix captures push speed/gamma, agitation invariance, and readout lift."""
+    dm = measure_darkroom_matrix("provia_100f", fast=True, seed=12345)
+    assert dm.stock_key == "provia_100f"
+    assert [pt.push_stops for pt in dm.push_points] == [-1.0, 0.0, 1.0, 2.0]
+    for i in range(len(dm.push_points) - 1):
+        assert dm.push_points[i].speed_shift_ev < dm.push_points[i + 1].speed_shift_ev
+    p_by_stop = {pt.push_stops: pt for pt in dm.push_points}
+    assert p_by_stop[-1.0].gamma_midscale < p_by_stop[0.0].gamma_midscale
+    assert p_by_stop[0.0].gamma_midscale < p_by_stop[1.0].gamma_midscale
+
+    assert [pt.agitation for pt in dm.agitation_points] == ["rotary", "intermittent", "stand"]
+    for pt in dm.agitation_points:
+        assert abs(pt.midgray_delta_vs_rotary_od) <= 0.02
+    a_by_mode = {pt.agitation: pt for pt in dm.agitation_points}
+    assert (
+        a_by_mode["stand"].mackie_boost_over_optics_5_15
+        > a_by_mode["intermittent"].mackie_boost_over_optics_5_15
+        > a_by_mode["rotary"].mackie_boost_over_optics_5_15
+    )
+
+    r_by_mode = {pt.readout_mode: pt for pt in dm.readout_points}
+    assert (
+        r_by_mode["scanner"].colorchecker_mean_chroma_ratio
+        > r_by_mode["lightbox"].colorchecker_mean_chroma_ratio + 0.10
+    )
+
+
+def test_benchmark_cli_gates_report(tmp_path: Path) -> None:
+    """Verify `filmsim benchmark --fast` writes explicit gate status lines to JSON & Markdown."""
+    out_dir = tmp_path / "out"
+    rc = cli_main(
+        [
+            "benchmark",
+            "--stock",
+            "provia_100f",
+            "--out",
+            str(out_dir),
+            "--seed",
+            "12345",
+            "--fast",
+        ]
+    )
+    assert rc == 0
+
+    md_text = (out_dir / "sensitometry_report.md").read_text(encoding="utf-8")
+    assert "### Datasheet & Physics Gate Status" in md_text
+    assert "**PASS**" in md_text
+
+    payload = json.loads((out_dir / "sensitometry_report.json").read_text(encoding="utf-8"))
+    assert len(payload["gates"]) > 0
+    assert all(g["status"] != "FAIL" for g in payload["gates"])
