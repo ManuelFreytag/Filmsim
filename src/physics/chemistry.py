@@ -344,6 +344,8 @@ def solve_e6_first_developer_chemistry(
     pixel_pitch_um: float,
     push_stops: float = 0.0,
     agitation: AgitationMode = "rotary",
+    *,
+    spatial_diffusion: bool = True,
 ) -> tuple[mx.array, mx.array]:
     """Solve 2D E-6 First-Developer exhaustion and inter-layer iodide inhibition fields.
 
@@ -353,6 +355,8 @@ def solve_e6_first_developer_chemistry(
     - `agitation` in `{"rotary", "intermittent", "stand"}`: modulates bulk developer replenishment
       and boundary-layer exhaustion for subtle vs. pronounced Mackie-line border acutance while
       keeping uniform 18% neutral gray anchored at unity.
+    - `spatial_diffusion`: when `False`, disables lateral diffusion so a batch of isolated uniform
+      patches can be solved identically in a single `(1, N, 3)` dispatch.
 
     Returns `(dev_activity, iodide_inhibition)` at full `(H, W)` resolution.
     """
@@ -375,6 +379,8 @@ def solve_e6_first_developer_chemistry(
         max(0.0, float(chemistry.developer_diffusion_um))
         * diffusion_scale
         * math.sqrt(dev_time_factor)
+        if spatial_diffusion
+        else 0.0
     )
     coarse_exposure, coarse_pitch_um, stride = _downsample_for_diffusion(
         actinic_exposure, pixel_pitch_um, eff_diffusion_um

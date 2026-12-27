@@ -39,7 +39,7 @@ from src.benchmark import (
     render_hd_curves_svg,
 )
 from src.cli import main as cli_main
-from src.physics.chemistry import solve_e6_first_developer_chemistry
+from src.physics.chemistry import AgitationMode, solve_e6_first_developer_chemistry
 from src.physics.crystals import fit_stock_sublayers_to_datasheet
 from src.physics.lightbox import (
     build_lightbox_tables,
@@ -1320,3 +1320,50 @@ def test_benchmark_cli_gates_report(tmp_path: Path) -> None:
     payload = json.loads((out_dir / "sensitometry_report.json").read_text(encoding="utf-8"))
     assert len(payload["gates"]) > 0
     assert all(g["status"] != "FAIL" for g in payload["gates"])
+
+
+def test_batched_uniform_chemistry_matches_2d_patches() -> None:
+    """Verify batched `spatial_diffusion=False` matches 2D diffused uniform patches."""
+    probes = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [0.18, 0.18, 0.18],
+            [2.5, 2.5, 2.5],
+            [0.8, 0.04, 0.03],
+            [0.03, 0.08, 0.9],
+        ],
+        dtype=np.float32,
+    )
+    regimes: tuple[tuple[float, AgitationMode], ...] = (
+        (0.0, "rotary"),
+        (1.0, "intermittent"),
+        (-1.0, "stand"),
+    )
+
+    for stock_key in ("provia_100f", "velvia_50"):
+        pipe = E6Pipeline.from_stock(stock_key)
+        sens = pipe.calibrated_crystals.base_sensitivities_rgb
+        row = mx.array(probes[None, :, :])
+
+        for push_stops, agitation in regimes:
+            dev_batch, inh_batch = solve_e6_first_developer_chemistry(
+                row,
+                pipe.stock,
+                sens,
+                pixel_pitch_um=6.0,
+                push_stops=push_stops,
+                agitation=agitation,
+                spatial_diffusion=False,
+            )
+            for idx, rgb in enumerate(probes):
+                patch = mx.array(np.broadcast_to(rgb, (8, 8, 3)).copy())
+                dev_2d, inh_2d = solve_e6_first_developer_chemistry(
+                    patch, pipe.stock, sens, 6.0, push_stops=push_stops, agitation=agitation
+                )
+                mx.eval(dev_2d, inh_2d)
+                np.testing.assert_allclose(
+                    dev_batch[0, idx], float(np.mean(np.asarray(dev_2d))), atol=1e-5
+                )
+                np.testing.assert_allclose(
+                    inh_batch[0, idx], np.mean(np.asarray(inh_2d), axis=(0, 1)), atol=1e-5
+                )

@@ -40,8 +40,8 @@ def solve_uniform_chemistry(
     push_stops: float = 0.0,
     agitation: AgitationMode = "rotary",
 ) -> tuple[float, np.ndarray]:
-    """Evaluate Stage 3 uniform-field chemistry through the real PDE solver on an 8x8 patch."""
-    patch = mx.array(np.broadcast_to(np.asarray(actinic_rgb, dtype=np.float32), (8, 8, 3)).copy())
+    """Evaluate Stage 3 uniform-field chemistry through the real solver without diffusion."""
+    patch = mx.array(np.asarray(actinic_rgb, dtype=np.float32).reshape(1, 1, 3))
     dev_map, inh_map = solve_e6_first_developer_chemistry(
         patch,
         stock=stock,
@@ -49,11 +49,9 @@ def solve_uniform_chemistry(
         pixel_pitch_um=pixel_pitch_um,
         push_stops=push_stops,
         agitation=agitation,
+        spatial_diffusion=False,
     )
-    mx.eval(dev_map, inh_map)
-    dev_val = float(np.mean(np.asarray(dev_map)))
-    inh_val = np.mean(np.asarray(inh_map), axis=(0, 1)).astype(np.float32)
-    return dev_val, inh_val
+    return float(dev_map[0, 0]), np.asarray(inh_map[0, 0], dtype=np.float32)
 
 
 def develop_uniform_patch_strip(
@@ -69,30 +67,27 @@ def develop_uniform_patch_strip(
     push_stops: float = 0.0,
     agitation: AgitationMode = "rotary",
 ) -> mx.array:
-    """Develop `(N, 3)` uniform actinic patches with isolated Stage 3 chemistry into Stage 4 CMY."""
-    n_patches = actinic_patches.shape[0]
-    exp_strip = np.empty((patch_px, n_patches * patch_px, 3), dtype=np.float32)
-    dev_strip = np.empty((patch_px, n_patches * patch_px), dtype=np.float32)
-    inh_strip = np.empty((patch_px, n_patches * patch_px, 3), dtype=np.float32)
-
-    for idx in range(n_patches):
-        dev_val, inh_val = solve_uniform_chemistry(
-            actinic_patches[idx],
-            stock,
-            calibrated.base_sensitivities_rgb,
-            pixel_pitch_um=pixel_pitch_um,
-            push_stops=push_stops,
-            agitation=agitation,
-        )
-        x0, x1 = idx * patch_px, (idx + 1) * patch_px
-        exp_strip[:, x0:x1, :] = actinic_patches[idx]
-        dev_strip[:, x0:x1] = dev_val
-        inh_strip[:, x0:x1, :] = inh_val
+    """Develop `(N, 3)` uniform actinic patches in one isolated Stage 3 dispatch into CMY."""
+    patches_f32 = np.asarray(actinic_patches, dtype=np.float32)
+    strip_w = patches_f32.shape[0] * patch_px
+    exp_row = mx.array(patches_f32[None, :, :])
+    dev_row, inh_row = solve_e6_first_developer_chemistry(
+        exp_row,
+        stock=stock,
+        base_sensitivities_rgb=calibrated.base_sensitivities_rgb,
+        pixel_pitch_um=pixel_pitch_um,
+        push_stops=push_stops,
+        agitation=agitation,
+        spatial_diffusion=False,
+    )
+    exp_strip = mx.broadcast_to(mx.repeat(exp_row, patch_px, axis=1), (patch_px, strip_w, 3))
+    dev_strip = mx.broadcast_to(mx.repeat(dev_row, patch_px, axis=1), (patch_px, strip_w))
+    inh_strip = mx.broadcast_to(mx.repeat(inh_row, patch_px, axis=1), (patch_px, strip_w, 3))
 
     return simulate_crystals_and_dye_clouds(
-        actinic_exposure=mx.array(exp_strip),
-        dev_activity=mx.array(dev_strip),
-        iodide_inhibition=mx.array(inh_strip),
+        actinic_exposure=exp_strip,
+        dev_activity=dev_strip,
+        iodide_inhibition=inh_strip,
         stock=stock,
         calibrated=calibrated,
         origin_x_um=origin_um,
