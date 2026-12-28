@@ -9,6 +9,8 @@ from pathlib import Path
 
 from src import __version__
 from src.benchmark import (
+    DarkroomMatrixStockResult,
+    StockBenchmarkReport,
     SyntheticTargetStockResult,
     benchmark_stocks,
     run_synthetic_target_benchmark,
@@ -242,6 +244,64 @@ def _cmd_test_target(args: argparse.Namespace) -> int:
     return 0
 
 
+def _format_stock_benchmark_line(report: StockBenchmarkReport) -> str:
+    """Format a concise single-stock quantitative benchmark summary line."""
+    extras: list[str] = []
+    if report.hd.datasheet_fit is not None:
+        fit = report.hd.datasheet_fit
+        extras.append(f"HDfit={fit.overall_rms_od:.3f}/{fit.overall_max_abs_od:.3f}OD")
+    if report.granularity.nps_coarse_to_fine_ratio > 0.0:
+        extras.append(f"NPS={report.granularity.nps_coarse_to_fine_ratio:.1f}x")
+    if report.halation is not None:
+        extras.append(
+            f"haloR/B={report.halation.optical_halo_r_to_b_ratio:.1f}x/"
+            f"{report.halation.optical_halo_half_reach_um:.0f}um"
+        )
+    if report.spatial_chemistry is not None:
+        extras.append(f"edge={report.spatial_chemistry.border_contrast_boost_od:+.3f}OD")
+    segments = [
+        f"Dmin={report.hd.d_min_visual:.3f} Dmax={report.hd.d_max_visual:.2f}/"
+        f"{report.d_max_target:.2f} gamma={report.hd.gamma_midscale:.2f} "
+        f"lat={report.hd.exposure_latitude_stops:.2f}EV",
+        f"RMS={report.granularity.rms_visual:.2f}/{report.rms_granularity_target}",
+        f"Mackie={report.mtf.mackie_peak_5_15_cymm * 100.0:.1f}%"
+        f"@{report.mtf.mackie_peak_freq_cymm:.0f} MTF50={report.mtf.mtf_50_freq_cymm:.1f}cy/mm",
+        " ".join([f"neut={report.colorimetry.neutral_srgb_max_spread:.4f}", *extras]),
+    ]
+    if report.colorimetry.spectral_upsampling is not None:
+        upsampling = report.colorimetry.spectral_upsampling
+        segments.append(
+            f"S1[{upsampling.upsampler_id}] CC24={upsampling.colorchecker_24.rms_stop_err:.3f}EV/"
+            f"dE={upsampling.colorchecker_24.pipeline_mean_delta_e2000:.2f} "
+            f"SkinFol={upsampling.skin_foliage_heldout.rms_stop_err:.3f}EV/"
+            f"dE={upsampling.skin_foliage_heldout.pipeline_mean_delta_e2000:.2f}"
+        )
+    return f"  [{report.stock_key:<11}] {' | '.join(segments)} ({report.elapsed_seconds:.2f}s)"
+
+
+def _format_darkroom_matrix_line(matrix_result: DarkroomMatrixStockResult) -> str:
+    """Format a concise darkroom control matrix summary line for one stock."""
+    push_by_stop = {round(point.push_stops, 2): point for point in matrix_result.push_points}
+    agit_by_mode = {point.agitation: point for point in matrix_result.agitation_points}
+    readout_by_mode = {point.readout_mode: point for point in matrix_result.readout_points}
+    matrix_parts: list[str] = []
+    if 1.0 in push_by_stop:
+        matrix_parts.append(f"+1EV={push_by_stop[1.0].speed_shift_ev:+.2f}EV")
+    if "stand" in agit_by_mode:
+        lift_pct = agit_by_mode["stand"].mackie_boost_over_optics_5_15 * 100.0
+        matrix_parts.append(f"stand_lift={lift_pct:+.1f}%")
+    if "scanner" in readout_by_mode and "lightbox" in readout_by_mode:
+        delta = (
+            readout_by_mode["scanner"].colorchecker_mean_chroma_ratio
+            - readout_by_mode["lightbox"].colorchecker_mean_chroma_ratio
+        )
+        matrix_parts.append(f"scan-lb={delta:+.3f}")
+    return (
+        f"  [MATRIX {matrix_result.stock_key:<11}] {' '.join(matrix_parts)} "
+        f"({matrix_result.elapsed_seconds:.2f}s)"
+    )
+
+
 def _cmd_benchmark(args: argparse.Namespace) -> int:
     """Run quantitative H&D, ISO 10508 RMS granularity, MTF, and colorimetry benchmarks."""
     stock_keys = _resolve_stock_selection(args.stock)
@@ -270,55 +330,11 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
     )
     written = write_benchmark_artifacts(suite, output_dir=out_dir)
 
-    for r in suite.stocks:
-        extras: list[str] = []
-        if r.hd.datasheet_fit is not None:
-            fit = r.hd.datasheet_fit
-            extras.append(f"HDfit={fit.overall_rms_od:.3f}/{fit.overall_max_abs_od:.3f}OD")
-        if r.granularity.nps_coarse_to_fine_ratio > 0.0:
-            extras.append(f"NPS={r.granularity.nps_coarse_to_fine_ratio:.1f}x")
-        if r.halation is not None:
-            extras.append(
-                f"haloR/B={r.halation.optical_halo_r_to_b_ratio:.1f}x/"
-                f"{r.halation.optical_halo_half_reach_um:.0f}um"
-            )
-        if r.spatial_chemistry is not None:
-            extras.append(f"edge={r.spatial_chemistry.border_contrast_boost_od:+.3f}OD")
-        segments = [
-            f"Dmin={r.hd.d_min_visual:.3f} Dmax={r.hd.d_max_visual:.2f}/{r.d_max_target:.2f} "
-            f"gamma={r.hd.gamma_midscale:.2f} lat={r.hd.exposure_latitude_stops:.2f}EV",
-            f"RMS={r.granularity.rms_visual:.2f}/{r.rms_granularity_target}",
-            f"Mackie={r.mtf.mackie_peak_5_15_cymm * 100.0:.1f}%@{r.mtf.mackie_peak_freq_cymm:.0f} "
-            f"MTF50={r.mtf.mtf_50_freq_cymm:.1f}cy/mm",
-            " ".join([f"neut={r.colorimetry.neutral_srgb_max_spread:.4f}", *extras]),
-        ]
-        if r.colorimetry.spectral_upsampling is not None:
-            su = r.colorimetry.spectral_upsampling
-            segments.append(
-                f"S1[{su.upsampler_id}] CC24={su.colorchecker_24.rms_stop_err:.3f}EV/"
-                f"dE={su.colorchecker_24.pipeline_mean_delta_e2000:.2f} "
-                f"SkinFol={su.skin_foliage_heldout.rms_stop_err:.3f}EV/"
-                f"dE={su.skin_foliage_heldout.pipeline_mean_delta_e2000:.2f}"
-            )
-        print(f"  [{r.stock_key:<11}] {' | '.join(segments)} ({r.elapsed_seconds:.2f}s)")
+    for report in suite.stocks:
+        print(_format_stock_benchmark_line(report))
 
-    for dm in suite.darkroom_matrix:
-        push_by_stop = {round(pt.push_stops, 2): pt for pt in dm.push_points}
-        agit_by_mode = {pt.agitation: pt for pt in dm.agitation_points}
-        readout_by_mode = {pt.readout_mode: pt for pt in dm.readout_points}
-        matrix_parts: list[str] = []
-        if 1.0 in push_by_stop:
-            matrix_parts.append(f"+1EV={push_by_stop[1.0].speed_shift_ev:+.2f}EV")
-        if "stand" in agit_by_mode:
-            lift_pct = agit_by_mode["stand"].mackie_boost_over_optics_5_15 * 100.0
-            matrix_parts.append(f"stand_lift={lift_pct:+.1f}%")
-        if "scanner" in readout_by_mode and "lightbox" in readout_by_mode:
-            delta = (
-                readout_by_mode["scanner"].colorchecker_mean_chroma_ratio
-                - readout_by_mode["lightbox"].colorchecker_mean_chroma_ratio
-            )
-            matrix_parts.append(f"scan-lb={delta:+.3f}")
-        print(f"  [MATRIX {dm.stock_key:<11}] {' '.join(matrix_parts)} ({dm.elapsed_seconds:.2f}s)")
+    for matrix_result in suite.darkroom_matrix:
+        print(_format_darkroom_matrix_line(matrix_result))
 
     n_pass = sum(g.status == "PASS" for g in suite.gates)
     n_fail = sum(g.status == "FAIL" for g in suite.gates)

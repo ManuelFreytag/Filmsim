@@ -119,7 +119,10 @@ def parse_cgats_it8_file(
     for row in rows:
         if len(row) < n_cols:
             continue
-        sample_ids.append(row[id_col].strip('"') if id_col is not None else f"P{len(sample_ids)}")
+        sample_id = (
+            row[id_col].strip('"') if id_col is not None else f"P{len(sample_ids)}"
+        )
+        sample_ids.append(sample_id)
         if has_xyz:
             values.append(
                 [
@@ -200,15 +203,25 @@ def measure_dye_space_it8_check(
         # (3_xyz, 3_dye)
         return illum_cmfs_d65.T @ (-_LN10 * t_pure[:, None] * dyes.T)
 
+    def _residual_rgb(u_vec: np.ndarray, target_xyz: np.ndarray) -> np.ndarray:
+        return _predict_xyz(u_vec) - target_xyz
+
+    def _jacobian_rgb(u_vec: np.ndarray, _target_xyz: np.ndarray) -> np.ndarray:
+        return _jac_xyz(u_vec)
+
+    def _residual_neutral(u_scalar: np.ndarray, target_xyz: np.ndarray) -> np.ndarray:
+        return _predict_xyz(np.array([u_scalar[0], u_scalar[0], u_scalar[0]])) - target_xyz
+
     n_patches = len(sample_ids)
     xyz_fit = np.empty((n_patches, 3), dtype=np.float64)
     u_init = np.array([0.35, 0.35, 0.35], dtype=np.float64)
     for idx in range(n_patches):
         target = xyz_ref[idx]
         sol = least_squares(
-            lambda u, tgt=target: _predict_xyz(u) - tgt,
+            _residual_rgb,
             u_init,
-            jac=lambda u, _tgt=target: _jac_xyz(u),
+            jac=_jacobian_rgb,
+            args=(target,),
             bounds=(0.0, 1.35),
             ftol=1e-6,
             xtol=1e-6,
@@ -232,8 +245,9 @@ def measure_dye_space_it8_check(
         for j, idx in enumerate(neutral_indices):
             target = xyz_ref[idx]
             sol_1d = least_squares(
-                lambda u, tgt=target: _predict_xyz(np.array([u[0], u[0], u[0]])) - tgt,
+                _residual_neutral,
                 np.array([0.35], dtype=np.float64),
+                args=(target,),
                 bounds=(0.0, 1.35),
                 ftol=1e-6,
                 xtol=1e-6,
@@ -279,9 +293,11 @@ def measure_dye_space_it8_check(
     it8_area = _convex_hull_area_2d(lab_ref[:, 1:3])
     gamut_ratio = (model_area / it8_area) if it8_area > 1e-6 else 1.0
 
+    target_id = ref.target_id if ref is not None else file_path.stem
+    standard = ref.standard if ref is not None else "IT8.7/1"
     return DyeSpaceIT8CheckResult(
-        target_id=ref.target_id if ref is not None else file_path.stem,
-        standard=ref.standard if ref is not None else "IT8.7/1",
+        target_id=target_id,
+        standard=standard,
         source_path=str(file_path),
         sha256=actual_sha,
         n_patches=n_patches,

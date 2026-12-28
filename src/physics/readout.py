@@ -531,6 +531,33 @@ def _build_c41_scanner_density_lut(
     return out_d_bal, calibration
 
 
+def _build_lightbox_cmy_lut(
+    flat_u: np.ndarray,
+    *,
+    d_min_spectrum: np.ndarray,
+    effective_deltas: np.ndarray,
+    illum_spd: np.ndarray,
+    cmfs: np.ndarray,
+    viewing_flare: float,
+    adapt_to_clear_base: bool,
+) -> np.ndarray:
+    """Evaluate broadband D55 lightbox transmission projected into unclipped linear D65 sRGB."""
+    illum_cmfs, _, xyz_to_d65_srgb = _build_lightbox_projection(
+        illum_spd, cmfs, d_min_spectrum, adapt_to_clear_base=adapt_to_clear_base
+    )
+    n_total = flat_u.shape[0]
+    out_lut = np.empty((n_total, 3), dtype=np.float32)
+    chunk = 8192
+    for start in range(0, n_total, chunk):
+        end = min(start + chunk, n_total)
+        u_batch = flat_u[start:end]
+        d_spec = np.maximum(d_min_spectrum[None, :] + u_batch @ effective_deltas, 0.0)
+        trans = np.power(10.0, -d_spec) + viewing_flare
+        xyz = trans @ illum_cmfs
+        out_lut[start:end] = (xyz @ xyz_to_d65_srgb).astype(np.float32)
+    return out_lut
+
+
 def build_readout_tables(
     stock: FilmStock,
     lut_size: int = DEFAULT_CMY_LUT_SIZE,
@@ -587,19 +614,15 @@ def build_readout_tables(
             wavelengths_nm=wavelengths,
         )
     else:
-        illum_cmfs, _, xyz_to_d65_srgb = _build_lightbox_projection(
-            illum_spd, cmfs, d_min_spectrum, adapt_to_clear_base=not stock.is_negative
+        out_lut = _build_lightbox_cmy_lut(
+            flat_u,
+            d_min_spectrum=d_min_spectrum,
+            effective_deltas=effective_deltas,
+            illum_spd=illum_spd,
+            cmfs=cmfs,
+            viewing_flare=stock.viewing_flare,
+            adapt_to_clear_base=not stock.is_negative,
         )
-        n_total = flat_u.shape[0]
-        out_lut = np.empty((n_total, 3), dtype=np.float32)
-        chunk = 8192
-        for start in range(0, n_total, chunk):
-            end = min(start + chunk, n_total)
-            u_batch = flat_u[start:end]
-            d_spec = np.maximum(d_min_spectrum[None, :] + u_batch @ effective_deltas, 0.0)
-            trans = np.power(10.0, -d_spec) + stock.viewing_flare
-            xyz = trans @ illum_cmfs
-            out_lut[start:end] = (xyz @ xyz_to_d65_srgb).astype(np.float32)
 
     lut_3d = out_lut.reshape((lut_size, lut_size, lut_size, 3))
     lut_mx = mx.array(lut_3d.reshape(-1))

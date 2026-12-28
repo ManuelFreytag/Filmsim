@@ -76,12 +76,15 @@ def generate_synthetic_test_target(width: int = 1800, height: int = 1200) -> np.
     dark_box = np.full((y_top_end, width - sky_w, 3), 0.008, dtype=np.float32)
     bh, bw, _ = dark_box.shape
     by, bx = np.ogrid[:bh, :bw]
-    for idx, (fx, rad, intensity) in enumerate(
-        [(0.20, 3.0, 6.0), (0.42, 6.0, 5.0), (0.66, 11.0, 4.0)]
-    ):
+    point_sources = (
+        (0.20, 3.0, 6.0, (1.0, 0.95, 0.90)),
+        (0.42, 6.0, 5.0, (1.0, 0.95, 0.90)),
+        (0.66, 11.0, 4.0, (1.0, 0.55, 0.20)),
+    )
+    for fx, rad, intensity, rgb_tint in point_sources:
         cx_p, cy_p = int(bw * fx), int(bh * 0.42)
         dist2 = (bx - cx_p) ** 2 + (by - cy_p) ** 2
-        color = np.array([1.0, 0.95, 0.90] if idx != 2 else [1.0, 0.55, 0.20], dtype=np.float32)
+        color = np.array(rgb_tint, dtype=np.float32)
         dark_box[dist2 <= rad * rad] = intensity * color
 
     # High-contrast specular white bar against deep black for Mackie-line MTF edge inspection

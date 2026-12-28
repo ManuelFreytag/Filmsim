@@ -465,10 +465,11 @@ def _parse_dye_space_reference(raw: dict[str, Any]) -> DyeSpaceReferenceSpec:
     if not target_id:
         raise ValueError("dye_space_reference.target_id must be a non-empty string")
     raw_sha = raw.get("sha256")
+    normalized_sha = str(raw_sha).strip().lower() if raw_sha else None
     return DyeSpaceReferenceSpec(
         target_id=target_id,
         standard=str(raw.get("standard", "IT8.7/1")).strip() or "IT8.7/1",
-        sha256=str(raw_sha).strip().lower() if raw_sha else None,
+        sha256=normalized_sha,
         illuminant=str(raw.get("illuminant", "D50")).strip() or "D50",
     )
 
@@ -531,6 +532,126 @@ def _parse_scanner_spec(raw: dict[str, Any]) -> ScannerSpec:
     )
 
 
+def _parse_rgb_or_scalar(
+    section: dict[str, Any],
+    *,
+    rgb_key: str,
+    scalar_key: str,
+    section_label: str,
+) -> tuple[float, tuple[float, float, float]]:
+    """Parse either a per-channel RGB triplet (dict or 3-list) or a uniform scalar target."""
+    raw_rgb = section.get(rgb_key)
+    if raw_rgb is None:
+        scalar = float(section[scalar_key])
+        return scalar, (scalar, scalar, scalar)
+    if isinstance(raw_rgb, dict):
+        triplet = (float(raw_rgb["red"]), float(raw_rgb["green"]), float(raw_rgb["blue"]))
+    else:
+        if len(raw_rgb) != 3:
+            raise ValueError(f"{section_label}.{rgb_key} must have 3 values")
+        triplet = (float(raw_rgb[0]), float(raw_rgb[1]), float(raw_rgb[2]))
+    mean_scalar = float(section.get(scalar_key, sum(triplet) / 3.0))
+    return mean_scalar, triplet
+
+
+def _parse_crystals_spec(raw_cryst: dict[str, Any]) -> CrystalSpec:
+    """Parse and validate crystal sublayers, layer distributions, and midgray target."""
+    if raw_cryst.get("sublayers_rgb") is not None:
+        raw_sub_rgb = raw_cryst["sublayers_rgb"]
+        sublayers_rgb = (
+            _parse_sublayer_list(raw_sub_rgb["red"]),
+            _parse_sublayer_list(raw_sub_rgb["green"]),
+            _parse_sublayer_list(raw_sub_rgb["blue"]),
+        )
+        sublayers = (
+            _parse_sublayer_list(raw_cryst["sublayers"])
+            if raw_cryst.get("sublayers") is not None
+            else sublayers_rgb[1]
+        )
+    else:
+        sublayers = _parse_sublayer_list(raw_cryst["sublayers"])
+        sublayers_rgb = (sublayers, sublayers, sublayers)
+
+    midgray_target, midgray_rgb = _parse_rgb_or_scalar(
+        raw_cryst,
+        rgb_key="midgray_density_target_rgb",
+        scalar_key="midgray_density_target",
+        section_label="crystals",
+    )
+
+    layers_rgb = tuple(
+        LayerCrystalSpec(
+            crystals_per_cell=float(raw_cryst["layers"][channel]["crystals_per_cell"]),
+            mean_radius_um=float(raw_cryst["layers"][channel]["mean_radius_um"]),
+            lognormal_sigma=float(raw_cryst["layers"][channel]["lognormal_sigma"]),
+        )
+        for channel in ("red", "green", "blue")
+    )
+    for layer in layers_rgb:
+        if layer.crystals_per_cell <= 0.0:
+            raise ValueError(f"crystals_per_cell must be positive, got {layer.crystals_per_cell}")
+
+    photon_threshold = int(raw_cryst["photon_threshold"])
+    if photon_threshold < 1:
+        raise ValueError(f"photon_threshold must be >= 1, got {photon_threshold}")
+
+    return CrystalSpec(
+        cell_size_um=float(raw_cryst["cell_size_um"]),
+        photon_threshold=photon_threshold,
+        dye_cloud_sigma_multiplier=float(raw_cryst["dye_cloud_sigma_multiplier"]),
+        midgray_density_target=midgray_target,
+        sublayers=sublayers,
+        layers_rgb=layers_rgb,  # type: ignore[arg-type]
+        sublayers_rgb=sublayers_rgb,
+        midgray_density_target_rgb=midgray_rgb,
+    )
+
+
+def _parse_optics_spec(raw_optics: dict[str, Any]) -> OpticsSpec:
+    """Parse and validate 3- or 4-layer Mie turbidity MTF and halation parameters."""
+    hal_radii = tuple(float(val) for val in raw_optics["halation"]["radius_um"])
+    hal_strengths = tuple(float(val) for val in raw_optics["halation"]["strength"])
+    if len(hal_radii) not in (3, 4) or len(hal_strengths) not in (3, 4):
+        raise ValueError("optics.halation radius_um and strength must have 3 or 4 entries")
+    mtf_section = raw_optics["mtf_sigma_um"]
+    mtf_4th = float(mtf_section["cyan_4th"]) if mtf_section.get("cyan_4th") is not None else None
+    return OpticsSpec(
+        mtf_sigma_um=(
+            float(mtf_section["red"]),
+            float(mtf_section["green"]),
+            float(mtf_section["blue"]),
+        ),
+        halation_radius_um=(hal_radii[0], hal_radii[1], hal_radii[2]),
+        halation_strength=(hal_strengths[0], hal_strengths[1], hal_strengths[2]),
+        mtf_sigma_cyan_4th_um=mtf_4th,
+        halation_radius_cyan_4th_um=hal_radii[3] if len(hal_radii) == 4 else None,
+        halation_strength_cyan_4th=hal_strengths[3] if len(hal_strengths) == 4 else None,
+    )
+
+
+def _parse_chemistry_spec(raw_chem: dict[str, Any]) -> ChemistrySpec:
+    """Parse and validate developer diffusion, exhaustion, and inter-image/DIR parameters."""
+    raw_dir_4th = raw_chem.get("cyan_4th_dir_weights")
+    dir_4th: tuple[float, float, float] | None = None
+    if raw_dir_4th is not None:
+        if len(raw_dir_4th) != 3:
+            raise ValueError("chemistry.cyan_4th_dir_weights must have 3 entries [R, G, B]")
+        dir_4th = (float(raw_dir_4th[0]), float(raw_dir_4th[1]), float(raw_dir_4th[2]))
+    raw_push_slope = raw_chem.get("push_contrast_slope")
+    push_slope = float(raw_push_slope) if raw_push_slope is not None else None
+    return ChemistrySpec(
+        diffusion_steps=int(raw_chem["diffusion_steps"]),
+        developer_diffusion_um=float(raw_chem["developer_diffusion_um"]),
+        exhaustion_strength=float(raw_chem["exhaustion_strength"]),
+        agitation_rate=float(raw_chem["agitation_rate"]),
+        inter_image_matrix=tuple(
+            tuple(float(entry) for entry in row) for row in raw_chem["inter_image_matrix"]
+        ),  # type: ignore[arg-type]
+        cyan_4th_dir_weights=dir_4th,
+        push_contrast_slope=push_slope,
+    )
+
+
 def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> FilmStock:
     """Load a FilmStock specification from a stock key (e.g. 'provia_100f') or YAML file path."""
     candidate = Path(name_or_path)
@@ -553,59 +674,7 @@ def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> Film
 
     sens = data["spectral_sensitivity"]
     dyes = data["spectral_dyes"]
-    opt = data["optics"]
-    chem = data["chemistry"]
-    cryst = data["crystals"]
     light = data["lightbox"]
-
-    if cryst.get("sublayers_rgb") is not None:
-        raw_srgb = cryst["sublayers_rgb"]
-        sublayers_rgb = (
-            _parse_sublayer_list(raw_srgb["red"]),
-            _parse_sublayer_list(raw_srgb["green"]),
-            _parse_sublayer_list(raw_srgb["blue"]),
-        )
-        sublayers = (
-            _parse_sublayer_list(cryst["sublayers"])
-            if cryst.get("sublayers") is not None
-            else sublayers_rgb[1]
-        )
-    else:
-        sublayers = _parse_sublayer_list(cryst["sublayers"])
-        sublayers_rgb = (sublayers, sublayers, sublayers)
-
-    if cryst.get("midgray_density_target_rgb") is not None:
-        raw_mid_rgb = cryst["midgray_density_target_rgb"]
-        if isinstance(raw_mid_rgb, dict):
-            midgray_rgb = (
-                float(raw_mid_rgb["red"]),
-                float(raw_mid_rgb["green"]),
-                float(raw_mid_rgb["blue"]),
-            )
-        else:
-            if len(raw_mid_rgb) != 3:
-                raise ValueError("crystals.midgray_density_target_rgb must have 3 values")
-            midgray_rgb = (float(raw_mid_rgb[0]), float(raw_mid_rgb[1]), float(raw_mid_rgb[2]))
-        midgray_target = float(cryst.get("midgray_density_target", sum(midgray_rgb) / 3.0))
-    else:
-        midgray_target = float(cryst["midgray_density_target"])
-        midgray_rgb = (midgray_target, midgray_target, midgray_target)
-
-    layers_rgb = tuple(
-        LayerCrystalSpec(
-            crystals_per_cell=float(cryst["layers"][channel]["crystals_per_cell"]),
-            mean_radius_um=float(cryst["layers"][channel]["mean_radius_um"]),
-            lognormal_sigma=float(cryst["layers"][channel]["lognormal_sigma"]),
-        )
-        for channel in ("red", "green", "blue")
-    )
-    for layer in layers_rgb:
-        if layer.crystals_per_cell <= 0.0:
-            raise ValueError(f"crystals_per_cell must be positive, got {layer.crystals_per_cell}")
-
-    photon_threshold = int(cryst["photon_threshold"])
-    if photon_threshold < 1:
-        raise ValueError(f"photon_threshold must be >= 1, got {photon_threshold}")
 
     sens_wl = sens.get("wavelengths_nm")
     dyes_wl = dyes.get("wavelengths_nm")
@@ -618,22 +687,12 @@ def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> Film
         non_negative=True,
     )
 
-    if dyes.get("d_max_rgb") is not None:
-        raw_dmax = dyes["d_max_rgb"]
-        if isinstance(raw_dmax, dict):
-            d_max_rgb = (
-                float(raw_dmax["red"]),
-                float(raw_dmax["green"]),
-                float(raw_dmax["blue"]),
-            )
-        else:
-            if len(raw_dmax) != 3:
-                raise ValueError("spectral_dyes.d_max_rgb must have 3 values")
-            d_max_rgb = (float(raw_dmax[0]), float(raw_dmax[1]), float(raw_dmax[2]))
-        d_max_target = float(dyes.get("d_max_target", sum(d_max_rgb) / 3.0))
-    else:
-        d_max_target = float(dyes["d_max_target"])
-        d_max_rgb = (d_max_target, d_max_target, d_max_target)
+    d_max_target, d_max_rgb = _parse_rgb_or_scalar(
+        dyes,
+        rgb_key="d_max_rgb",
+        scalar_key="d_max_target",
+        section_label="spectral_dyes",
+    )
 
     sens_cyan_4th = (
         _parse_sensitivity(sens["cyan_4th"], label="cyan_4th", default_wavelengths=sens_wl)
@@ -645,34 +704,6 @@ def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> Film
         if dyes.get("colored_coupler_mask") is not None
         else None
     )
-
-    hal_radii = tuple(float(v) for v in opt["halation"]["radius_um"])
-    hal_strengths = tuple(float(v) for v in opt["halation"]["strength"])
-    if len(hal_radii) not in (3, 4) or len(hal_strengths) not in (3, 4):
-        raise ValueError("optics.halation radius_um and strength must have 3 or 4 entries")
-    mtf_4th = (
-        float(opt["mtf_sigma_um"]["cyan_4th"])
-        if opt["mtf_sigma_um"].get("cyan_4th") is not None
-        else None
-    )
-    hal_r_4th = hal_radii[3] if len(hal_radii) == 4 else None
-    hal_s_4th = hal_strengths[3] if len(hal_strengths) == 4 else None
-
-    raw_dir_4th = chem.get("cyan_4th_dir_weights")
-    if raw_dir_4th is not None:
-        if len(raw_dir_4th) != 3:
-            raise ValueError("chemistry.cyan_4th_dir_weights must have 3 entries [R, G, B]")
-        dir_4th: tuple[float, float, float] | None = (
-            float(raw_dir_4th[0]),
-            float(raw_dir_4th[1]),
-            float(raw_dir_4th[2]),
-        )
-    else:
-        dir_4th = None
-    push_slope = (
-        float(chem["push_contrast_slope"]) if chem.get("push_contrast_slope") is not None else None
-    )
-
     char_curves = (
         _parse_characteristic_curves(data["characteristic_curves"])
         if data.get("characteristic_curves") is not None
@@ -710,39 +741,9 @@ def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> Film
         d_min_wavelengths_nm=d_min_wl,
         d_min_spectrum=d_min_spec,
         d_max_target=d_max_target,
-        optics=OpticsSpec(
-            mtf_sigma_um=(
-                float(opt["mtf_sigma_um"]["red"]),
-                float(opt["mtf_sigma_um"]["green"]),
-                float(opt["mtf_sigma_um"]["blue"]),
-            ),
-            halation_radius_um=(hal_radii[0], hal_radii[1], hal_radii[2]),
-            halation_strength=(hal_strengths[0], hal_strengths[1], hal_strengths[2]),
-            mtf_sigma_cyan_4th_um=mtf_4th,
-            halation_radius_cyan_4th_um=hal_r_4th,
-            halation_strength_cyan_4th=hal_s_4th,
-        ),
-        chemistry=ChemistrySpec(
-            diffusion_steps=int(chem["diffusion_steps"]),
-            developer_diffusion_um=float(chem["developer_diffusion_um"]),
-            exhaustion_strength=float(chem["exhaustion_strength"]),
-            agitation_rate=float(chem["agitation_rate"]),
-            inter_image_matrix=tuple(
-                tuple(float(x) for x in row) for row in chem["inter_image_matrix"]
-            ),  # type: ignore[arg-type]
-            cyan_4th_dir_weights=dir_4th,
-            push_contrast_slope=push_slope,
-        ),
-        crystals=CrystalSpec(
-            cell_size_um=float(cryst["cell_size_um"]),
-            photon_threshold=photon_threshold,
-            dye_cloud_sigma_multiplier=float(cryst["dye_cloud_sigma_multiplier"]),
-            midgray_density_target=midgray_target,
-            sublayers=sublayers,
-            layers_rgb=layers_rgb,  # type: ignore[arg-type]
-            sublayers_rgb=sublayers_rgb,
-            midgray_density_target_rgb=midgray_rgb,
-        ),
+        optics=_parse_optics_spec(data["optics"]),
+        chemistry=_parse_chemistry_spec(data["chemistry"]),
+        crystals=_parse_crystals_spec(data["crystals"]),
         illuminant=illuminant_str,
         viewing_flare=float(light["viewing_flare"]),
         characteristic_curves=char_curves,
