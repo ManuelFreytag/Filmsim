@@ -56,12 +56,12 @@ float box_x1 = p.x0_um + float(p.tile_x0 + tg_px1) * p.px_size_um;
 float box_y1 = p.y0_um + float(p.tile_y0 + tg_py1) * p.px_size_um;
 int ex0_global = int(p.tile_x0) - p.halo_off_x;
 int ey0_global = int(p.tile_y0) - p.halo_off_y;
-float sub_cdf0 = sublayer_cdf[0];
-float sub_cdf1 = sublayer_cdf[1];
 
 threadgroup_barrier(mem_flags::mem_threadgroup);
 
 for (uint ch = 0u; ch < 3u; ++ch) {
+    float sub_cdf0 = sublayer_cdf[ch * 2u];
+    float sub_cdf1 = sublayer_cdf[ch * 2u + 1u];
     for (uint idx = tid; idx < total_subs; idx += tg_size) {
         atomic_store_explicit(&tg_d[idx], 0u, memory_order_relaxed);
     }
@@ -78,7 +78,11 @@ for (uint ch = 0u; ch < 3u; ++ch) {
     int e_h = e_y1 - e_y0 + 1;
     uint e_total = uint(e_w * e_h);
 
-    float local_min = 1e30f;
+#if FILM_NEGATIVE
+    float local_bound = 0.0f;
+#else
+    float local_bound = 1e30f;
+#endif
     int c_i = int(ch);
     for (uint idx = tid; idx < e_total; idx += tg_size) {
         int ey = e_y0 + int(idx / uint(e_w));
@@ -86,19 +90,31 @@ for (uint ch = 0u; ch < 3u; ++ch) {
         int g_idx = ey * p.exp_w + ex;
         float eff_val = exposure[g_idx * 3 + c_i] * dev_map[g_idx] / (1.0f + inh_map[g_idx * 3 + c_i]);
         tg_eff_E[idx] = eff_val;
-        local_min = min(local_min, eff_val);
+#if FILM_NEGATIVE
+        local_bound = max(local_bound, eff_val);
+#else
+        local_bound = min(local_bound, eff_val);
+#endif
     }
-    float simd_m = simd_min(local_min);
+#if FILM_NEGATIVE
+    float simd_b = simd_max(local_bound);
+#else
+    float simd_b = simd_min(local_bound);
+#endif
     if (thread_index_in_simdgroup == 0u) {
-        tg_min_scratch[simdgroup_index_in_threadgroup] = simd_m;
+        tg_min_scratch[simdgroup_index_in_threadgroup] = simd_b;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    float min_eff_e = tg_min_scratch[0];
+    float bound_eff_e = tg_min_scratch[0];
     for (uint sg = 1u; sg < simdgroups_per_threadgroup; ++sg) {
-        min_eff_e = min(min_eff_e, tg_min_scratch[sg]);
+#if FILM_NEGATIVE
+        bound_eff_e = max(bound_eff_e, tg_min_scratch[sg]);
+#else
+        bound_eff_e = min(bound_eff_e, tg_min_scratch[sg]);
+#endif
     }
 
-    update_channel_culling(cl, min_eff_e, p.photon_threshold);
+    update_channel_culling(cl, bound_eff_e, p.photon_threshold);
 
     if (cl.r_max_ch2 > 0.0f && active_gx > 0u && active_gy > 0u) {
         int cx_min = int(floor((box_x0 - cl.r_max_ch) / p.cell_um));

@@ -19,14 +19,14 @@ uint idx3 = pix_idx * 3u;
 float3 E_rgb = float3(exposure[idx3], exposure[idx3 + 1u], exposure[idx3 + 2u]);
 float dev_act = dev_map[pix_idx];
 float3 inh_rgb = float3(inh_map[idx3], inh_map[idx3 + 1u], inh_map[idx3 + 2u]);
-float sub_cdf0 = sublayer_cdf[0];
-float sub_cdf1 = sublayer_cdf[1];
 
 uint global_px = px + p.tile_x0;
 uint global_py = py + p.tile_y0;
 float4 j0 = rand4(uint4(global_px, global_py, 0x517CC1B7u, p.frame_seed ^ 0x9E3779B9u));
 
 for (uint ch = 0u; ch < 3u; ++ch) {
+    float sub_cdf0 = sublayer_cdf[ch * 2u];
+    float sub_cdf1 = sublayer_cdf[ch * 2u + 1u];
     float eff_e = E_rgb[ch] * dev_act / (1.0f + inh_rgb[ch]);
     ChannelLayer cl = load_channel_layer(
         ch, layer_params, tier_params, p.dye_mult, p.var_sub, p.px_size_um

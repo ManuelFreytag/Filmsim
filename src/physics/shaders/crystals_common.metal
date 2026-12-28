@@ -1,6 +1,10 @@
 #include <metal_stdlib>
 using namespace metal;
 
+#ifndef FILM_NEGATIVE
+#define FILM_NEGATIVE 0
+#endif
+
 constant float kNegHalfLog2E = -0.72134752f;
 constant float kCutLog2 = -5.77078016f;
 constant float kNegLog2Ten = -3.32192809f;
@@ -42,7 +46,7 @@ struct ChannelLayer {
     float rf[3];
     float pi_es[3];
     float ein[3];
-    float p_min[3];
+    float p_bound[3];
     float r_max2[3];
     float r_max_ch2;
     float r_max_ch;
@@ -230,7 +234,7 @@ inline ChannelLayer load_channel_layer(
         cl.rf[t] = tier_params[tp_base + t];
         cl.pi_es[t] = tier_params[tp_base + 3u + t];
         cl.ein[t] = tier_params[tp_base + 6u + t];
-        cl.p_min[t] = 0.0f;
+        cl.p_bound[t] = 0.0f;
         float ms = dye_mult * cl.mean_r * cl.rf[t] * max_r_scale;
         cl.r_max2[t] = 8.0f * (ms * ms + var_sub);
         max_r2_all = max(max_r2_all, cl.r_max2[t]);
@@ -243,19 +247,32 @@ inline ChannelLayer load_channel_layer(
 
 inline void update_channel_culling(
     thread ChannelLayer& cl,
-    float min_eff_e,
+    float bound_eff_e,
     uint photon_threshold
 ) {
+#if FILM_NEGATIVE
+    float max_r_scale = exp2(2.4f * cl.ln_sig_log2);
+    float r_max_ch2 = 0.0f;
+    for (uint t = 0u; t < 3u; ++t) {
+        float r_max = cl.mean_r * cl.rf[t] * max_r_scale;
+        float mu_max = cl.pi_es[t] * (r_max * r_max) * bound_eff_e;
+        cl.p_bound[t] = latent_prob_poisson(mu_max, photon_threshold);
+        if (cl.p_bound[t] > 0.0f) {
+            r_max_ch2 = max(r_max_ch2, cl.r_max2[t]);
+        }
+    }
+#else
     float min_r_scale = exp2(-2.4f * cl.ln_sig_log2);
     float r_max_ch2 = 0.0f;
     for (uint t = 0u; t < 3u; ++t) {
         float r_min = cl.mean_r * cl.rf[t] * min_r_scale;
-        float mu_min = cl.pi_es[t] * (r_min * r_min) * min_eff_e;
-        cl.p_min[t] = latent_prob_poisson(mu_min, photon_threshold);
-        if (cl.p_min[t] < 1.0f) {
+        float mu_min = cl.pi_es[t] * (r_min * r_min) * bound_eff_e;
+        cl.p_bound[t] = latent_prob_poisson(mu_min, photon_threshold);
+        if (cl.p_bound[t] < 1.0f) {
             r_max_ch2 = max(r_max_ch2, cl.r_max2[t]);
         }
     }
+#endif
     cl.r_max_ch2 = r_max_ch2;
     cl.r_max_ch = sqrt(r_max_ch2);
 }
@@ -287,9 +304,15 @@ inline CrystalGeometry sample_crystal_geometry(
     float u_tier = float(h.y) * (1.0f / 4294967296.0f);
     uint tier = (u_tier < sub_cdf0) ? 0u : ((u_tier < sub_cdf1) ? 1u : 2u);
     float uw = float(h.w) * (1.0f / 4294967296.0f);
-    if (uw < cl.p_min[tier] || cell_d2 > cl.r_max2[tier]) {
+#if FILM_NEGATIVE
+    if (uw >= cl.p_bound[tier] || cell_d2 > cl.r_max2[tier]) {
         return geom;
     }
+#else
+    if (uw < cl.p_bound[tier] || cell_d2 > cl.r_max2[tier]) {
+        return geom;
+    }
+#endif
 
     float ux = float(h.x & 0xFFFFu) * (1.0f / 65536.0f);
     float uy = float(h.x >> 16u) * (1.0f / 65536.0f);
@@ -334,9 +357,15 @@ inline CrystalCloud finish_crystal_cloud(
     cloud.active = false;
 
     float mu = cl.pi_es[geom.tier] * (geom.r_um * geom.r_um) * eff_e;
+#if FILM_NEGATIVE
+    if (geom.uw >= latent_prob_poisson(mu, photon_threshold)) {
+        return cloud;
+    }
+#else
     if (geom.uw < latent_prob_poisson(mu, photon_threshold)) {
         return cloud;
     }
+#endif
 
     float amp = (var_sub <= 1e-10f)
         ? (cl.dye_w * cl.rf[geom.tier])
