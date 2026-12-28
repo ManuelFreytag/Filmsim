@@ -23,32 +23,6 @@ def _reflect_indices(*, start: int, length: int, size: int) -> np.ndarray:
     return np.where(folded < size, folded, period - folded).astype(np.int32)
 
 
-def _channel_optics_params(optics: OpticsSpec, ch: int) -> tuple[float, float, float]:
-    """Return `(mtf_sigma_um, halation_radius_um, halation_strength)` for channel 0..3."""
-    if ch < 3:
-        return (
-            optics.mtf_sigma_um[ch],
-            optics.halation_radius_um[ch],
-            optics.halation_strength[ch],
-        )
-    sigma_4 = (
-        optics.mtf_sigma_cyan_4th_um
-        if optics.mtf_sigma_cyan_4th_um is not None
-        else 0.5 * (optics.mtf_sigma_um[0] + optics.mtf_sigma_um[1])
-    )
-    rad_4 = (
-        optics.halation_radius_cyan_4th_um
-        if optics.halation_radius_cyan_4th_um is not None
-        else 0.5 * (optics.halation_radius_um[0] + optics.halation_radius_um[1])
-    )
-    str_4 = (
-        optics.halation_strength_cyan_4th
-        if optics.halation_strength_cyan_4th is not None
-        else 0.5 * (optics.halation_strength[0] + optics.halation_strength[1])
-    )
-    return sigma_4, rad_4, str_4
-
-
 def _build_otf(
     *,
     padded_height: int,
@@ -57,17 +31,20 @@ def _build_otf(
     pixel_pitch_um: float,
     n_channels: int = 3,
 ) -> mx.array:
-    """Build the 3- or 4-channel 2D real-FFT optical transfer function (Mie MTF + base halation)."""
+    """Build the N-channel 2D real-FFT optical transfer function (Mie MTF + base halation)."""
     fy = np.fft.fftfreq(padded_height, d=pixel_pitch_um).astype(np.float32)[:, None]
     fx = np.fft.rfftfreq(padded_width, d=pixel_pitch_um).astype(np.float32)[None, :]
     f2 = fx * fx + fy * fy
 
     two_pi_sq = 2.0 * (math.pi**2)
     four_pi_sq = 4.0 * (math.pi**2)
+    sigmas_um, radii_um, strengths = optics.layer_params(n_channels)
 
     otf_channels = []
-    for ch in range(n_channels):
-        sigma_um, r_hal_um, alpha = _channel_optics_params(optics, ch)
+    for channel in range(n_channels):
+        sigma_um = sigmas_um[channel]
+        r_hal_um = radii_um[channel]
+        alpha = strengths[channel]
 
         mtf_otf = np.exp(-two_pi_sq * (sigma_um**2) * f2)
         hal_otf = np.power(1.0 + four_pi_sq * (r_hal_um**2) * f2, -1.5)
@@ -96,7 +73,7 @@ def apply_emulsion_optics(
     """
     height, width, n_channels = actinic_exposure.shape
 
-    active_radii = [_channel_optics_params(optics, ch)[1] for ch in range(n_channels)]
+    _, active_radii, _ = optics.layer_params(n_channels)
     max_hal_px = max(active_radii) / max(pixel_pitch_um, 1e-3)
     halo = int(min(384, max(32, round(max_hal_px * 4.5))))
     core_step = _MAX_FFT_TILE_DIM - 2 * halo

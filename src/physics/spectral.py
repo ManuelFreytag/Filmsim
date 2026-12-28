@@ -72,28 +72,32 @@ def build_sensitivity_curve(band: SensitivityBand, wl: np.ndarray = WAVELENGTHS_
     return np.power(10.0, log_interp - np.max(log_interp))
 
 
+def _load_illuminant_spd(illuminant_name: str, shape: colour.SpectralShape) -> np.ndarray:
+    """Load a CIE named illuminant or `<T>K` blackbody SPD aligned to `shape`."""
+    name_clean = illuminant_name.strip()
+    if name_clean.upper().endswith("K"):
+        temp_k = float(name_clean[:-1])
+        return colour.sd_blackbody(temp_k, shape=shape).values
+    return colour.SDS_ILLUMINANTS[name_clean].copy().align(shape).values
+
+
 def _cie_cmfs_and_illuminant(illuminant_name: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Sample CIE 1931 2-deg CMFs and D55/D65/blackbody `<T>K` SPDs onto 380-730 nm."""
     shape = colour.SpectralShape(380, 730, 10)
     cmfs = colour.MSDS_CMFS["CIE 1931 2 Degree Standard Observer"].copy().align(shape)
-    name_clean = illuminant_name.strip()
-    if name_clean.upper().endswith("K"):
-        temp_k = float(name_clean[:-1])
-        illum_vals = colour.sd_blackbody(temp_k, shape=shape).values
-    else:
-        illum_vals = colour.SDS_ILLUMINANTS[name_clean].copy().align(shape).values
-    d65 = colour.SDS_ILLUMINANTS["D65"].copy().align(shape)
-    return cmfs.values, illum_vals, d65.values
+    illum_vals = _load_illuminant_spd(illuminant_name, shape)
+    d65_vals = _load_illuminant_spd("D65", shape)
+    return cmfs.values, illum_vals, d65_vals
 
 
 def _scene_illuminant_cat(scene_illuminant: str | None, observer_name: str) -> np.ndarray:
     """Return the 3x3 Bradford CAT from D65 to `scene_illuminant` (identity for D65 / None)."""
-    if scene_illuminant is None or scene_illuminant.upper() == "D65":
+    if scene_illuminant is None or scene_illuminant.strip().upper() == "D65":
         return np.eye(3, dtype=np.float64)
 
     shape = colour.SpectralShape(380, 730, 10)
     cmfs = colour.MSDS_CMFS[observer_name].copy().align(shape).values
-    illum_spd = colour.SDS_ILLUMINANTS[scene_illuminant].copy().align(shape).values
+    illum_spd = _load_illuminant_spd(scene_illuminant, shape)
     white_xyz = np.sum(illum_spd[:, None] * cmfs, axis=0)
     white_xyz = white_xyz / max(float(white_xyz[1]), 1e-12)
     return bradford_cat_matrix(D65_WHITE_XYZ, white_xyz)
@@ -171,14 +175,10 @@ def build_spectral_tables(
 ) -> SpectralTables:
     """Precompute the Stage 1 native 2D `tc` spectral sensitization LUT for `stock`."""
     wavelengths = WAVELENGTHS_NM
-    sens_rgb = np.stack(
-        [build_sensitivity_curve(band, wavelengths) for band in stock.sensitivity_rgb], axis=0
+    sens_layers = np.stack(
+        [build_sensitivity_curve(band, wavelengths) for band in stock.sensing_layers], axis=0
     )
-    if stock.sensitivity_cyan_4th is not None:
-        sens_c4 = build_sensitivity_curve(stock.sensitivity_cyan_4th, wavelengths)[None, :]
-        sens_layers = np.concatenate([sens_rgb, sens_c4], axis=0)
-    else:
-        sens_layers = sens_rgb
+    sens_rgb = sens_layers[:3]
     n_channels = int(sens_layers.shape[0])
 
     loaded = load_spectral_lut(upsampler)

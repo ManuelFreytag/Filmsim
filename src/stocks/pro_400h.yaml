@@ -130,13 +130,13 @@ chemistry:
   developer_diffusion_um: 82.0
   exhaustion_strength: 0.42
   agitation_rate: 0.35
-  push_contrast_slope: 0.22
+  push_contrast_slope: 0.80
   inter_image_matrix:
     # [from_R, from_G, from_B] inhibiting target row [R, G, B]
     - [0.00, 0.68, 0.18]
     - [0.24, 0.00, 0.48]
     - [0.18, 0.72, 0.00]
-  cyan_4th_dir_weights: [2.80, 0.00, 0.00]
+  cyan_4th_dir_weights: [2.60, 0.45, 0.00]
 
 # Silver halide (AgBrI) Fine-Sigma tabular crystal architecture (ISO 10508 RMS = 4)
 # 3 speed sub-populations fitted to AF3-176E Section 17 Status M H&D curves.
@@ -162,7 +162,7 @@ lightbox:
 scanner:
   gamma_expansion: 2.50
   highlight_shoulder_od: 0.03
-  shadow_toe_dmax: 2.65
+  shadow_toe_dmax: 2.90
 
 # Digitized H&D characteristic curves from Fujifilm AF3-176E / 013AR0328A Section 17 (Status M).
 # ISO 400 sits ~2 EV (-0.60 log10 H) faster than ISO 100 Provia 100F (-0.922 -> -1.508).

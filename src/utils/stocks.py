@@ -45,7 +45,7 @@ _PROCESS_PROFILES: dict[str, ProcessProfile] = {
         process_id="C-41",
         is_negative=True,
         default_densitometry="status_m",
-        push_contrast_slope=0.22,
+        push_contrast_slope=0.80,
         default_hd_log10_h_bounds=(-3.0, 2.5),
     ),
 }
@@ -141,7 +141,7 @@ class ScannerSpec:
 
     gamma_expansion: float = 2.25
     highlight_shoulder_od: float = 0.03
-    shadow_toe_dmax: float = 2.65
+    shadow_toe_dmax: float = 2.90
 
 
 DEFAULT_C41_SCANNER_SPEC = ScannerSpec()
@@ -158,6 +158,37 @@ class OpticsSpec:
     halation_radius_cyan_4th_um: float | None = None
     halation_strength_cyan_4th: float | None = None
 
+    def layer_params(
+        self, n_channels: int
+    ) -> tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...]]:
+        """Return uniform per-layer `(mtf_sigma_um, halation_radius_um, halation_strength)`."""
+        if n_channels <= 3:
+            return (
+                self.mtf_sigma_um[:n_channels],
+                self.halation_radius_um[:n_channels],
+                self.halation_strength[:n_channels],
+            )
+        sigma_4 = (
+            self.mtf_sigma_cyan_4th_um
+            if self.mtf_sigma_cyan_4th_um is not None
+            else 0.5 * (self.mtf_sigma_um[0] + self.mtf_sigma_um[1])
+        )
+        radius_4 = (
+            self.halation_radius_cyan_4th_um
+            if self.halation_radius_cyan_4th_um is not None
+            else 0.5 * (self.halation_radius_um[0] + self.halation_radius_um[1])
+        )
+        strength_4 = (
+            self.halation_strength_cyan_4th
+            if self.halation_strength_cyan_4th is not None
+            else 0.5 * (self.halation_strength[0] + self.halation_strength[1])
+        )
+        return (
+            (*self.mtf_sigma_um, sigma_4),
+            (*self.halation_radius_um, radius_4),
+            (*self.halation_strength, strength_4),
+        )
+
 
 @dataclass(frozen=True)
 class ChemistrySpec:
@@ -170,6 +201,21 @@ class ChemistrySpec:
     inter_image_matrix: tuple[tuple[float, float, float], ...]
     cyan_4th_dir_weights: tuple[float, float, float] | None = None
     push_contrast_slope: float | None = None
+
+    def coupling_rows(self, n_channels: int) -> tuple[tuple[float, float, float], ...]:
+        """Return `(N_sense, 3)` transposed coupling rows mapping sensing layers to R/G/B."""
+        rgb_t = tuple(
+            (
+                float(self.inter_image_matrix[0][source]),
+                float(self.inter_image_matrix[1][source]),
+                float(self.inter_image_matrix[2][source]),
+            )
+            for source in range(3)
+        )
+        if n_channels <= 3:
+            return rgb_t[:n_channels]
+        aux_row = self.cyan_4th_dir_weights or (0.0, 0.0, 0.0)
+        return (*rgb_t, (float(aux_row[0]), float(aux_row[1]), float(aux_row[2])))
 
 
 @dataclass(frozen=True)
@@ -284,6 +330,26 @@ class FilmStock:
     def has_fourth_layer(self) -> bool:
         """Return True when the stock defines a 4th cyan-sensitive color layer."""
         return self.sensitivity_cyan_4th is not None
+
+    @property
+    def sensing_layers(self) -> tuple[SensitivityBand, ...]:
+        """Return all `N_sense` spectral sensing layers (3 standard RGB or 4 with cyan layer)."""
+        if self.sensitivity_cyan_4th is not None:
+            return (*self.sensitivity_rgb, self.sensitivity_cyan_4th)
+        return self.sensitivity_rgb
+
+    @property
+    def sensing_relative_speed(self) -> tuple[float, ...]:
+        """Return per-sensing-layer speed multipliers relative to mid-gray RGB anchors.
+
+        R/G/B layers are individually anchored at 18% mid-gray (`1.0`); auxiliary sensing layers
+        preserve their datasheet peak `log10_sensitivity` offset relative to the Green layer.
+        """
+        if self.sensitivity_cyan_4th is None:
+            return (1.0, 1.0, 1.0)
+        green_peak = max(self.sensitivity_rgb[1].log10_sensitivity)
+        aux_peak = max(self.sensitivity_cyan_4th.log10_sensitivity)
+        return (1.0, 1.0, 1.0, float(10.0 ** (aux_peak - green_peak)))
 
     @property
     def d_min_rgb(self) -> tuple[float, float, float]:

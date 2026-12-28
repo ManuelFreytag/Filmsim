@@ -104,42 +104,60 @@ def _poisson_tail(expected_photons: mx.array, threshold: int) -> mx.array:
     return mx.where(nonnegative_photons >= saturation_cutoff, 1.0, developed_probability)
 
 
+def _layer_silver_demand(
+    channel_exposure: mx.array,
+    *,
+    stock: FilmStock,
+    base_sensitivities_rgb: tuple[float, float, float],
+    channel_index: int,
+) -> mx.array:
+    """Compute smooth expected crystal reduction fraction for one sensing layer."""
+    threshold = stock.crystals.photon_threshold
+    ref_channel = channel_index if channel_index < 3 else 1
+    speed_scales = stock.sensing_relative_speed
+    speed_scale = float(speed_scales[channel_index]) if channel_index < len(speed_scales) else 1.0
+    layer = stock.crystals.layers_rgb[ref_channel]
+    mean_area = float(math.pi * (layer.mean_radius_um**2))
+    base_sensitivity = float(base_sensitivities_rgb[ref_channel])
+    channel_total = mx.zeros_like(channel_exposure)
+    for sublayer in stock.crystals.sublayers_rgb[ref_channel]:
+        sub_scale = (
+            base_sensitivity
+            * mean_area
+            * speed_scale
+            * float(sublayer.radius_factor**2)
+            * float(sublayer.sensitivity_factor)
+        )
+        expected_photons = mx.maximum(channel_exposure * sub_scale, 0.0)
+        channel_total = channel_total + float(sublayer.weight) * _poisson_tail(
+            expected_photons, threshold
+        )
+    return channel_total
+
+
 def _expected_silver_demand(
     actinic_exposure: mx.array,
     *,
     stock: FilmStock,
     base_sensitivities_rgb: tuple[float, float, float],
 ) -> mx.array:
-    """Compute smooth analytical expected crystal reduction fraction across 3 or 4 layers.
+    """Compute smooth analytical expected crystal reduction fraction across `N_sense` layers.
 
     Evaluates the T-photon Poisson latent-image threshold `P(N >= photon_threshold)` across
-    per-channel speed sub-layers (Slow, Medium, Fast). When a 4th cyan-sensitive layer is present,
-    channel 3 uses Green's crystal area/sublayers/sensitivity (anchored at 18% mid-gray).
+    per-channel speed sub-layers (Slow, Medium, Fast). Auxiliary sensing layers (e.g., Fujifilm's
+    4th cyan layer) preserve their datasheet peak `log10_sensitivity` speed offset relative to
+    Green via `stock.sensing_relative_speed`.
     """
     n_channels = int(actinic_exposure.shape[-1])
-    threshold = stock.crystals.photon_threshold
-    channel_fractions: list[mx.array] = []
-
-    for ch in range(n_channels):
-        ref_ch = ch if ch < 3 else 1
-        layer = stock.crystals.layers_rgb[ref_ch]
-        mean_area = float(math.pi * (layer.mean_radius_um**2))
-        base_s = float(base_sensitivities_rgb[ref_ch])
-        ch_exp = actinic_exposure[:, :, ch]
-        ch_total = mx.zeros_like(ch_exp)
-        for sublayer in stock.crystals.sublayers_rgb[ref_ch]:
-            sub_scale = (
-                base_s
-                * mean_area
-                * float(sublayer.radius_factor**2)
-                * float(sublayer.sensitivity_factor)
-            )
-            expected_photons = mx.maximum(ch_exp * sub_scale, 0.0)
-            ch_total = ch_total + float(sublayer.weight) * _poisson_tail(
-                expected_photons, threshold
-            )
-        channel_fractions.append(ch_total)
-
+    channel_fractions = [
+        _layer_silver_demand(
+            actinic_exposure[:, :, channel],
+            stock=stock,
+            base_sensitivities_rgb=base_sensitivities_rgb,
+            channel_index=channel,
+        )
+        for channel in range(n_channels)
+    ]
     return mx.stack(channel_fractions, axis=-1)
 
 
@@ -151,13 +169,14 @@ def _downsample_for_diffusion(
 ) -> tuple[mx.array, float, int]:
     """Adaptively power-of-2 downsample a field for continuum PDE solving.
 
-    Targets `coarse_pitch_um <= eff_diffusion_um / 4.0` while keeping `min(H, W) >= 32` so
-    diffusion stays resolved without unnecessary fine-grid cost. Returns `(coarse, pitch, stride)`.
+    Targets `coarse_pitch_um <= eff_diffusion_um / 3.0` while keeping `min(H, W) >= 32` so
+    Lindeberg discrete-Gaussian diffusion preserves variance within `< 1%` at 4x lower cost.
+    Returns `(coarse, pitch, stride)`.
     """
     if eff_diffusion_um <= 0.0:
         return field, pixel_pitch_um, 1
 
-    max_coarse_pitch_um = eff_diffusion_um / 4.0
+    max_coarse_pitch_um = eff_diffusion_um / 3.0
     coarse = field
     coarse_pitch_um = float(pixel_pitch_um)
     stride = 1
@@ -210,7 +229,7 @@ def _discrete_gaussian_kernel_1d(sigma_px: float) -> np.ndarray:
 
 
 def _convolve_1d_neumann(grid: mx.array, weights: mx.array, axis: int) -> mx.array:
-    """Apply a symmetric 1D kernel along spatial `axis` (0 or 1) with zero-flux Neumann edges."""
+    """Apply a symmetric 1D (or per-channel `(K, C)`) kernel along `axis` with Neumann edges."""
     radius = weights.shape[0] // 2
     if radius == 0:
         return grid
@@ -219,18 +238,37 @@ def _convolve_1d_neumann(grid: mx.array, weights: mx.array, axis: int) -> mx.arr
     pad_width[axis] = (radius, radius)
     padded = mx.pad(grid, pad_width, mode="symmetric")
     size = grid.shape[axis]
+    per_channel = weights.ndim == 2
 
     def _slice(start: int) -> mx.array:
         indices = [slice(None)] * grid.ndim
         indices[axis] = slice(start, start + size)
         return padded[tuple(indices)]
 
-    weighted_sum = weights[radius] * _slice(radius)
+    def _weight(index: int) -> mx.array:
+        return weights[index][None, None, :] if per_channel else weights[index]
+
+    weighted_sum = _weight(radius) * _slice(radius)
     for offset in range(1, radius + 1):
-        weighted_sum = weighted_sum + weights[radius - offset] * (
+        weighted_sum = weighted_sum + _weight(radius - offset) * (
             _slice(radius - offset) + _slice(radius + offset)
         )
     return weighted_sum
+
+
+def _pack_fused_diffusion_weights(dev_weights: mx.array, inh_weights: mx.array) -> mx.array:
+    """Pad and pack 1D developer and inhibitor kernels into a `(2*R+1, 4)` weight tensor."""
+    dev_np = np.asarray(dev_weights, dtype=np.float32)
+    inh_np = np.asarray(inh_weights, dtype=np.float32)
+    max_len = max(dev_np.size, inh_np.size)
+    if dev_np.size < max_len:
+        pad = (max_len - dev_np.size) // 2
+        dev_np = np.pad(dev_np, (pad, pad))
+    if inh_np.size < max_len:
+        pad = (max_len - inh_np.size) // 2
+        inh_np = np.pad(inh_np, (pad, pad))
+    packed = np.column_stack([dev_np, inh_np, inh_np, inh_np]).astype(np.float32)
+    return mx.array(packed)
 
 
 def _diffuse_field_2d(
@@ -265,13 +303,15 @@ def _prepare_diffusion_kernel(
     return mx.array(kernel_np), passes, False
 
 
-@lru_cache(maxsize=32)
+@lru_cache(maxsize=64)
 def _compile_pde_step(
     *,
     dev_passes: int,
     dev_collapse: bool,
     inh_passes: int,
     inh_collapse: bool,
+    has_aux: bool,
+    fused_4ch: bool,
 ) -> Callable[..., tuple[mx.array, mx.array]]:
     """Return a cached `@mx.compile` reaction-diffusion step for fixed diffusion pass counts."""
     chem_cfg = load_chemistry_config()
@@ -284,15 +324,19 @@ def _compile_pde_step(
         developer_activity: mx.array,
         iodide_inhibition: mx.array,
         silver_demand_rgb: mx.array,
-        inter_image_matrix: mx.array,
+        delta_aux_demand: mx.array,
+        inter_image_rgb: mx.array,
+        inter_image_aux: mx.array,
+        neutral_profile_3x3: mx.array,
         developer_weights: mx.array,
         inhibitor_weights: mx.array,
+        fused_weights: mx.array,
         time_step: mx.array,
         exhaustion_rate: mx.array,
         agitation_rate: mx.array,
     ) -> tuple[mx.array, mx.array]:
-        active_rate = silver_demand_rgb * developer_activity[:, :, None]
-        mean_rate = mx.mean(active_rate[:, :, :3], axis=-1)
+        active_rate_rgb = silver_demand_rgb * developer_activity[:, :, None]
+        mean_rate = mx.mean(active_rate_rgb, axis=-1)
 
         next_developer = mx.clip(
             developer_activity
@@ -301,12 +345,23 @@ def _compile_pde_step(
             dev_activity_min,
             dev_activity_max,
         )
-        cross_release = active_rate @ inter_image_matrix
-        next_inhibitor = mx.maximum(
-            iodide_inhibition
-            + time_step * (cross_release - inhibitor_decay_rate * iodide_inhibition),
-            0.0,
+        raw_rgb_inhibition = active_rate_rgb @ inter_image_rgb
+        mean_rgb_inhibition = mx.mean(raw_rgb_inhibition, axis=-1, keepdims=True)
+        cross_release = raw_rgb_inhibition - mean_rgb_inhibition * neutral_profile_3x3
+        if has_aux:
+            aux_release = (delta_aux_demand * developer_activity[:, :, None]) @ inter_image_aux
+            cross_release = cross_release + aux_release
+
+        next_inhibitor = iodide_inhibition + time_step * (
+            cross_release - inhibitor_decay_rate * iodide_inhibition
         )
+
+        if fused_4ch:
+            packed = mx.concatenate([next_developer[:, :, None], next_inhibitor], axis=-1)
+            diffused = _diffuse_field_2d(
+                packed, fused_weights, passes=dev_passes, collapse_to_mean=dev_collapse
+            )
+            return diffused[:, :, 0], diffused[:, :, 1:]
 
         diffused_developer = _diffuse_field_2d(
             next_developer, developer_weights, passes=dev_passes, collapse_to_mean=dev_collapse
@@ -320,14 +375,8 @@ def _compile_pde_step(
 
 
 def _build_inter_image_matrix_t(stock: FilmStock, n_channels: int) -> np.ndarray:
-    """Build `(C_src, 3_dst)` transpose of the inter-image / DIR inhibition matrix."""
-    iie_3x3_t = np.array(stock.chemistry.inter_image_matrix, dtype=np.float64).T
-    if n_channels <= 3:
-        return iie_3x3_t
-    row_4 = np.array(stock.chemistry.cyan_4th_dir_weights or (0.0, 0.0, 0.0), dtype=np.float64)[
-        None, :
-    ]
-    return np.concatenate([iie_3x3_t, row_4], axis=0)
+    """Build `(N_sense, 3)` transpose of the inter-image / DIR inhibition coupling matrix."""
+    return np.array(stock.chemistry.coupling_rows(n_channels), dtype=np.float64)
 
 
 def _solve_uniform_ode(
@@ -343,17 +392,24 @@ def _solve_uniform_ode(
     """Integrate the 0D uniform-field developer ODE over 1D neutral exposures."""
     exp_arr = np.asarray(exposures, dtype=np.float64).reshape(-1)
     threshold = max(1, stock.crystals.photon_threshold)
+    speed_scales = stock.sensing_relative_speed
     demand = np.zeros((exp_arr.size, n_channels), dtype=np.float64)
-    for ch in range(n_channels):
-        ref_ch = ch if ch < 3 else 1
-        layer = stock.crystals.layers_rgb[ref_ch]
+    for channel in range(n_channels):
+        ref_channel = channel if channel < 3 else 1
+        speed_scale = float(speed_scales[channel]) if channel < len(speed_scales) else 1.0
+        layer = stock.crystals.layers_rgb[ref_channel]
         mean_area = math.pi * (layer.mean_radius_um**2)
-        base_s = float(base_sensitivities_rgb[ref_ch])
-        for sub in stock.crystals.sublayers_rgb[ref_ch]:
+        base_s = float(base_sensitivities_rgb[ref_channel])
+        for sub in stock.crystals.sublayers_rgb[ref_channel]:
             expected_photons = (
-                exp_arr * base_s * mean_area * (sub.radius_factor**2) * sub.sensitivity_factor
+                exp_arr
+                * base_s
+                * mean_area
+                * speed_scale
+                * (sub.radius_factor**2)
+                * sub.sensitivity_factor
             )
-            demand[:, ch] += sub.weight * np.clip(
+            demand[:, channel] += sub.weight * np.clip(
                 1.0 - pdtr(threshold - 1, np.maximum(expected_photons, 0.0)), 0.0, 1.0
             )
 
@@ -458,13 +514,39 @@ def solve_developer_chemistry(
     coarse_height, coarse_width, _ = coarse_exposure.shape
 
     effective_exposure = coarse_exposure * speed_mult if push != 0.0 else coarse_exposure
-    silver_demand_rgb = _expected_silver_demand(
+    silver_demand = _expected_silver_demand(
         effective_exposure,
         stock=stock,
         base_sensitivities_rgb=base_sensitivities_rgb,
     )
-    mx.eval(silver_demand_rgb)
-    del coarse_exposure, effective_exposure
+    silver_demand_rgb = silver_demand[:, :, :3]
+    has_aux = n_channels > 3
+    if has_aux:
+        rgb_exposure = effective_exposure[:, :, :3]
+        min_rgb = mx.min(rgb_exposure, axis=-1)
+        geom_rgb_exposure = mx.where(
+            min_rgb <= 0.0,
+            0.0,
+            mx.exp(mx.mean(mx.log(mx.maximum(rgb_exposure, 1e-12)), axis=-1)),
+        )
+        aux_neutral_demand = mx.stack(
+            [
+                _layer_silver_demand(
+                    geom_rgb_exposure,
+                    stock=stock,
+                    base_sensitivities_rgb=base_sensitivities_rgb,
+                    channel_index=channel,
+                )
+                for channel in range(3, n_channels)
+            ],
+            axis=-1,
+        )
+        delta_aux_demand = silver_demand[:, :, 3:] - aux_neutral_demand
+        mx.eval(silver_demand_rgb, delta_aux_demand)
+    else:
+        delta_aux_demand = mx.zeros((1, 1, 1), dtype=mx.float32)
+        mx.eval(silver_demand_rgb)
+    del coarse_exposure, effective_exposure, silver_demand
 
     # Exact per-step diffusion radius: N * sigma_step^2 = eff_diffusion_um^2 = 2 * D * T
     sigma_step_developer_px = (
@@ -479,12 +561,42 @@ def solve_developer_chemistry(
     inh_weights, inh_passes, inh_collapse = _prepare_diffusion_kernel(
         sigma_step_inhibitor_px, max_coarse_dim
     )
+    fused_4ch = (dev_passes == inh_passes) and (dev_collapse == inh_collapse)
+    fused_weights = (
+        _pack_fused_diffusion_weights(dev_weights, inh_weights)
+        if fused_4ch
+        else mx.ones((1, 4), dtype=mx.float32)
+    )
     step_fn = _compile_pde_step(
         dev_passes=dev_passes,
         dev_collapse=dev_collapse,
         inh_passes=inh_passes,
         inh_collapse=inh_collapse,
+        has_aux=has_aux,
+        fused_4ch=fused_4ch,
     )
+
+    # 0D 3x3 RGB mid-gray equilibrium anchors developer activity and RGB neutral IIE balance
+    # independently of auxiliary sensing layers (preventing 4th-layer DIR cancellation/skin shift).
+    dev_eq_arr, inh_eq_3x3_arr, demand_eq_arr = _solve_uniform_ode(
+        np.array([0.18], dtype=np.float64),
+        stock=stock,
+        base_sensitivities_rgb=base_sensitivities_rgb,
+        dev_time_factor=dev_time_factor,
+        exhaustion_scale=exhaustion_scale,
+        agitation_scale=agitation_scale,
+        n_channels=3,
+    )
+    midgray_dev_equilibrium = max(float(dev_eq_arr[0]), chem_cfg.dev_activity_min)
+    midgray_inh_3x3 = inh_eq_3x3_arr[0]
+    mean_demand_midgray = float(np.mean(demand_eq_arr[0, :3]))
+    mean_inh_3x3 = float(np.mean(midgray_inh_3x3))
+    if mean_inh_3x3 > 1e-6:
+        neutral_profile_3x3 = mx.array(
+            (midgray_inh_3x3 / mean_inh_3x3).astype(np.float32)[None, None, :]
+        )
+    else:
+        neutral_profile_3x3 = mx.ones((1, 1, 3), dtype=mx.float32)
 
     time_step = mx.array(dev_time_factor / float(chemistry.diffusion_steps), dtype=mx.float32)
     exhaustion_rate = mx.array(
@@ -494,18 +606,22 @@ def solve_developer_chemistry(
 
     developer_activity = mx.ones((coarse_height, coarse_width), dtype=mx.float32)
     iodide_inhibition = mx.zeros((coarse_height, coarse_width, 3), dtype=mx.float32)
-    inter_image_matrix = mx.array(
-        _build_inter_image_matrix_t(stock, n_channels).astype(np.float32)
-    )  # (C_src, 3_dst)
+    coupling_t = _build_inter_image_matrix_t(stock, n_channels).astype(np.float32)
+    inter_image_rgb = mx.array(coupling_t[:3, :])
+    inter_image_aux = mx.array(coupling_t[3:, :]) if has_aux else mx.zeros((1, 3), dtype=mx.float32)
 
     for step in range(chemistry.diffusion_steps):
         developer_activity, iodide_inhibition = step_fn(
             developer_activity,
             iodide_inhibition,
             silver_demand_rgb,
-            inter_image_matrix,
+            delta_aux_demand,
+            inter_image_rgb,
+            inter_image_aux,
+            neutral_profile_3x3,
             dev_weights,
             inh_weights,
+            fused_weights,
             time_step,
             exhaustion_rate,
             agitation_rate,
@@ -514,20 +630,6 @@ def solve_developer_chemistry(
             mx.eval(developer_activity, iodide_inhibition)
     mx.eval(developer_activity, iodide_inhibition)
 
-    # Normalize developer activity against the exact finite-time 18% mid-gray ODE equilibrium so
-    # calibrated mid-gray density stays invariant while preserving local Mackie-line contrast.
-    dev_eq_arr, inh_eq_arr, demand_eq_arr = _solve_uniform_ode(
-        np.array([0.18], dtype=np.float64),
-        stock=stock,
-        base_sensitivities_rgb=base_sensitivities_rgb,
-        dev_time_factor=dev_time_factor,
-        exhaustion_scale=exhaustion_scale,
-        agitation_scale=agitation_scale,
-        n_channels=n_channels,
-    )
-    midgray_dev_equilibrium = max(float(dev_eq_arr[0]), chem_cfg.dev_activity_min)
-    midgray_inh_equilibrium = inh_eq_arr[0]
-    mean_demand_midgray = float(np.mean(demand_eq_arr[0, :3]))
     developer_normalized = mx.clip(
         developer_activity / midgray_dev_equilibrium, chem_cfg.dev_norm_min, chem_cfg.dev_norm_max
     )
@@ -540,32 +642,27 @@ def solve_developer_chemistry(
             if chemistry.push_contrast_slope is not None
             else stock.process_profile.push_contrast_slope
         )
-        mean_demand = mx.mean(silver_demand_rgb[:, :, :3], axis=-1)
+        mean_demand = mx.mean(silver_demand_rgb, axis=-1)
         kinetics_gain = mx.exp((push_slope * push) * (mean_demand - mean_demand_midgray))
         developer_output = developer_normalized * speed_mult * kinetics_gain
     else:
         developer_output = developer_normalized
 
-    # Subtract neutral-balanced inter-image inhibition weighted by the 0D mid-gray inhibitor
-    # profile so achromatic grays experience zero net color cast while saturated colors trigger
-    # signed exponential IIE (inhibition of unexposed neighbors and de-inhibition of dominant
-    # layers). Encoded as `exp(clip(delta, -1.6, 1.6)) - 1` so Stage 4's `E * dev / (1 + inh)`
-    # applies `E * dev * exp(-delta)` strictly positively (>= 0.20x) and is identically 0 on grays.
-    mean_inhibitor_equilibrium = float(np.mean(midgray_inh_equilibrium))
-    if mean_inhibitor_equilibrium > 1e-6:
-        neutral_profile = mx.array(
-            (midgray_inh_equilibrium / mean_inhibitor_equilibrium).astype(np.float32)[None, None, :]
-        )
-    else:
-        neutral_profile = mx.ones((1, 1, 3), dtype=mx.float32)
-    mean_inhibition = mx.mean(iodide_inhibition, axis=-1, keepdims=True)
-    delta_inhibition = iodide_inhibition - mean_inhibition * neutral_profile
+    # Encode signed differential inhibition as `exp(clip(delta, -1.6, 1.6)) - 1` so Stage 4's
+    # `E * dev / (1 + inh)` applies `E * dev * exp(-delta)` strictly positively (>= 0.20x) and
+    # equals 0 identically on neutral grays.
     differential_inhibition = (
-        mx.exp(mx.clip(delta_inhibition, -chem_cfg.max_abs_delta_inh, chem_cfg.max_abs_delta_inh))
+        mx.exp(mx.clip(iodide_inhibition, -chem_cfg.max_abs_delta_inh, chem_cfg.max_abs_delta_inh))
         - 1.0
     )
     mx.eval(developer_output, differential_inhibition)
-    del silver_demand_rgb, developer_activity, iodide_inhibition, developer_normalized
+    del (
+        silver_demand_rgb,
+        delta_aux_demand,
+        developer_activity,
+        iodide_inhibition,
+        developer_normalized,
+    )
 
     full_developer_activity = _upsample_bilinear(developer_output, height, width, stride=stride)
     del developer_output

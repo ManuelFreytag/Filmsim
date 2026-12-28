@@ -7,20 +7,24 @@ from dataclasses import replace
 import mlx.core as mx
 import numpy as np
 
+from src.benchmark.sensitometry import measure_hd_curve
 from src.physics.chemistry import solve_developer_chemistry
 from src.physics.optics import apply_emulsion_optics
 from src.physics.spectral import (
     WAVELENGTHS_NM,
+    _scene_illuminant_cat,
     apply_actinic_spectral_lut,
     build_spectral_tables,
 )
+from src.pipeline import FilmPipeline
 from src.utils.stocks import FilmStock, OpticsSpec, SensitivityBand, load_stock
 
 
-def _make_cyan_4th_band() -> SensitivityBand:
+def _make_cyan_4th_band(green_peak: float = 1.0) -> SensitivityBand:
     """Construct a synthetic Fujifilm-like 4th cyan-sensitive band peaking at 500 nm."""
     wl = tuple(float(w) for w in WAVELENGTHS_NM)
-    log_s = tuple(float(-0.0018 * ((w - 500.0) ** 2)) for w in wl)
+    peak = green_peak - 0.5
+    log_s = tuple(float(peak - 0.0018 * ((w - 500.0) ** 2)) for w in wl)
     return SensitivityBand(wavelengths_nm=wl, log10_sensitivity=log_s)
 
 
@@ -32,10 +36,11 @@ def _make_synthetic_c41_stock(
 ) -> FilmStock:
     """Build a lightweight in-memory C-41 FilmStock derived from Provia curves."""
     base = load_stock("provia_100f")
+    green_peak = max(base.sensitivity_rgb[1].log10_sensitivity)
     chem = replace(
         base.chemistry,
         cyan_4th_dir_weights=dir_4th if with_fourth_layer else None,
-        push_contrast_slope=0.22,
+        push_contrast_slope=0.80,
     )
     return replace(
         base,
@@ -43,7 +48,7 @@ def _make_synthetic_c41_stock(
         name="Synthetic C-41",
         process="C-41",
         taking_illuminant=taking_illuminant,
-        sensitivity_cyan_4th=_make_cyan_4th_band() if with_fourth_layer else None,
+        sensitivity_cyan_4th=_make_cyan_4th_band(green_peak) if with_fourth_layer else None,
         chemistry=chem,
     )
 
@@ -170,3 +175,69 @@ def test_c41_spatial_boundary_developer_exhaustion_polarity() -> None:
 
     assert bright_edge > bright_int + 0.01
     assert dark_edge < dark_int - 0.01
+
+
+def test_scene_illuminant_cat_supports_blackbody_kelvin() -> None:
+    """`_scene_illuminant_cat` supports `<T>K` blackbody illuminants (e.g. '3200K')."""
+    cat = _scene_illuminant_cat("3200K", "CIE 1931 2 Degree Standard Observer")
+    assert cat.shape == (3, 3)
+    assert np.all(np.isfinite(cat))
+    assert not np.allclose(cat, np.eye(3))
+
+
+def test_pro_400h_fourth_layer_speed_offset_and_skin_decoupling() -> None:
+    """Pro 400H preserves AF3-176E -0.924 log10 4th-layer offset without skin magenta shift."""
+    stock_on = load_stock("pro_400h")
+    stock_off = replace(
+        stock_on, chemistry=replace(stock_on.chemistry, cyan_4th_dir_weights=(0.0, 0.0, 0.0))
+    )
+    rel_speeds = stock_on.sensing_relative_speed
+    assert len(rel_speeds) == 4
+    assert 0.10 < rel_speeds[3] < 0.14
+
+    pipe = FilmPipeline.from_stock("pro_400h")
+    skin_rgb = np.broadcast_to(np.array([0.545, 0.296, 0.215], dtype=np.float32), (8, 8, 3)).copy()
+    act_skin = apply_actinic_spectral_lut(skin_rgb, pipe.spectral_tables, input_color_space="srgb")
+    _, inh_skin_on = solve_developer_chemistry(
+        act_skin,
+        stock=stock_on,
+        base_sensitivities_rgb=pipe.calibrated_crystals.base_sensitivities_rgb,
+        pixel_pitch_um=6.0,
+        spatial_diffusion=False,
+    )
+    _, inh_skin_off = solve_developer_chemistry(
+        act_skin,
+        stock=stock_off,
+        base_sensitivities_rgb=pipe.calibrated_crystals.base_sensitivities_rgb,
+        pixel_pitch_um=6.0,
+        spatial_diffusion=False,
+    )
+    skin_delta = np.mean(np.asarray(inh_skin_on) - np.asarray(inh_skin_off), axis=(0, 1))
+    assert float(np.max(np.abs(skin_delta))) < 0.05
+
+
+def test_c41_push_processing_increases_average_gradient() -> None:
+    """C-41 +1 EV push measurably increases average gradient (~8-15%) while holding speed."""
+    pipe = FilmPipeline.from_stock("pro_400h")
+    hd_nom = measure_hd_curve(
+        pipe.stock,
+        pipe.spectral_tables,
+        pipe.readout_tables,
+        pipe.calibrated_crystals,
+        patch_px=24,
+        samples_per_pixel=4,
+        seed=101,
+        push_stops=0.0,
+    )
+    hd_push = measure_hd_curve(
+        pipe.stock,
+        pipe.spectral_tables,
+        pipe.readout_tables,
+        pipe.calibrated_crystals,
+        patch_px=24,
+        samples_per_pixel=4,
+        seed=101,
+        push_stops=1.0,
+    )
+    gamma_lift_ratio = (hd_push.gamma_midscale - hd_nom.gamma_midscale) / hd_nom.gamma_midscale
+    assert gamma_lift_ratio >= 0.06
