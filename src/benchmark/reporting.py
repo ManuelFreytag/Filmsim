@@ -201,7 +201,12 @@ def render_hd_curves_svg(suite: BenchmarkSuiteReport) -> str:
             legend_items.append({"color": "#4b5563", "label": "Datasheet (dotted)", "dash": "2,3"})
             legend_w = 122
 
-        y_25, y_03 = map_y(2.5), map_y(0.3)
+        is_c41 = report.process.strip().upper().replace("-", "") == "C41"
+        if is_c41:
+            band_hi = map_y(max(report.hd.d_max_visual - 0.15, report.hd.d_min_visual + 0.30))
+            band_lo = map_y(report.hd.d_min_visual + 0.15)
+        else:
+            band_hi, band_lo = map_y(2.5), map_y(0.3)
         panels.append(
             {
                 "ox": origin_x,
@@ -217,9 +222,9 @@ def render_hd_curves_svg(suite: BenchmarkSuiteReport) -> str:
                 "y_label": "Optical Density (D)",
                 "band": {
                     "x": px0,
-                    "y": y_25,
+                    "y": band_hi,
                     "width": _SVG_PLOT_W,
-                    "height": y_03 - y_25,
+                    "height": max(0.0, band_lo - band_hi),
                     "fill": "#f3f4f6",
                     "opacity": "0.6",
                 },

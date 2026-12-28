@@ -151,7 +151,7 @@ def measure_slanted_edge_mtf(
     """
     densitometer = build_spectral_densitometer(stock, lightbox_tables)
 
-    uniform_probe = mx.full((64, 64, 3), 0.42, dtype=mx.float32)
+    uniform_probe = mx.full((64, 64, tables.n_channels), 0.42, dtype=mx.float32)
     uniform_out = apply_emulsion_optics(uniform_probe, stock.optics, pixel_pitch_um=pixel_pitch_um)
     mx.eval(uniform_out)
     energy_err = float(np.max(np.abs(np.asarray(uniform_out) - 0.42)))
@@ -187,10 +187,11 @@ def measure_slanted_edge_mtf(
     t_vis_accum = np.zeros((height_px, width_px), dtype=np.float64)
     t_cmy_accum = np.zeros((height_px, width_px, 3), dtype=np.float64)
     n_real = max(1, int(crystal_realizations))
+    actinic_cryst = actinic_opt[:, :, :3] if actinic_opt.shape[-1] > 3 else actinic_opt
 
     for r_idx in range(n_real):
         cmy_mx = simulate_crystals_and_dye_clouds(
-            actinic_exposure=actinic_opt,
+            actinic_exposure=actinic_cryst,
             dev_activity=dev_act,
             iodide_inhibition=iodide_inh,
             stock=stock,
@@ -210,7 +211,7 @@ def measure_slanted_edge_mtf(
             cmy_np, status=hd.densitometry_mode
         ).astype(np.float64)
 
-    del actinic_opt, dev_act, iodide_inh
+    del actinic_opt, actinic_cryst, dev_act, iodide_inh
     mx.clear_cache()
 
     d_vis_img = -np.log10(np.maximum(t_vis_accum / float(n_real), 1e-8))
@@ -218,18 +219,31 @@ def measure_slanted_edge_mtf(
 
     freqs_cymm = np.arange(1.0, 121.0, 1.0, dtype=np.float64)
     lh_arr = np.asarray(hd.log10_h, dtype=np.float64)
+    is_neg = stock.is_negative
 
     eff_vis = invert_hd_density_to_exposure(
-        d_vis_img, log10_h_curve=lh_arr, density_curve=np.asarray(hd.density_visual)
+        d_vis_img,
+        log10_h_curve=lh_arr,
+        density_curve=np.asarray(hd.density_visual),
+        is_negative=is_neg,
     )
     eff_r = invert_hd_density_to_exposure(
-        d_cmy_img[:, :, 0], log10_h_curve=lh_arr, density_curve=np.asarray(hd.density_c)
+        d_cmy_img[:, :, 0],
+        log10_h_curve=lh_arr,
+        density_curve=np.asarray(hd.density_c),
+        is_negative=is_neg,
     )
     eff_g = invert_hd_density_to_exposure(
-        d_cmy_img[:, :, 1], log10_h_curve=lh_arr, density_curve=np.asarray(hd.density_m)
+        d_cmy_img[:, :, 1],
+        log10_h_curve=lh_arr,
+        density_curve=np.asarray(hd.density_m),
+        is_negative=is_neg,
     )
     eff_b = invert_hd_density_to_exposure(
-        d_cmy_img[:, :, 2], log10_h_curve=lh_arr, density_curve=np.asarray(hd.density_y)
+        d_cmy_img[:, :, 2],
+        log10_h_curve=lh_arr,
+        density_curve=np.asarray(hd.density_y),
+        is_negative=is_neg,
     )
 
     mtf_vis = _compute_slanted_edge_mtf_1d(
@@ -329,8 +343,9 @@ def measure_halation_profile(
         push_stops=push_stops,
         agitation=agitation,
     )
+    actinic_cryst = actinic_opt[:, :, :3] if actinic_opt.shape[-1] > 3 else actinic_opt
     cmy_mx = simulate_crystals_and_dye_clouds(
-        actinic_exposure=actinic_opt,
+        actinic_exposure=actinic_cryst,
         dev_activity=dev_act,
         iodide_inhibition=iodide_inh,
         stock=stock,
@@ -342,9 +357,9 @@ def measure_halation_profile(
         seed=seed,
     )
     mx.eval(actinic_opt, cmy_mx)
-    opt_np = np.array(actinic_opt, dtype=np.float64, copy=True)
+    opt_np = np.array(actinic_opt[:, :, :3], dtype=np.float64, copy=True)
     cmy_np = np.array(cmy_mx, dtype=np.float32, copy=True)
-    del actinic_0, actinic_opt, dev_act, iodide_inh, cmy_mx
+    del actinic_0, actinic_opt, actinic_cryst, dev_act, iodide_inh, cmy_mx
     mx.clear_cache()
 
     far_mask = r_um >= 750.0
@@ -352,7 +367,7 @@ def measure_halation_profile(
     r_from_rim_um = r_um - point_radius_um
     ring_mask = (r_from_rim_um >= 30.0) & (r_from_rim_um <= 100.0)
 
-    excess_opt = opt_np - bg_opt_ref[None, None, :]
+    excess_opt = opt_np - bg_opt_ref[None, None, :3]
     ring_excess = np.mean(excess_opt[ring_mask], axis=0)
     r_to_b = float(ring_excess[0] / max(float(ring_excess[2]), 1e-9))
 
@@ -382,8 +397,11 @@ def measure_halation_profile(
     cmy_f64 = cmy_np.astype(np.float64)
     core_d = float(np.mean(d_vis[core_mask]))
     bg_d = float(np.mean(d_vis[far_mask]))
-    halo_lift_vis = bg_d - float(np.mean(d_vis[ring_mask]))
-    halo_lift_cmy = np.mean(cmy_f64[far_mask], axis=0) - np.mean(cmy_f64[ring_mask], axis=0)
+    polarity_sign = 1.0 if stock.is_negative else -1.0
+    halo_lift_vis = polarity_sign * (float(np.mean(d_vis[ring_mask])) - bg_d)
+    halo_lift_cmy = polarity_sign * (
+        np.mean(cmy_f64[ring_mask], axis=0) - np.mean(cmy_f64[far_mask], axis=0)
+    )
 
     return HalationProfileResult(
         pixel_pitch_um=pixel_pitch_um,
@@ -463,8 +481,9 @@ def measure_spatial_chemistry_boundary(
             push_stops=push_stops,
             agitation=agitation,
         )
+        actinic_cryst = actinic[:, :, :3] if actinic.shape[-1] > 3 else actinic
         cmy_mx = simulate_crystals_and_dye_clouds(
-            actinic_exposure=actinic,
+            actinic_exposure=actinic_cryst,
             dev_activity=dev_act,
             iodide_inhibition=iodide_inh,
             stock=stock,
@@ -478,7 +497,7 @@ def measure_spatial_chemistry_boundary(
         mx.eval(dev_act, cmy_mx)
         dev_np = np.array(dev_act, dtype=np.float64, copy=True)
         cmy_np = np.array(cmy_mx, dtype=np.float32, copy=True)
-        del actinic, dev_act, iodide_inh, cmy_mx
+        del actinic, actinic_cryst, dev_act, iodide_inh, cmy_mx
         mx.clear_cache()
         d_vis = densitometer.visual_density(cmy_np)
         return dev_np, d_vis, cmy_np.astype(np.float64)
@@ -502,6 +521,7 @@ def measure_spatial_chemistry_boundary(
     )
     chroma_max_shift = float(max(np.max(np.abs(red_shift)), np.max(np.abs(green_shift))))
 
+    polarity_sign = -1.0 if stock.is_negative else 1.0
     return SpatialChemistryBoundaryResult(
         pixel_pitch_um=pixel_pitch_um,
         dark_interior_d_visual=dark_int_d,
@@ -510,7 +530,8 @@ def measure_spatial_chemistry_boundary(
         bright_edge_d_visual=bright_edge_d,
         dark_edge_density_shift_od=dark_edge_d - dark_int_d,
         bright_edge_density_shift_od=bright_edge_d - bright_int_d,
-        border_contrast_boost_od=(dark_edge_d - bright_edge_d) - (dark_int_d - bright_int_d),
+        border_contrast_boost_od=polarity_sign
+        * ((dark_edge_d - bright_edge_d) - (dark_int_d - bright_int_d)),
         dev_activity_edge_delta=dev_edge_delta,
         chroma_max_edge_shift_od=chroma_max_shift,
         red_side_cmy_edge_shift_od=(

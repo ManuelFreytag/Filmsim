@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from src.benchmark.specs import (
     BenchmarkSuiteReport,
+    CrossStockGateRule,
+    CrossStockSeparationAudit,
     DarkroomMatrixStockResult,
     DatasheetReference,
     GateCheckResult,
@@ -12,6 +14,12 @@ from src.benchmark.specs import (
     StockBenchmarkReport,
     load_reference_specs,
 )
+
+_DENSITOMETRY_GATE_LABELS: dict[str, str] = {
+    "status_a": "Status A Mean D_max",
+    "status_m": "Status M Mean D_max",
+    "visual": "Visual Mean D_max",
+}
 
 
 def _check(
@@ -115,6 +123,11 @@ def _stock_gates(
         )
 
     mean_dmax = sum(report.hd.d_max_cmy) / 3.0
+    dmax_gate_name = _DENSITOMETRY_GATE_LABELS.get(
+        report.hd.densitometry_mode, "Status A Mean D_max"
+    )
+    is_c41 = report.process.strip().upper().replace("-", "") == "C41"
+    gamma_gate_name = "Average Gradient (C-41)" if is_c41 else "Mid-Scale Gamma"
     if ref is not None and nominal_push:
         d_max_tol = thresholds.d_max_tol_od
         gamma_lo = ref.gamma_low - thresholds.gamma_tol
@@ -124,7 +137,7 @@ def _stock_gates(
                 _check(
                     scope=scope,
                     pillar="Sensitometry",
-                    name="Status A Mean D_max",
+                    name=dmax_gate_name,
                     passed=abs(mean_dmax - ref.d_max) <= d_max_tol,
                     measured=f"{mean_dmax:.2f} OD",
                     target=f"{ref.d_max:.2f} +/- {d_max_tol:.2f} OD",
@@ -132,13 +145,24 @@ def _stock_gates(
                 _check(
                     scope=scope,
                     pillar="Sensitometry",
-                    name="Mid-Scale Gamma",
+                    name=gamma_gate_name,
                     passed=gamma_lo <= report.hd.gamma_midscale <= gamma_hi,
                     measured=f"{report.hd.gamma_midscale:.2f}",
                     target=f"{gamma_lo:.2f}..{gamma_hi:.2f}",
                 ),
             ]
         )
+        if ref.latitude_min_stops is not None:
+            checks.append(
+                _check(
+                    scope=scope,
+                    pillar="Sensitometry",
+                    name="Exposure Latitude",
+                    passed=report.hd.exposure_latitude_stops >= ref.latitude_min_stops,
+                    measured=f"{report.hd.exposure_latitude_stops:.2f} stops",
+                    target=f">= {ref.latitude_min_stops:.1f} stops",
+                )
+            )
     else:
         reason = "No datasheet ref" if ref is None else "Non-nominal push"
         checks.extend(
@@ -146,7 +170,7 @@ def _stock_gates(
                 _skip(
                     scope=scope,
                     pillar="Sensitometry",
-                    name="Status A Mean D_max",
+                    name=dmax_gate_name,
                     measured=f"{mean_dmax:.2f} OD",
                     target="Nominal datasheet target",
                     reason=reason,
@@ -154,7 +178,7 @@ def _stock_gates(
                 _skip(
                     scope=scope,
                     pillar="Sensitometry",
-                    name="Mid-Scale Gamma",
+                    name=gamma_gate_name,
                     measured=f"{report.hd.gamma_midscale:.2f}",
                     target="Nominal datasheet target",
                     reason=reason,
@@ -357,6 +381,27 @@ def _stock_gates(
             )
         )
 
+    dir_audit = col.fourth_layer_dir
+    if dir_audit is not None:
+        inh_max = thresholds.fourth_layer_neutral_inh_max
+        red_min = thresholds.fourth_layer_cyan_red_inh_delta_min
+        checks.append(
+            _check(
+                scope=scope,
+                pillar="Colorimetry",
+                name="4th-Layer Cyan DIR",
+                passed=(
+                    dir_audit.neutral_max_inh_abs <= inh_max
+                    and dir_audit.cyan_red_inh_delta >= red_min
+                ),
+                measured=(
+                    f"neut_inh={dir_audit.neutral_max_inh_abs:.1e}, "
+                    f"cyan_dR={dir_audit.cyan_red_inh_delta:+.3f}"
+                ),
+                target=f"neut<={inh_max:.0e}, cyan_dR>={red_min:+.3f}",
+            )
+        )
+
     return checks
 
 
@@ -430,29 +475,158 @@ def _darkroom_gates(
         )
 
     readout_by_mode = {pt.readout_mode: pt for pt in darkroom.readout_points}
-    chroma_lift_min = thresholds.darkroom_scanner_chroma_lift_min
+    is_c41 = darkroom.process.strip().upper().replace("-", "") == "C41"
     if {"scanner", "lightbox"} <= set(readout_by_mode):
         scanner, lightbox = readout_by_mode["scanner"], readout_by_mode["lightbox"]
-        chroma_lift = (
-            scanner.colorchecker_mean_chroma_ratio - lightbox.colorchecker_mean_chroma_ratio
-        )
-        rails_ok = all(
-            pt.neutral_srgb_max_spread < thresholds.neutral_srgb_spread_max
-            and pt.primary_max_clipping_hue_twist_deg < thresholds.clipping_hue_twist_max_deg
-            for pt in (scanner, lightbox)
-        )
+        if is_c41:
+            lb_r, lb_g, lb_b = lightbox.midgray_srgb
+            rb_delta = lb_r - lb_b
+            orange_ok = (
+                lb_r > lb_g > lb_b and rb_delta >= thresholds.c41_lightbox_orange_rb_delta_min
+            )
+            scanner_ok = (
+                scanner.neutral_srgb_max_spread < thresholds.neutral_srgb_spread_max
+                and scanner.primary_max_clipping_hue_twist_deg
+                < thresholds.clipping_hue_twist_max_deg
+            )
+            checks.append(
+                _check(
+                    scope=scope,
+                    pillar="Darkroom Matrix",
+                    name="C-41 Scanner Neutral & Orange Lightbox",
+                    passed=orange_ok and scanner_ok,
+                    measured=(
+                        f"scan_neut={scanner.neutral_srgb_max_spread:.4f}, lb_R-B={rb_delta:+.3f}"
+                    ),
+                    target=(
+                        f"scan_neut<{thresholds.neutral_srgb_spread_max:.2f}, "
+                        f"lb R>G>B & R-B>={thresholds.c41_lightbox_orange_rb_delta_min:.2f}"
+                    ),
+                )
+            )
+        else:
+            chroma_lift_min = thresholds.darkroom_scanner_chroma_lift_min
+            chroma_lift = (
+                scanner.colorchecker_mean_chroma_ratio - lightbox.colorchecker_mean_chroma_ratio
+            )
+            rails_ok = all(
+                pt.neutral_srgb_max_spread < thresholds.neutral_srgb_spread_max
+                and pt.primary_max_clipping_hue_twist_deg < thresholds.clipping_hue_twist_max_deg
+                for pt in (scanner, lightbox)
+            )
+            checks.append(
+                _check(
+                    scope=scope,
+                    pillar="Darkroom Matrix",
+                    name="Scanner vs Lightbox Lift",
+                    passed=chroma_lift >= chroma_lift_min and rails_ok,
+                    measured=f"dChroma={chroma_lift:+.3f}",
+                    target=f">= +{chroma_lift_min:.2f} & safety rails",
+                )
+            )
+
+    if darkroom.scan_ev_points:
+        lumas = [pt.midgray_luma_srgb for pt in darkroom.scan_ev_points]
+        monotonic = all(lumas[i] < lumas[i + 1] for i in range(len(lumas) - 1))
+        max_neut = max(pt.neutral_srgb_max_spread for pt in darkroom.scan_ev_points)
+        max_peak = max(pt.peak_white_srgb for pt in darkroom.scan_ev_points)
+        cancel_err = darkroom.scan_ev_cancel_1ev_err_srgb
+        cancel_tol = thresholds.darkroom_scan_ev_cancel_tol_srgb
+        cancel_ok = cancel_err is not None and cancel_err <= cancel_tol
         checks.append(
             _check(
                 scope=scope,
                 pillar="Darkroom Matrix",
-                name="Scanner vs Lightbox Lift",
-                passed=chroma_lift >= chroma_lift_min and rails_ok,
-                measured=f"dChroma={chroma_lift:+.3f}",
-                target=f">= +{chroma_lift_min:.2f} & safety rails",
+                name="C-41 --scan-ev Monotonicity & Cancel",
+                passed=(
+                    monotonic
+                    and max_neut < thresholds.neutral_srgb_spread_max
+                    and max_peak < 0.995
+                    and cancel_ok
+                ),
+                measured=(
+                    f"mono={monotonic}, neut={max_neut:.4f}, "
+                    f"cancel1EV={cancel_err if cancel_err is not None else -1.0:.3f}"
+                ),
+                target=(
+                    f"monotonic, neut<{thresholds.neutral_srgb_spread_max:.2f}, "
+                    f"cancel<={cancel_tol:.2f}"
+                ),
             )
         )
 
     return checks
+
+
+def _compare_metric(value: float, operator: str, threshold: float) -> bool:
+    """Evaluate a declarative numeric comparison operator."""
+    if operator == ">=":
+        return value >= threshold
+    if operator == "<=":
+        return value <= threshold
+    if operator == ">":
+        return value > threshold
+    if operator == "<":
+        return value < threshold
+    if operator == "abs_le":
+        return abs(value) <= threshold
+    raise ValueError(f"Unsupported cross-stock gate operator '{operator}'")
+
+
+def _format_rule_target(operator: str, threshold: float) -> str:
+    """Format a declarative gate operator and threshold for reporting."""
+    if operator == "abs_le":
+        return f"|d| <= {threshold:.2f}"
+    return f"{operator} {threshold:+.2f}"
+
+
+def _evaluate_cross_stock_rule(
+    rule: CrossStockGateRule,
+    comparison: CrossStockSeparationAudit,
+    *,
+    nominal_push: bool,
+) -> GateCheckResult:
+    """Evaluate one declarative cross-stock gate rule against a separation audit."""
+    scope = f"{rule.comparison_stock} vs {rule.reference_stock}"
+    val1 = float(getattr(comparison, rule.metric))
+    target_str = _format_rule_target(rule.operator, rule.threshold)
+    measured_str = f"{val1:+.3f}"
+
+    if rule.secondary_metric and rule.secondary_operator and rule.secondary_threshold is not None:
+        val2 = float(getattr(comparison, rule.secondary_metric))
+        secondary_target = _format_rule_target(rule.secondary_operator, rule.secondary_threshold)
+        target_str = f"{target_str}, {secondary_target}"
+        measured_str = f"{val1:+.2f}, {val2:+.2f}"
+        if not nominal_push:
+            return _skip(
+                scope=scope,
+                pillar="Cross-Stock",
+                name=rule.name,
+                target=target_str,
+                reason="Non-nominal push",
+            )
+        passed = _compare_metric(val1, rule.operator, rule.threshold) and _compare_metric(
+            val2, rule.secondary_operator, rule.secondary_threshold
+        )
+    else:
+        if not nominal_push:
+            return _skip(
+                scope=scope,
+                pillar="Cross-Stock",
+                name=rule.name,
+                target=target_str,
+                reason="Non-nominal push",
+            )
+        passed = _compare_metric(val1, rule.operator, rule.threshold)
+
+    return _check(
+        scope=scope,
+        pillar="Cross-Stock",
+        name=rule.name,
+        passed=passed,
+        measured=measured_str,
+        target=target_str,
+    )
 
 
 def evaluate_benchmark_gates(
@@ -478,141 +652,11 @@ def evaluate_benchmark_gates(
             )
         )
 
-    chroma_min = thresholds.cross_stock_velvia_chroma_delta_min
-    gamma_min = thresholds.cross_stock_velvia_gamma_delta_min
-    v50_dmax_min = thresholds.cross_stock_velvia50_dmax_delta_min
-    v100_dmax_min = thresholds.cross_stock_velvia100_dmax_delta_min
-    v100_rms_max = thresholds.cross_stock_velvia100_rms_abs_delta_max
-
-    for comparison in suite.cross_stock_separation:
-        if comparison.reference_stock != "provia_100f":
-            continue
-        if comparison.comparison_stock == "velvia_50":
-            scope = "velvia_50 vs provia_100f"
-            if nominal_push:
-                checks.extend(
-                    [
-                        _check(
-                            scope=scope,
-                            pillar="Cross-Stock",
-                            name="Velvia > Provia Chroma",
-                            passed=comparison.delta_mean_chroma_ratio >= chroma_min,
-                            measured=f"{comparison.delta_mean_chroma_ratio:+.3f}",
-                            target=f">= +{chroma_min:.2f}",
-                        ),
-                        _check(
-                            scope=scope,
-                            pillar="Cross-Stock",
-                            name="Velvia > Provia Contrast & D_max",
-                            passed=(
-                                comparison.delta_peak_gamma >= gamma_min
-                                and comparison.delta_d_max_visual >= v50_dmax_min
-                            ),
-                            measured=(
-                                f"dGamma={comparison.delta_peak_gamma:+.2f}, "
-                                f"dDmax={comparison.delta_d_max_visual:+.2f}"
-                            ),
-                            target=f"dGamma>=+{gamma_min:.2f}, dDmax>=+{v50_dmax_min:.2f}",
-                        ),
-                        _check(
-                            scope=scope,
-                            pillar="Cross-Stock",
-                            name="Velvia > Provia RMS Grain",
-                            passed=comparison.delta_rms_granularity > 0.0,
-                            measured=f"{comparison.delta_rms_granularity:+.2f}",
-                            target="> 0.00",
-                        ),
-                    ]
-                )
-            else:
-                checks.extend(
-                    [
-                        _skip(
-                            scope=scope,
-                            pillar="Cross-Stock",
-                            name="Velvia > Provia Chroma",
-                            target=f">= +{chroma_min:.2f}",
-                            reason="Non-nominal push",
-                        ),
-                        _skip(
-                            scope=scope,
-                            pillar="Cross-Stock",
-                            name="Velvia > Provia Contrast & D_max",
-                            target=f"dGamma>=+{gamma_min:.2f}, dDmax>=+{v50_dmax_min:.2f}",
-                            reason="Non-nominal push",
-                        ),
-                        _skip(
-                            scope=scope,
-                            pillar="Cross-Stock",
-                            name="Velvia > Provia RMS Grain",
-                            target="> 0.00",
-                            reason="Non-nominal push",
-                        ),
-                    ]
-                )
-        elif comparison.comparison_stock == "velvia_100":
-            scope = "velvia_100 vs provia_100f"
-            if nominal_push:
-                checks.extend(
-                    [
-                        _check(
-                            scope=scope,
-                            pillar="Cross-Stock",
-                            name="Velvia 100 > Provia Chroma",
-                            passed=comparison.delta_mean_chroma_ratio >= chroma_min,
-                            measured=f"{comparison.delta_mean_chroma_ratio:+.3f}",
-                            target=f">= +{chroma_min:.2f}",
-                        ),
-                        _check(
-                            scope=scope,
-                            pillar="Cross-Stock",
-                            name="Velvia 100 > Provia Contrast & D_max",
-                            passed=(
-                                comparison.delta_peak_gamma >= gamma_min
-                                and comparison.delta_d_max_visual >= v100_dmax_min
-                            ),
-                            measured=(
-                                f"dGamma={comparison.delta_peak_gamma:+.2f}, "
-                                f"dDmax={comparison.delta_d_max_visual:+.2f}"
-                            ),
-                            target=f"dGamma>=+{gamma_min:.2f}, dDmax>=+{v100_dmax_min:.2f}",
-                        ),
-                        _check(
-                            scope=scope,
-                            pillar="Cross-Stock",
-                            name="Velvia 100 Fine Grain (~Provia RMS 8)",
-                            passed=abs(comparison.delta_rms_granularity) <= v100_rms_max,
-                            measured=f"{comparison.delta_rms_granularity:+.2f}",
-                            target=f"|dRMS| <= {v100_rms_max:.2f}",
-                        ),
-                    ]
-                )
-            else:
-                checks.extend(
-                    [
-                        _skip(
-                            scope=scope,
-                            pillar="Cross-Stock",
-                            name="Velvia 100 > Provia Chroma",
-                            target=f">= +{chroma_min:.2f}",
-                            reason="Non-nominal push",
-                        ),
-                        _skip(
-                            scope=scope,
-                            pillar="Cross-Stock",
-                            name="Velvia 100 > Provia Contrast & D_max",
-                            target=f"dGamma>=+{gamma_min:.2f}, dDmax>=+{v100_dmax_min:.2f}",
-                            reason="Non-nominal push",
-                        ),
-                        _skip(
-                            scope=scope,
-                            pillar="Cross-Stock",
-                            name="Velvia 100 Fine Grain (~Provia RMS 8)",
-                            target=f"|dRMS| <= {v100_rms_max:.2f}",
-                            reason="Non-nominal push",
-                        ),
-                    ]
-                )
+    comp_lookup = {(c.reference_stock, c.comparison_stock): c for c in suite.cross_stock_separation}
+    for rule in ref_specs.cross_stock_gates:
+        comparison = comp_lookup.get((rule.reference_stock, rule.comparison_stock))
+        if comparison is not None:
+            checks.append(_evaluate_cross_stock_rule(rule, comparison, nominal_push=nominal_push))
 
     for darkroom in suite.darkroom_matrix:
         checks.extend(_darkroom_gates(darkroom, thresholds))

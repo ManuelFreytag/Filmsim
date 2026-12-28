@@ -63,6 +63,8 @@ def test_reference_specs_yaml_and_circular_aperture_invariants() -> None:
     assert "provia_100f" in specs.datasheets
     assert "velvia_100" in specs.datasheets
     assert "velvia_50" in specs.datasheets
+    assert "pro_400h" in specs.datasheets
+    assert len(specs.cross_stock_gates) >= 9
     assert len(specs.colorchecker_24_names) == 24
     assert len(specs.saturated_primary_probes) == 6
     assert {"full", "fast"} <= set(specs.presets.keys())
@@ -610,12 +612,14 @@ def test_benchmark_cli_writes_json_markdown_and_svg_plots(tmp_path: Path) -> Non
     assert payload["agitation"] == "rotary"
     assert payload["readout_mode"] == "scanner"
     stock_keys = [s["stock_key"] for s in payload["stocks"]]
-    assert stock_keys == ["provia_100f", "velvia_100", "velvia_50"]
+    assert stock_keys == ["pro_400h", "provia_100f", "velvia_100", "velvia_50"]
 
     md_text = md_path.read_text(encoding="utf-8")
+    assert "Fujicolor Pro 400H" in md_text
     assert "Fujichrome Provia 100F" in md_text
     assert "Fujichrome Velvia 100" in md_text
     assert "Fujichrome Velvia 50" in md_text
+    assert "4th Cyan-Sensitive DIR Layer Audit" in md_text
     assert "ISO 10508" in md_text
     assert "+0.0 EV" in md_text
     assert "`rotary`" in md_text
@@ -1473,3 +1477,140 @@ def test_velvia_100_sensitometry_granularity_mtf_and_character() -> None:
     sectors = {s.sector: s for s in v100_col.sector_audits}
     assert -3.0 <= sectors["skin_tones"].mean_hue_shift_deg <= 1.5
     assert sectors["warm_reds_oranges"].mean_hue_shift_deg < 8.2
+
+
+def test_pro_400h_sensitometry_granularity_mtf_dir_and_latitude() -> None:
+    """Verify Pro 400H (AF3-176E) C-41 Status M H&D, RMS 4, MTF, 4th-layer DIR, and scan-ev."""
+    p_pipe = FilmPipeline.from_stock("provia_100f")
+    c_pipe = FilmPipeline.from_stock("pro_400h")
+
+    assert c_pipe.stock.is_negative
+    assert c_pipe.stock.has_fourth_layer
+
+    p_hd = measure_hd_curve(
+        p_pipe.stock,
+        p_pipe.spectral_tables,
+        p_pipe.readout_tables,
+        p_pipe.calibrated_crystals,
+        patch_px=32,
+        samples_per_pixel=4,
+        seed=101,
+    )
+    c_hd = measure_hd_curve(
+        c_pipe.stock,
+        c_pipe.spectral_tables,
+        c_pipe.readout_tables,
+        c_pipe.calibrated_crystals,
+        patch_px=32,
+        samples_per_pixel=4,
+        seed=101,
+    )
+
+    assert c_hd.densitometry_mode == "status_m"
+    assert c_hd.log10_h[0] == -3.0
+    assert c_hd.log10_h[-1] == 2.5
+    assert c_hd.density_visual[-1] > c_hd.density_visual[0] + 1.0
+    assert c_hd.d_min_cmy[2] > c_hd.d_min_cmy[1] > c_hd.d_min_cmy[0]
+    assert 0.40 <= c_hd.gamma_midscale <= 0.65
+    assert c_hd.exposure_latitude_stops >= 8.0
+    assert c_hd.exposure_latitude_stops > p_hd.exposure_latitude_stops + 3.0
+    assert c_hd.max_channel_mismatch_od < 0.25
+
+    assert c_hd.datasheet_fit is not None
+    assert c_hd.datasheet_fit.overall_rms_od < 0.11
+    assert c_hd.datasheet_fit.overall_max_abs_od < 0.22
+
+    # ISO 400 speed anchor sits ~2 stops faster than ISO 100 Provia 100F
+    assert p_hd.midgray_log10_h is not None
+    assert c_hd.midgray_log10_h is not None
+    speed_delta_ev = (p_hd.midgray_log10_h - c_hd.midgray_log10_h) / math.log10(2.0)
+    assert 1.75 <= speed_delta_ev <= 2.25
+
+    # Fine-Sigma ISO 10508 RMS granularity (~4, strictly finer than Provia RMS 8)
+    c_gran = measure_iso10508_granularity(
+        c_pipe.stock,
+        c_pipe.readout_tables,
+        c_pipe.calibrated_crystals,
+        exposure_at_net_d1=c_hd.exposure_at_net_d1,
+        patch_size_px=768,
+        selwyn_patch_px=128,
+        selwyn_samples=8,
+        seed=101,
+        hd=c_hd,
+    )
+    assert abs(c_gran.measured_net_density_visual - 1.00) < 0.03
+    assert 2.75 <= c_gran.rms_visual <= 5.25
+    assert c_gran.selwyn_ratio_apsc_to_35mm > 1.15
+    assert 0.45 < c_gran.selwyn_ratio_645_to_35mm < 0.90
+    assert [pt.label for pt in c_gran.multi_density_rms] == ["shadow", "midtone", "highlight"]
+
+    # Polarity-aware slanted-edge MTF, halation, and spatial chemistry boundary
+    c_mtf = measure_slanted_edge_mtf(
+        c_pipe.stock,
+        c_pipe.spectral_tables,
+        c_pipe.readout_tables,
+        c_pipe.calibrated_crystals,
+        hd=c_hd,
+        height_px=256,
+        samples_per_pixel=8,
+        crystal_realizations=2,
+        seed=202,
+    )
+    assert c_mtf.optics_energy_conservation_err < 1e-5
+    assert c_mtf.mackie_boost_over_optics_5_15 > 0.015
+    assert 44.0 <= c_mtf.mtf_50_freq_cymm <= 64.0
+    mtf50_r, _, mtf50_b = c_mtf.mtf_50_freq_rgb_cymm
+    assert mtf50_b > mtf50_r
+
+    c_hal = measure_halation_profile(
+        c_pipe.stock,
+        c_pipe.spectral_tables,
+        c_pipe.readout_tables,
+        c_pipe.calibrated_crystals,
+        samples_per_pixel=8,
+        seed=707,
+    )
+    assert c_hal.core_density_visual > c_hal.bg_density_visual + 0.8
+    assert c_hal.halo_density_lift_visual_30_100 > 0.0
+
+    c_sc = measure_spatial_chemistry_boundary(
+        c_pipe.stock,
+        c_pipe.spectral_tables,
+        c_pipe.readout_tables,
+        c_pipe.calibrated_crystals,
+        samples_per_pixel=8,
+        seed=808,
+    )
+    assert c_sc.border_contrast_boost_od > 0.0
+
+    # Colorimetry safety rails + 4th cyan-layer DIR audit + Planckian monotonicity
+    c_col = measure_colorimetry_audit(
+        c_pipe.stock,
+        c_pipe.spectral_tables,
+        c_pipe.readout_tables,
+        c_pipe.calibrated_crystals,
+        patch_px=32,
+        samples_per_pixel=8,
+        seed=303,
+    )
+    assert c_col.neutral_actinic_max_rel_spread < 1e-4
+    assert c_col.neutral_srgb_max_spread < 0.04
+    assert c_col.primary_max_clipping_hue_twist_deg < 0.50
+    assert c_col.planckian_sweep is not None
+    assert c_col.planckian_sweep.is_b_star_monotonic_direct is True
+    assert c_col.planckian_sweep.is_b_star_monotonic_lut is True
+    assert c_col.fourth_layer_dir is not None
+    assert c_col.fourth_layer_dir.neutral_max_inh_abs < 1e-3
+    assert c_col.fourth_layer_dir.cyan_red_inh_delta >= 0.015
+
+    # C-41 Darkroom Matrix: push/pull, agitation, orange lightbox, and --scan-ev
+    dm = measure_darkroom_matrix("pro_400h", fast=True, seed=12345)
+    assert dm.process == "C-41"
+    assert len(dm.scan_ev_points) == 5
+    lumas = [pt.midgray_luma_srgb for pt in dm.scan_ev_points]
+    assert all(lumas[i] < lumas[i + 1] for i in range(len(lumas) - 1))
+    assert dm.scan_ev_cancel_1ev_err_srgb is not None
+    assert dm.scan_ev_cancel_1ev_err_srgb < 0.06
+    ro_by_mode = {pt.readout_mode: pt for pt in dm.readout_points}
+    lb_r, lb_g, lb_b = ro_by_mode["lightbox"].midgray_srgb
+    assert lb_r > lb_g > lb_b + 0.08

@@ -27,6 +27,23 @@ class DatasheetReference:
     gamma_low: float
     gamma_high: float
     mtf_50_cymm: float
+    process: str = "E-6"
+    latitude_min_stops: float | None = None
+
+
+@dataclass(frozen=True)
+class CrossStockGateRule:
+    """Declarative cross-stock character-separation gate loaded from YAML."""
+
+    reference_stock: str
+    comparison_stock: str
+    name: str
+    metric: str
+    operator: Literal[">=", "<=", ">", "<", "abs_le"]
+    threshold: float
+    secondary_metric: str | None = None
+    secondary_operator: Literal[">=", "<=", ">", "<", "abs_le"] | None = None
+    secondary_threshold: float | None = None
 
 
 @dataclass(frozen=True)
@@ -69,6 +86,7 @@ class DarkroomMatrixConfig:
     push_stops: tuple[float, ...]
     agitation_modes: tuple[AgitationMode, ...]
     readout_modes: tuple[ReadoutMode, ...]
+    scan_ev_stops: tuple[float, ...] = (-2.0, -1.0, 0.0, 1.0, 2.0)
 
 
 @dataclass(frozen=True)
@@ -99,6 +117,10 @@ class GateThresholds:
     cross_stock_velvia50_dmax_delta_min: float
     cross_stock_velvia100_dmax_delta_min: float
     cross_stock_velvia100_rms_abs_delta_max: float
+    fourth_layer_neutral_inh_max: float = 1.0e-3
+    fourth_layer_cyan_red_inh_delta_min: float = 0.015
+    darkroom_scan_ev_cancel_tol_srgb: float = 0.06
+    c41_lightbox_orange_rb_delta_min: float = 0.08
 
 
 @dataclass(frozen=True)
@@ -115,6 +137,7 @@ class ReferenceSpecs:
     planckian_temperatures_k: tuple[float, ...]
     darkroom_matrix: DarkroomMatrixConfig
     gate_thresholds: GateThresholds
+    cross_stock_gates: tuple[CrossStockGateRule, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -378,6 +401,18 @@ class DyeSpaceIT8CheckResult:
 
 
 @dataclass(frozen=True)
+class FourthLayerDIRAuditResult:
+    """Verification audit for Fujifilm's 4th cyan-sensitive DIR chemistry layer."""
+
+    neutral_max_srgb_delta: float
+    neutral_max_inh_abs: float
+    cyan_fourth_layer_to_red_ratio: float
+    cyan_red_inh_delta: float
+    cyan_green_inh_delta: float
+    cyan_srgb_delta_e2000: float
+
+
+@dataclass(frozen=True)
 class ColorimetryAuditResult:
     """24-patch ColorChecker, neutral ramp, Planckian sweep, and saturated primary gamut audit."""
 
@@ -400,6 +435,7 @@ class ColorimetryAuditResult:
     sector_audits: tuple[MemoryColorSectorAudit, ...] = ()
     planckian_sweep: PlanckianSweepAuditResult | None = None
     dye_space_check: DyeSpaceIT8CheckResult | None = None
+    fourth_layer_dir: FourthLayerDIRAuditResult | None = None
 
 
 @dataclass(frozen=True)
@@ -457,6 +493,7 @@ class StockBenchmarkReport:
     elapsed_seconds: float
     halation: HalationProfileResult | None = None
     spatial_chemistry: SpatialChemistryBoundaryResult | None = None
+    process: str = "E-6"
 
 
 @dataclass(frozen=True)
@@ -470,6 +507,7 @@ class CrossStockSeparationAudit:
     delta_peak_gamma: float
     delta_d_max_visual: float
     delta_rms_granularity: float
+    delta_exposure_latitude_stops: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -523,8 +561,19 @@ class DarkroomReadoutPoint:
 
 
 @dataclass(frozen=True)
+class DarkroomScanEvPoint:
+    """C-41 virtual scanner `--scan-ev` printer-light offset response for one stop setting."""
+
+    scan_ev: float
+    midgray_srgb: tuple[float, float, float]
+    midgray_luma_srgb: float
+    neutral_srgb_max_spread: float
+    peak_white_srgb: float
+
+
+@dataclass(frozen=True)
 class DarkroomMatrixStockResult:
-    """Darkroom control matrix sweep across push/pull, agitation, and readout for one stock."""
+    """Darkroom control matrix sweep across push/pull, agitation, readout, and scan-ev."""
 
     stock_key: str
     stock_name: str
@@ -532,6 +581,9 @@ class DarkroomMatrixStockResult:
     agitation_points: tuple[DarkroomAgitationPoint, ...]
     readout_points: tuple[DarkroomReadoutPoint, ...]
     elapsed_seconds: float
+    process: str = "E-6"
+    scan_ev_points: tuple[DarkroomScanEvPoint, ...] = ()
+    scan_ev_cancel_1ev_err_srgb: float | None = None
 
 
 @dataclass(frozen=True)
@@ -577,6 +629,12 @@ def load_reference_specs(path: str | Path | None = None) -> ReferenceSpecs:
             gamma_low=float(val["gamma_low"]),
             gamma_high=float(val["gamma_high"]),
             mtf_50_cymm=float(val["mtf_50_cymm"]),
+            process=str(val.get("process", "E-6")),
+            latitude_min_stops=(
+                float(val["latitude_min_stops"])
+                if val.get("latitude_min_stops") is not None
+                else None
+            ),
         )
         for key, val in raw["datasheets"].items()
     }
@@ -632,13 +690,38 @@ def load_reference_specs(path: str | Path | None = None) -> ReferenceSpecs:
         push_stops=tuple(float(val) for val in dm_raw["push_stops"]),
         agitation_modes=tuple(dm_raw["agitation_modes"]),
         readout_modes=tuple(dm_raw["readout_modes"]),
+        scan_ev_stops=tuple(
+            float(val) for val in dm_raw.get("scan_ev_stops", [-2.0, -1.0, 0.0, 1.0, 2.0])
+        ),
     )
     gt_raw = raw["gate_thresholds"]
     gate_thresholds = GateThresholds(
         **{
             field_name: float(gt_raw[field_name])
             for field_name in GateThresholds.__dataclass_fields__
+            if field_name in gt_raw
         }
+    )
+    raw_cross_gates = raw.get("cross_stock_gates") or []
+    cross_stock_gates = tuple(
+        CrossStockGateRule(
+            reference_stock=str(item["reference_stock"]),
+            comparison_stock=str(item["comparison_stock"]),
+            name=str(item["name"]),
+            metric=str(item["metric"]),
+            operator=item["operator"],
+            threshold=float(item["threshold"]),
+            secondary_metric=(
+                str(item["secondary_metric"]) if item.get("secondary_metric") else None
+            ),
+            secondary_operator=item.get("secondary_operator"),
+            secondary_threshold=(
+                float(item["secondary_threshold"])
+                if item.get("secondary_threshold") is not None
+                else None
+            ),
+        )
+        for item in raw_cross_gates
     )
 
     return ReferenceSpecs(
@@ -652,4 +735,5 @@ def load_reference_specs(path: str | Path | None = None) -> ReferenceSpecs:
         planckian_temperatures_k=planckian_temps,
         darkroom_matrix=darkroom_cfg,
         gate_thresholds=gate_thresholds,
+        cross_stock_gates=cross_stock_gates,
     )

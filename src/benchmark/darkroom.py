@@ -6,26 +6,35 @@ import math
 import time
 from pathlib import Path
 
+import numpy as np
+
 from src.benchmark.acutance import (
     measure_slanted_edge_mtf,
     measure_spatial_chemistry_boundary,
 )
 from src.benchmark.colorimetry import measure_colorimetry_audit
-from src.benchmark.sensitometry import measure_hd_curve
+from src.benchmark.sensitometry import (
+    MIDGRAY_EXPOSURE,
+    develop_uniform_patch_strip,
+    measure_hd_curve,
+)
 from src.benchmark.specs import (
     DarkroomAgitationPoint,
     DarkroomMatrixStockResult,
     DarkroomPushPoint,
     DarkroomReadoutPoint,
+    DarkroomScanEvPoint,
     HDCharacteristicResult,
     ReferenceSpecs,
     StockBenchmarkReport,
     load_reference_specs,
 )
 from src.physics.chemistry import AgitationMode
-from src.physics.readout import DEFAULT_READOUT_MODE, ReadoutMode
+from src.physics.readout import DEFAULT_READOUT_MODE, ReadoutMode, evaluate_readout
+from src.physics.spectral import apply_actinic_spectral_lut
 from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 from src.pipeline import FilmPipeline
+from src.utils.export import linear_to_srgb
 
 _DEFAULT_SPECS = load_reference_specs()
 DARKROOM_PUSH_STOPS: tuple[float, ...] = _DEFAULT_SPECS.darkroom_matrix.push_stops
@@ -68,8 +77,8 @@ def measure_darkroom_matrix(
             scanner_lb,
             calibrated,
             n_steps=preset.hd_n_steps,
-            log10_h_min=preset.hd_log10_h_min,
-            log10_h_max=preset.hd_log10_h_max,
+            log10_h_min=None,
+            log10_h_max=None,
             patch_px=preset.hd_patch_px,
             samples_per_pixel=preset.hd_samples_per_pixel,
             seed=seed,
@@ -199,6 +208,65 @@ def measure_darkroom_matrix(
             )
         )
 
+    # 4. C-41 virtual scanner --scan-ev sweep & +1 EV / -1 scan-ev cancellation
+    scan_ev_points: list[DarkroomScanEvPoint] = []
+    scan_ev_cancel_err: float | None = None
+    if stock.is_negative:
+        patch_px = preset.color_patch_px
+        margin = max(2, patch_px // 8)
+        probe_exps = np.array(
+            [
+                [MIDGRAY_EXPOSURE, MIDGRAY_EXPOSURE, MIDGRAY_EXPOSURE],
+                [MIDGRAY_EXPOSURE * 2.0, MIDGRAY_EXPOSURE * 2.0, MIDGRAY_EXPOSURE * 2.0],
+                [5.0, 5.0, 5.0],
+            ],
+            dtype=np.float32,
+        )
+        actinic_probes = np.asarray(
+            apply_actinic_spectral_lut(probe_exps[None, :, :], tables, input_color_space="srgb")
+        )[0]
+        cmy_probes = develop_uniform_patch_strip(
+            actinic_probes,
+            stock,
+            calibrated,
+            patch_px=patch_px,
+            samples_per_pixel=preset.color_samples_per_pixel,
+            seed=seed,
+            origin_um=11000.0,
+            pixel_pitch_um=5.76,
+            push_stops=0.0,
+            agitation="rotary",
+        )
+
+        def _read_patch_srgb(patch_idx: int, scan_ev_val: float) -> np.ndarray:
+            lin = np.asarray(
+                evaluate_readout(cmy_probes, scanner_lb, color_space="srgb", scan_ev=scan_ev_val),
+                dtype=np.float32,
+            )
+            srgb = linear_to_srgb(lin)
+            x0 = patch_idx * patch_px + margin
+            x1 = (patch_idx + 1) * patch_px - margin
+            return np.mean(
+                srgb[margin : patch_px - margin, x0:x1, :], axis=(0, 1), dtype=np.float64
+            )
+
+        nom_mid_srgb = _read_patch_srgb(0, 0.0)
+        pulled_p1_srgb = _read_patch_srgb(1, -1.0)
+        scan_ev_cancel_err = float(abs(np.mean(pulled_p1_srgb) - np.mean(nom_mid_srgb)))
+
+        for scan_ev_val in ref_specs.darkroom_matrix.scan_ev_stops:
+            mid_rgb = _read_patch_srgb(0, scan_ev_val)
+            peak_rgb = _read_patch_srgb(2, scan_ev_val)
+            scan_ev_points.append(
+                DarkroomScanEvPoint(
+                    scan_ev=float(scan_ev_val),
+                    midgray_srgb=(float(mid_rgb[0]), float(mid_rgb[1]), float(mid_rgb[2])),
+                    midgray_luma_srgb=float(np.mean(mid_rgb)),
+                    neutral_srgb_max_spread=float(np.max(mid_rgb) - np.min(mid_rgb)),
+                    peak_white_srgb=float(np.max(peak_rgb)),
+                )
+            )
+
     return DarkroomMatrixStockResult(
         stock_key=stock.key,
         stock_name=stock.name,
@@ -206,4 +274,7 @@ def measure_darkroom_matrix(
         agitation_points=tuple(agitation_points),
         readout_points=tuple(readout_points),
         elapsed_seconds=time.perf_counter() - start_time,
+        process=stock.process,
+        scan_ev_points=tuple(scan_ev_points),
+        scan_ev_cancel_1ev_err_srgb=scan_ev_cancel_err,
     )

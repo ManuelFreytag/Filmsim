@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import warnings
+from dataclasses import replace
 
 import mlx.core as mx
 import numpy as np
@@ -13,10 +14,15 @@ with warnings.catch_warnings():
     import colour
 
 from src.benchmark.it8 import measure_dye_space_it8_check
-from src.benchmark.sensitometry import MIDGRAY_EXPOSURE, develop_uniform_patch_strip
+from src.benchmark.sensitometry import (
+    MIDGRAY_EXPOSURE,
+    develop_uniform_patch_strip,
+    solve_uniform_chemistry,
+)
 from src.benchmark.specs import (
     ColorimetryAuditResult,
     ColorPatchAudit,
+    FourthLayerDIRAuditResult,
     MemoryColorSectorAudit,
     PlanckianSweepAuditResult,
     PlanckianTemperaturePoint,
@@ -186,8 +192,8 @@ def _audit_reflectance_dataset(
 
     abs_stops = np.abs(
         np.log2(
-            np.maximum(e_upsampled.astype(np.float64), 1e-9)
-            / np.maximum(e_direct.astype(np.float64), 1e-9)
+            np.maximum(e_upsampled[:, :3].astype(np.float64), 1e-9)
+            / np.maximum(e_direct[:, :3].astype(np.float64), 1e-9)
         )
     )
     mean_rgb = tuple(float(v) for v in np.mean(abs_stops, axis=0))
@@ -285,10 +291,14 @@ def measure_spectral_upsampling_ground_truth(
     pmc_sector_order = ["skin_tones", "foliage"]
 
     shape_36 = colour.SpectralShape(380, 730, 10)
-    cmfs_36, taking_spd, d65_spd = _cie_cmfs_and_illuminant(stock.illuminant)
+    cmfs_36, taking_spd, d65_spd = _cie_cmfs_and_illuminant(stock.taking_illuminant)
     obs_d65 = (d65_spd[:, None] * cmfs_36) / float(np.sum(d65_spd * cmfs_36[:, 1]))
 
-    sens_raw = tables.sensitivity_curves_rgb.astype(np.float64)
+    sens_raw = (
+        tables.sensitivity_curves
+        if tables.sensitivity_curves is not None
+        else tables.sensitivity_curves_rgb
+    ).astype(np.float64)
     sens_taking = sens_raw * taking_spd[None, :]
     sens_taking_norm = sens_taking / np.sum(sens_taking, axis=1, keepdims=True)
 
@@ -437,11 +447,16 @@ def measure_planckian_sweep(
     white_ref_xyz = bb_ref @ cmfs_norm
     cat_ref_to_d65 = bradford_cat_matrix(white_ref_xyz, D65_WHITE_XYZ)
 
-    sens_raw = tables.sensitivity_curves_rgb.astype(np.float64)
+    sens_raw = (
+        tables.sensitivity_curves
+        if tables.sensitivity_curves is not None
+        else tables.sensitivity_curves_rgb
+    ).astype(np.float64)
     ref_actinic = bb_ref @ sens_raw.T
 
     n_temps = len(active_temperatures_k)
-    e_direct = np.empty((n_temps, 3), dtype=np.float32)
+    n_ch = sens_raw.shape[0]
+    e_direct = np.empty((n_temps, n_ch), dtype=np.float32)
     rgb_rec2020 = np.empty((n_temps, 3), dtype=np.float32)
 
     for idx, temp_k in enumerate(active_temperatures_k):
@@ -573,6 +588,93 @@ def _compute_sector_audits(
             )
         )
     return tuple(audits)
+
+
+def measure_fourth_layer_dir_audit(
+    stock: FilmStock,
+    tables: SpectralTables,
+    readout_tables: ReadoutTables,
+    calibrated: CalibratedCrystalParams,
+    *,
+    patch_px: int = 32,
+    samples_per_pixel: int = 8,
+    seed: int = 20261215,
+    push_stops: float = 0.0,
+    agitation: AgitationMode = "rotary",
+) -> FourthLayerDIRAuditResult | None:
+    """Verify 4th cyan-layer DIR chemistry: neutral invariance and cyan Red/Green inhibition."""
+    if not stock.has_fourth_layer:
+        return None
+
+    probes = np.array([[0.18, 0.18, 0.18], [0.02, 0.45, 0.55]], dtype=np.float32)
+    actinic = np.asarray(
+        apply_actinic_spectral_lut(probes[None, :, :], tables, input_color_space="srgb"),
+        dtype=np.float32,
+    )[0]
+
+    stock_off = replace(
+        stock, chemistry=replace(stock.chemistry, cyan_4th_dir_weights=(0.0, 0.0, 0.0))
+    )
+    _, inh_neut_on = solve_uniform_chemistry(
+        actinic[0],
+        stock=stock,
+        base_sensitivities_rgb=calibrated.base_sensitivities_rgb,
+        push_stops=push_stops,
+        agitation=agitation,
+    )
+    _, inh_cyan_on = solve_uniform_chemistry(
+        actinic[1],
+        stock=stock,
+        base_sensitivities_rgb=calibrated.base_sensitivities_rgb,
+        push_stops=push_stops,
+        agitation=agitation,
+    )
+    _, inh_cyan_off = solve_uniform_chemistry(
+        actinic[1],
+        stock=stock_off,
+        base_sensitivities_rgb=calibrated.base_sensitivities_rgb,
+        push_stops=push_stops,
+        agitation=agitation,
+    )
+
+    lin_on = _develop_actinic_patches(
+        actinic,
+        stock,
+        readout_tables,
+        calibrated,
+        patch_px=patch_px,
+        samples_per_pixel=samples_per_pixel,
+        seed=seed,
+        origin_um=9200.0,
+        push_stops=push_stops,
+        agitation=agitation,
+    )
+    lin_off = _develop_actinic_patches(
+        actinic,
+        stock_off,
+        readout_tables,
+        calibrated,
+        patch_px=patch_px,
+        samples_per_pixel=samples_per_pixel,
+        seed=seed,
+        origin_um=9200.0,
+        push_stops=push_stops,
+        agitation=agitation,
+    )
+    srgb_on = linear_to_srgb(lin_on.astype(np.float32))
+    srgb_off = linear_to_srgb(lin_off.astype(np.float32))
+    lab_on = _linear_srgb_to_lab(lin_on)
+    lab_off = _linear_srgb_to_lab(lin_off)
+    cyan_de = float(colour.delta_E(lab_on[1], lab_off[1], method="CIE 2000"))
+
+    return FourthLayerDIRAuditResult(
+        neutral_max_srgb_delta=float(np.max(np.abs(srgb_on[0] - srgb_off[0]))),
+        neutral_max_inh_abs=float(np.max(np.abs(inh_neut_on))),
+        cyan_fourth_layer_to_red_ratio=float(actinic[1, 3] / max(float(actinic[1, 0]), 1e-6)),
+        cyan_red_inh_delta=float(inh_cyan_on[0] - inh_cyan_off[0]),
+        cyan_green_inh_delta=float(inh_cyan_on[1] - inh_cyan_off[1]),
+        cyan_srgb_delta_e2000=cyan_de,
+    )
 
 
 def measure_colorimetry_audit(
@@ -757,11 +859,28 @@ def measure_colorimetry_audit(
         agitation=agitation,
     )
     dye_space_check = measure_dye_space_it8_check(stock, lightbox_tables)
+    fourth_layer_dir = measure_fourth_layer_dir_audit(
+        stock,
+        tables,
+        lightbox_tables,
+        calibrated,
+        patch_px=min(patch_px, 32),
+        samples_per_pixel=min(samples_per_pixel, 8),
+        seed=seed,
+        push_stops=push_stops,
+        agitation=agitation,
+    )
+
+    if stock.neutral_axis_mode == "midgray_anchored":
+        mid_spread = float(max(midgray_srgb) - min(midgray_srgb))
+        reported_neutral_spread = mid_spread
+    else:
+        reported_neutral_spread = float(max(neutral_srgb_spreads))
 
     return ColorimetryAuditResult(
         neutral_ramp_exposures=tuple(float(v) for v in neutral_exposures),
         neutral_actinic_max_rel_spread=neutral_actinic_rel_spread,
-        neutral_srgb_max_spread=float(max(neutral_srgb_spreads)),
+        neutral_srgb_max_spread=reported_neutral_spread,
         neutral_max_chroma_ab=float(max(neutral_chromas)),
         midgray_srgb=midgray_srgb,
         colorchecker_mean_delta_e2000=float(np.mean([p.delta_e_2000 for p in cc_all])),
@@ -782,4 +901,5 @@ def measure_colorimetry_audit(
         sector_audits=sector_audits,
         planckian_sweep=planckian_sweep,
         dye_space_check=dye_space_check,
+        fourth_layer_dir=fourth_layer_dir,
     )

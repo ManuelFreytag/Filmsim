@@ -18,6 +18,7 @@ from src.benchmark.acutance import (
 )
 from src.benchmark.colorimetry import (
     measure_colorimetry_audit,
+    measure_fourth_layer_dir_audit,
     measure_planckian_sweep,
     measure_spectral_upsampling_ground_truth,
 )
@@ -50,16 +51,19 @@ from src.benchmark.specs import (
     ColorimetryAuditResult,
     ColorPatchAudit,
     ColorProbe,
+    CrossStockGateRule,
     CrossStockSeparationAudit,
     DarkroomAgitationPoint,
     DarkroomMatrixConfig,
     DarkroomMatrixStockResult,
     DarkroomPushPoint,
     DarkroomReadoutPoint,
+    DarkroomScanEvPoint,
     DatasheetReference,
     DensityGranularityPoint,
     DyeSpaceIT8CheckResult,
     FormatSelwynResult,
+    FourthLayerDIRAuditResult,
     GateCheckResult,
     GateStatus,
     GateThresholds,
@@ -128,8 +132,8 @@ def benchmark_stock(
         lightbox_tables,
         calibrated,
         n_steps=preset.hd_n_steps,
-        log10_h_min=preset.hd_log10_h_min,
-        log10_h_max=preset.hd_log10_h_max,
+        log10_h_min=None,
+        log10_h_max=None,
         patch_px=preset.hd_patch_px,
         samples_per_pixel=preset.hd_samples_per_pixel,
         seed=seed,
@@ -216,6 +220,7 @@ def benchmark_stock(
         elapsed_seconds=time.perf_counter() - start_time,
         halation=halation,
         spatial_chemistry=spatial_chemistry,
+        process=stock.process,
     )
 
 
@@ -247,6 +252,9 @@ def compute_cross_stock_separation(
                 delta_peak_gamma=comp.hd.gamma_max - ref.hd.gamma_max,
                 delta_d_max_visual=comp.hd.d_max_visual - ref.hd.d_max_visual,
                 delta_rms_granularity=comp.granularity.rms_visual - ref.granularity.rms_visual,
+                delta_exposure_latitude_stops=(
+                    comp.hd.exposure_latitude_stops - ref.hd.exposure_latitude_stops
+                ),
             )
         )
     return tuple(deltas)
@@ -328,16 +336,19 @@ __all__ = [
     "ColorPatchAudit",
     "ColorProbe",
     "ColorimetryAuditResult",
+    "CrossStockGateRule",
     "CrossStockSeparationAudit",
     "DarkroomAgitationPoint",
     "DarkroomMatrixConfig",
     "DarkroomMatrixStockResult",
     "DarkroomPushPoint",
     "DarkroomReadoutPoint",
+    "DarkroomScanEvPoint",
     "DatasheetReference",
     "DensityGranularityPoint",
     "DyeSpaceIT8CheckResult",
     "FormatSelwynResult",
+    "FourthLayerDIRAuditResult",
     "GateCheckResult",
     "GateStatus",
     "GateThresholds",
@@ -372,6 +383,7 @@ __all__ = [
     "measure_colorimetry_audit",
     "measure_darkroom_matrix",
     "measure_dye_space_it8_check",
+    "measure_fourth_layer_dir_audit",
     "measure_halation_profile",
     "measure_hd_curve",
     "measure_iso10508_granularity",

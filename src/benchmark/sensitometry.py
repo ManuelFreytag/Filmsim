@@ -48,7 +48,8 @@ def solve_uniform_chemistry(
     agitation: AgitationMode = "rotary",
 ) -> tuple[float, np.ndarray]:
     """Evaluate Stage 3 uniform-field chemistry through the real solver without diffusion."""
-    patch = mx.array(np.asarray(actinic_rgb, dtype=np.float32).reshape(1, 1, 3))
+    arr = np.asarray(actinic_rgb, dtype=np.float32).reshape(-1)
+    patch = mx.array(arr.reshape(1, 1, arr.size))
     dev_map, inh_map = solve_developer_chemistry(
         patch,
         stock=stock,
@@ -74,7 +75,7 @@ def develop_uniform_patch_strip(
     push_stops: float = 0.0,
     agitation: AgitationMode = "rotary",
 ) -> mx.array:
-    """Develop `(N, 3)` uniform actinic patches in one isolated Stage 3 dispatch into CMY."""
+    """Develop `(N, 3|4)` uniform actinic patches in one isolated Stage 3 dispatch into CMY."""
     patches_f32 = np.asarray(actinic_patches, dtype=np.float32)
     strip_w = patches_f32.shape[0] * patch_px
     exp_row = mx.array(patches_f32[None, :, :])
@@ -87,7 +88,8 @@ def develop_uniform_patch_strip(
         agitation=agitation,
         spatial_diffusion=False,
     )
-    exp_strip = mx.broadcast_to(mx.repeat(exp_row, patch_px, axis=1), (patch_px, strip_w, 3))
+    exp_rgb = exp_row[:, :, :3] if patches_f32.shape[-1] > 3 else exp_row
+    exp_strip = mx.broadcast_to(mx.repeat(exp_rgb, patch_px, axis=1), (patch_px, strip_w, 3))
     dev_strip = mx.broadcast_to(mx.repeat(dev_row, patch_px, axis=1), (patch_px, strip_w))
     inh_strip = mx.broadcast_to(mx.repeat(inh_row, patch_px, axis=1), (patch_px, strip_w, 3))
 
@@ -110,8 +112,17 @@ def _log_h_at_density(
     density: np.ndarray,
     *,
     target_density: float,
+    is_negative: bool = False,
 ) -> float:
-    """Interpolate the `log10_h` where a decreasing E-6 reversal curve crosses `target_density`."""
+    """Interpolate `log10_h` where a reversal or negative H&D curve crosses `target_density`."""
+    if is_negative:
+        d_mono = np.maximum.accumulate(np.asarray(density, dtype=np.float64))
+        if target_density <= d_mono[0]:
+            return float(log10_h[0])
+        if target_density >= d_mono[-1]:
+            return float(log10_h[-1])
+        return float(np.interp(target_density, d_mono, log10_h))
+
     d_mono = np.minimum.accumulate(np.asarray(density, dtype=np.float64))
     if target_density >= d_mono[0]:
         return float(log10_h[0])
@@ -125,11 +136,16 @@ def invert_hd_density_to_exposure(
     *,
     log10_h_curve: np.ndarray,
     density_curve: np.ndarray,
+    is_negative: bool = False,
 ) -> np.ndarray:
-    """Invert an E-6 sensitometric H&D curve to map optical density back to effective exposure."""
-    d_mono = np.minimum.accumulate(np.asarray(density_curve, dtype=np.float64))
-    d_asc = d_mono[::-1]
-    lh_asc = np.asarray(log10_h_curve, dtype=np.float64)[::-1]
+    """Invert an E-6 reversal or C-41 negative H&D curve back to effective linear exposure."""
+    if is_negative:
+        d_asc = np.maximum.accumulate(np.asarray(density_curve, dtype=np.float64))
+        lh_asc = np.asarray(log10_h_curve, dtype=np.float64)
+    else:
+        d_mono = np.minimum.accumulate(np.asarray(density_curve, dtype=np.float64))
+        d_asc = d_mono[::-1]
+        lh_asc = np.asarray(log10_h_curve, dtype=np.float64)[::-1]
     d_clamped = np.clip(np.asarray(density_field, dtype=np.float64), d_asc[0], d_asc[-1])
     log10_h_eff = np.interp(d_clamped, d_asc, lh_asc)
     return MIDGRAY_EXPOSURE * np.power(10.0, log10_h_eff)
@@ -152,6 +168,8 @@ def _evaluate_hd_datasheet_fit(
     log10_h: np.ndarray,
     cmy_total: np.ndarray,
     char_curves: CharacteristicCurvesSpec,
+    *,
+    is_negative: bool = False,
 ) -> HDDatasheetFitResult:
     """Evaluate measured R/G/B H&D curves against digitized datasheet points across tone regions."""
     lh_rel = np.asarray(char_curves.log10_h, dtype=np.float64) - float(char_curves.midgray_log10_h)
@@ -159,28 +177,36 @@ def _evaluate_hd_datasheet_fit(
 
     d_ref = np.column_stack([np.asarray(ch, dtype=np.float64) for ch in char_curves.density_rgb])
     d_meas = np.column_stack([np.interp(lh_rel, log10_h, cmy_total[:, ch]) for ch in range(3)])
-    overall_mask = in_span[:, None] & (d_ref >= 0.30) & (d_ref <= 3.00)
+    if is_negative:
+        d_min_ref = np.min(d_ref, axis=0)
+        d_max_ref = np.max(d_ref, axis=0)
+        net_ref = d_ref - d_min_ref[None, :]
+        overall_mask = in_span[:, None] & (net_ref >= 0.10) & (d_ref <= d_max_ref[None, :] - 0.10)
+        toe_masks = [
+            in_span & (net_ref[:, ch] >= 0.10) & (net_ref[:, ch] < 0.45) for ch in range(3)
+        ]
+        mid_masks = [
+            in_span & (net_ref[:, ch] >= 0.45) & (net_ref[:, ch] < 1.20) for ch in range(3)
+        ]
+        sho_masks = [
+            in_span & (net_ref[:, ch] >= 1.20) & (d_ref[:, ch] <= d_max_ref[ch] - 0.10)
+            for ch in range(3)
+        ]
+    else:
+        overall_mask = in_span[:, None] & (d_ref >= 0.30) & (d_ref <= 3.00)
+        toe_masks = [in_span & (d_ref[:, ch] >= 0.30) & (d_ref[:, ch] < 0.80) for ch in range(3)]
+        mid_masks = [in_span & (d_ref[:, ch] >= 0.80) & (d_ref[:, ch] < 2.00) for ch in range(3)]
+        sho_masks = [in_span & (d_ref[:, ch] >= 2.00) & (d_ref[:, ch] <= 3.00) for ch in range(3)]
+
     pooled = _region_error(pred=d_meas, ref=d_ref, mask=overall_mask)
 
     audits = tuple(
         HDChannelFitAudit(
             channel=ch_name,
             overall=_region_error(pred=d_meas[:, ch], ref=d_ref[:, ch], mask=overall_mask[:, ch]),
-            toe=_region_error(
-                pred=d_meas[:, ch],
-                ref=d_ref[:, ch],
-                mask=in_span & (d_ref[:, ch] >= 0.30) & (d_ref[:, ch] < 0.80),
-            ),
-            midscale=_region_error(
-                pred=d_meas[:, ch],
-                ref=d_ref[:, ch],
-                mask=in_span & (d_ref[:, ch] >= 0.80) & (d_ref[:, ch] < 2.00),
-            ),
-            shoulder=_region_error(
-                pred=d_meas[:, ch],
-                ref=d_ref[:, ch],
-                mask=in_span & (d_ref[:, ch] >= 2.00) & (d_ref[:, ch] <= 3.00),
-            ),
+            toe=_region_error(pred=d_meas[:, ch], ref=d_ref[:, ch], mask=toe_masks[ch]),
+            midscale=_region_error(pred=d_meas[:, ch], ref=d_ref[:, ch], mask=mid_masks[ch]),
+            shoulder=_region_error(pred=d_meas[:, ch], ref=d_ref[:, ch], mask=sho_masks[ch]),
             d_max_measured=float(np.max(cmy_total[:, ch])),
             d_max_datasheet=float(np.max(d_ref[:, ch])),
         )
@@ -205,29 +231,33 @@ def measure_hd_curve(
     calibrated: CalibratedCrystalParams,
     *,
     n_steps: int = 41,
-    log10_h_min: float = -3.0,
-    log10_h_max: float = 1.5,
+    log10_h_min: float | None = None,
+    log10_h_max: float | None = None,
     patch_px: int = 48,
     samples_per_pixel: int = 8,
     seed: int = 20261215,
     push_stops: float = 0.0,
     agitation: AgitationMode = "rotary",
 ) -> HDCharacteristicResult:
-    """Expose a 41-step virtual sensitometer wedge and measure per-channel and visual H&D curves.
+    """Expose a virtual sensitometer wedge and measure per-channel and visual H&D curves.
 
     Evaluates each step under uniform Stage 1 spectral upsampling and isolated Stage 3 chemistry
     (no inter-step edge bleed), batches all steps into one Metal crystal dispatch at 35mm pitch
     (`5.76 um/px`), and evaluates per-channel density through process-appropriate ISO 5-3 spectral
-    densitometry (Status A for E-6/RA-4, Status M for C-41, or visual for B&W). Relative `log10_h`
-    (0 = camera-metered 18% gray `E = 0.18`) maps to physical lux-seconds via
-    `log10_H_phys = midgray_log10_h + log10_h` when `stock.characteristic_curves` is defined.
+    densitometry (Status A for E-6/RA-4, Status M for C-41, or visual for B&W). Exposure bounds
+    default to `stock.process_profile.default_hd_log10_h_bounds`.
     """
+    is_neg = stock.is_negative
+    default_lo, default_hi = stock.process_profile.default_hd_log10_h_bounds
+    lh_min = default_lo if log10_h_min is None else float(log10_h_min)
+    lh_max = default_hi if log10_h_max is None else float(log10_h_max)
+
     densitometer = build_spectral_densitometer(stock, lightbox_tables)
     cc = stock.characteristic_curves
     densitometry = (
         cc.densitometry if cc is not None else default_densitometry_for_process(stock.process)
     )
-    log10_h = np.linspace(log10_h_min, log10_h_max, n_steps, dtype=np.float64)
+    log10_h = np.linspace(lh_min, lh_max, n_steps, dtype=np.float64)
     exposures = MIDGRAY_EXPOSURE * np.power(10.0, log10_h)
     ev_relative = log10_h / LOG10_2
 
@@ -272,18 +302,59 @@ def measure_hd_curve(
 
     d_c, d_m, d_y = cmy_total[:, 0], cmy_total[:, 1], cmy_total[:, 2]
 
-    def _channel_gamma(curve: np.ndarray) -> float:
-        lh_05 = _log_h_at_density(log10_h, curve, target_density=0.50)
-        lh_20 = _log_h_at_density(log10_h, curve, target_density=2.00)
-        return 1.50 / max(lh_05 - lh_20, 1e-6)
+    if is_neg:
 
-    gamma_vis = _channel_gamma(vis_density)
-    gamma_cmy = (_channel_gamma(d_c), _channel_gamma(d_m), _channel_gamma(d_y))
-    gamma_max = float(np.max(-np.diff(vis_density) / np.diff(log10_h)))
+        def _channel_gamma(curve: np.ndarray) -> float:
+            d_min_ch = float(np.min(curve))
+            lh_lo = _log_h_at_density(
+                log10_h, curve, target_density=d_min_ch + 0.15, is_negative=True
+            )
+            lh_hi = min(lh_lo + 1.30, float(log10_h[-1]))
+            d_lo = float(np.interp(lh_lo, log10_h, curve))
+            d_hi = float(np.interp(lh_hi, log10_h, curve))
+            return (d_hi - d_lo) / max(lh_hi - lh_lo, 1e-6)
 
-    lh_d03 = _log_h_at_density(log10_h, vis_density, target_density=0.30)
-    lh_d25 = _log_h_at_density(log10_h, vis_density, target_density=2.50)
-    latitude_stops = (lh_d03 - lh_d25) / LOG10_2
+        gamma_vis = _channel_gamma(vis_density)
+        gamma_cmy = (_channel_gamma(d_c), _channel_gamma(d_m), _channel_gamma(d_y))
+        gamma_max = float(np.max(np.diff(vis_density) / np.diff(log10_h)))
+
+        d_min_vis = float(np.min(vis_density))
+        d_max_vis = float(np.max(vis_density))
+        lh_d03 = _log_h_at_density(
+            log10_h, vis_density, target_density=d_min_vis + 0.10, is_negative=True
+        )
+        lh_d25 = _log_h_at_density(
+            log10_h, vis_density, target_density=d_max_vis - 0.10, is_negative=True
+        )
+        latitude_stops = (lh_d25 - lh_d03) / LOG10_2
+
+        active_mask = (vis_density >= d_min_vis + 0.15) & (vis_density <= d_max_vis - 0.15)
+        if np.any(active_mask):
+            net_cmy = cmy_total[active_mask] - np.min(cmy_total, axis=0, keepdims=True)
+            max_mismatch = float(np.max(np.max(net_cmy, axis=1) - np.min(net_cmy, axis=1)))
+        else:
+            max_mismatch = 0.0
+    else:
+
+        def _channel_gamma(curve: np.ndarray) -> float:
+            lh_05 = _log_h_at_density(log10_h, curve, target_density=0.50)
+            lh_20 = _log_h_at_density(log10_h, curve, target_density=2.00)
+            return 1.50 / max(lh_05 - lh_20, 1e-6)
+
+        gamma_vis = _channel_gamma(vis_density)
+        gamma_cmy = (_channel_gamma(d_c), _channel_gamma(d_m), _channel_gamma(d_y))
+        gamma_max = float(np.max(-np.diff(vis_density) / np.diff(log10_h)))
+
+        lh_d03 = _log_h_at_density(log10_h, vis_density, target_density=0.30)
+        lh_d25 = _log_h_at_density(log10_h, vis_density, target_density=2.50)
+        latitude_stops = (lh_d03 - lh_d25) / LOG10_2
+
+        active_mask = (vis_density >= 0.30) & (vis_density <= 2.50)
+        if np.any(active_mask):
+            active_cmy = cmy_total[active_mask]
+            max_mismatch = float(np.max(np.max(active_cmy, axis=1) - np.min(active_cmy, axis=1)))
+        else:
+            max_mismatch = 0.0
 
     mid_d_vis = float(np.interp(0.0, log10_h, vis_density))
     mid_d_cmy = (
@@ -292,20 +363,16 @@ def measure_hd_curve(
         float(np.interp(0.0, log10_h, d_y)),
     )
 
-    active_mask = (vis_density >= 0.30) & (vis_density <= 2.50)
-    if np.any(active_mask):
-        active_cmy = cmy_total[active_mask]
-        max_mismatch = float(np.max(np.max(active_cmy, axis=1) - np.min(active_cmy, axis=1)))
-    else:
-        max_mismatch = 0.0
-
     lh_net_d1 = _log_h_at_density(
-        log10_h, vis_density, target_density=densitometer.d_min_visual + 1.00
+        log10_h,
+        vis_density,
+        target_density=densitometer.d_min_visual + 1.00,
+        is_negative=is_neg,
     )
     exposure_at_net_d1 = float(MIDGRAY_EXPOSURE * (10.0**lh_net_d1))
 
     datasheet_fit = (
-        _evaluate_hd_datasheet_fit(log10_h, cmy_total, cc)
+        _evaluate_hd_datasheet_fit(log10_h, cmy_total, cc, is_negative=is_neg)
         if (cc is not None and push_stops == 0.0)
         else None
     )
@@ -407,8 +474,11 @@ def _tune_and_measure_aperture_patch(
     """
     exp_val = max(float(initial_exposure), 1e-5)
     probe_px = 256
-    for _ in range(4):
-        actinic_vec = np.array([exp_val, exp_val, exp_val], dtype=np.float32)
+    n_ch = 4 if stock.has_fourth_layer else 3
+    polarity_sign = -1.0 if stock.is_negative else 1.0
+    max_iters = 6 if stock.is_negative else 4
+    for _ in range(max_iters):
+        actinic_vec = np.full(n_ch, exp_val, dtype=np.float32)
         dev_val, inh_val = solve_uniform_chemistry(
             actinic_vec,
             stock=stock,
@@ -435,12 +505,12 @@ def _tune_and_measure_aperture_patch(
         err = (-math.log10(max(probe_t, 1e-8)) - densitometer.d_min_visual) - target_net_d
         if abs(err) < tol:
             break
-        delta_log10 = err / slope_div
+        delta_log10 = polarity_sign * err / slope_div
         if max_step_log10 is not None:
             delta_log10 = float(np.clip(delta_log10, -max_step_log10, max_step_log10))
         exp_val *= float(10.0**delta_log10)
 
-    actinic_vec = np.array([exp_val, exp_val, exp_val], dtype=np.float32)
+    actinic_vec = np.full(n_ch, exp_val, dtype=np.float32)
     dev_val, inh_val = solve_uniform_chemistry(
         actinic_vec,
         stock=stock,
@@ -505,7 +575,7 @@ def _sample_aperture_rms_at_net_density(
         push_stops=push_stops,
         agitation=agitation,
         tol=0.01,
-        slope_div=1.4,
+        slope_div=0.60 if stock.is_negative else 1.4,
         max_step_log10=0.45,
     )
     return DensityGranularityPoint(
@@ -561,8 +631,8 @@ def measure_iso10508_granularity(
             push_stops=push_stops,
             agitation=agitation,
             tol=0.005,
-            slope_div=1.6,
-            max_step_log10=None,
+            slope_div=0.65 if stock.is_negative else 1.6,
+            max_step_log10=0.60 if stock.is_negative else None,
         )
     )
 
@@ -584,16 +654,29 @@ def measure_iso10508_granularity(
         lh_arr = np.asarray(hd.log10_h, dtype=np.float64)
         vis_arr = np.asarray(hd.density_visual, dtype=np.float64)
         sub_patch_px = max(patch_size_px, disk.shape[0] + 64)
+        is_neg = stock.is_negative
+        if is_neg:
+            low_label, low_net_d = "shadow", 0.25
+            hi_label = "highlight"
+            hi_net_d = min(1.45, max(1.15, 0.85 * (hd.d_max_visual - densitometer.d_min_visual)))
+        else:
+            low_label, low_net_d = "highlight", 0.30
+            hi_label, hi_net_d = "shadow", 2.00
 
-        lh_hi = _log_h_at_density(lh_arr, vis_arr, target_density=densitometer.d_min_visual + 0.30)
-        hi_pt = _sample_aperture_rms_at_net_density(
+        lh_low = _log_h_at_density(
+            lh_arr,
+            vis_arr,
+            target_density=densitometer.d_min_visual + low_net_d,
+            is_negative=is_neg,
+        )
+        low_pt = _sample_aperture_rms_at_net_density(
             stock,
             densitometer,
             calibrated,
             disk,
-            label="highlight",
-            target_net_d=0.30,
-            initial_exposure=MIDGRAY_EXPOSURE * (10.0**lh_hi),
+            label=low_label,
+            target_net_d=low_net_d,
+            initial_exposure=MIDGRAY_EXPOSURE * (10.0**lh_low),
             sample_pitch_um=sample_pitch_um,
             patch_px=sub_patch_px,
             origin_um=15000.0,
@@ -608,15 +691,20 @@ def measure_iso10508_granularity(
             rms_visual=rms_visual,
             exposure_linear=exp_d1,
         )
-        lh_sh = _log_h_at_density(lh_arr, vis_arr, target_density=densitometer.d_min_visual + 2.00)
-        sh_pt = _sample_aperture_rms_at_net_density(
+        lh_hi = _log_h_at_density(
+            lh_arr,
+            vis_arr,
+            target_density=densitometer.d_min_visual + hi_net_d,
+            is_negative=is_neg,
+        )
+        hi_pt = _sample_aperture_rms_at_net_density(
             stock,
             densitometer,
             calibrated,
             disk,
-            label="shadow",
-            target_net_d=2.00,
-            initial_exposure=MIDGRAY_EXPOSURE * (10.0**lh_sh),
+            label=hi_label,
+            target_net_d=hi_net_d,
+            initial_exposure=MIDGRAY_EXPOSURE * (10.0**lh_hi),
             sample_pitch_um=sample_pitch_um,
             patch_px=sub_patch_px,
             origin_um=18000.0,
@@ -624,7 +712,7 @@ def measure_iso10508_granularity(
             push_stops=push_stops,
             agitation=agitation,
         )
-        multi_density_points = [hi_pt, mid_pt, sh_pt]
+        multi_density_points = [low_pt, mid_pt, hi_pt]
 
     selwyn_results: list[FormatSelwynResult] = []
     for fmt in ("apsc", "35mm", "645"):
@@ -696,6 +784,15 @@ class CrystalSublayerFitResult:
     midgray_log10_h: float
     rms_od_rgb: tuple[float, float, float]
     max_abs_od_rgb: tuple[float, float, float]
+    sublayers_rgb: (
+        tuple[
+            tuple[CrystalSublayer, ...],
+            tuple[CrystalSublayer, ...],
+            tuple[CrystalSublayer, ...],
+        ]
+        | None
+    ) = None
+    d_max_rgb: tuple[float, float, float] | None = None
 
 
 def fit_stock_sublayers_to_datasheet(
@@ -703,12 +800,15 @@ def fit_stock_sublayers_to_datasheet(
     readout_tables: ReadoutTables,
     *,
     maxiter: int = 800,
+    per_channel: bool | None = None,
 ) -> CrystalSublayerFitResult:
     """Fit crystal speed sub-layer parameters to `stock.characteristic_curves` via Nelder-Mead.
 
     Optimizes sub-layer weights, relative speed sensitivities, physical `midgray_log10_h`, and
     `net_dmax` against ISO 5-3 spectral densitometry over the active dynamic range while keeping
     `midgray_density_target` and `radius_factor` anchored to preserve ISO 10508 granularity.
+    Supports both shared 3-channel fitting (default for E-6) and independent per-channel fitting
+    (default for C-41 negatives with per-channel `sublayers_rgb` and `d_max_rgb`).
     """
     char_curves = stock.characteristic_curves
     if char_curves is None:
@@ -717,6 +817,7 @@ def fit_stock_sublayers_to_datasheet(
         n_subs = len(stock.crystals.sublayers)
         raise ValueError(f"fit_stock_sublayers_to_datasheet expects 3 sublayers, got {n_subs}")
 
+    use_per_channel = stock.is_negative if per_channel is None else bool(per_channel)
     densitometer = build_spectral_densitometer(stock, readout_tables)
     lh_ds = np.asarray(char_curves.log10_h, dtype=np.float64)
     d_ds = np.column_stack([np.asarray(ch, dtype=np.float64) for ch in char_curves.density_rgb])
@@ -728,6 +829,112 @@ def fit_stock_sublayers_to_datasheet(
         active_mask = (d_ds >= 0.30) & (d_ds <= 3.00)
     mean_dmin = stock.mean_d_min
     dmax_floor = 0.6 if stock.is_negative else 1.8
+
+    if use_per_channel:
+        d_min_rgb = stock.d_min_rgb
+        best_subs_list: list[tuple[CrystalSublayer, ...]] = []
+        best_net_dmax_list: list[float] = []
+        fixed_midgray_lh = float(char_curves.midgray_log10_h)
+        exposures = 0.18 * np.power(10.0, lh_ds - fixed_midgray_lh)
+
+        for ch in range(3):
+            slow0, med0, fast0 = stock.crystals.sublayers_rgb[ch]
+            x0_ch = np.array(
+                [
+                    slow0.weight,
+                    fast0.weight,
+                    math.log(max(slow0.sensitivity_factor, 0.02)),
+                    math.log(max(fast0.sensitivity_factor, 1.10)),
+                    stock.net_dmax_rgb[ch],
+                ],
+                dtype=np.float64,
+            )
+
+            def _unpack_ch(
+                params: np.ndarray,
+                s0: CrystalSublayer = slow0,
+                m0: CrystalSublayer = med0,
+                f0: CrystalSublayer = fast0,
+            ) -> tuple[tuple[CrystalSublayer, ...], float] | None:
+                w_slow, w_fast = float(params[0]), float(params[1])
+                w_med = 1.0 - w_slow - w_fast
+                sf_slow, sf_fast = math.exp(float(params[2])), math.exp(float(params[3]))
+                cand_net = float(params[4])
+                if not (
+                    w_slow >= 0.05
+                    and w_fast >= 0.05
+                    and w_med >= 0.05
+                    and 0.005 <= sf_slow <= 0.90
+                    and 1.10 <= sf_fast <= 40.0
+                    and dmax_floor <= cand_net <= 4.5
+                ):
+                    return None
+                subs_c = (
+                    CrystalSublayer(s0.name, w_slow, s0.radius_factor, sf_slow),
+                    CrystalSublayer(m0.name, w_med, 1.0, 1.0),
+                    CrystalSublayer(f0.name, w_fast, f0.radius_factor, sf_fast),
+                )
+                return subs_c, cand_net
+
+            def _obj_ch(params: np.ndarray, ch_idx: int = ch) -> float:
+                unpacked_c = _unpack_ch(params)
+                if unpacked_c is None:
+                    return 1e6
+                subs_c, cand_net = unpacked_c
+                subs_3 = list(stock.crystals.sublayers_rgb)
+                subs_3[ch_idx] = subs_c
+                dmax_3 = list(stock.net_dmax_rgb)
+                dmax_3[ch_idx] = cand_net
+                cmy_net = predict_analytic_hd_cmy(
+                    exposures,
+                    stock=stock,
+                    sublayers_rgb=(subs_3[0], subs_3[1], subs_3[2]),
+                    net_dmax_rgb=(dmax_3[0], dmax_3[1], dmax_3[2]),
+                )
+                d_pred = densitometer.status_density(cmy_net, status=char_curves.densitometry)
+                mask_c = active_mask[:, ch_idx]
+                curve_mse = float(np.mean((d_pred[mask_c, ch_idx] - d_ds[mask_c, ch_idx]) ** 2))
+                return curve_mse
+
+            res_ch = minimize(
+                _obj_ch,
+                x0_ch,
+                method="Nelder-Mead",
+                options={"maxiter": int(maxiter), "xatol": 1e-4, "fatol": 1e-6},
+            )
+            unpacked_c = _unpack_ch(res_ch.x) or _unpack_ch(x0_ch)
+            assert unpacked_c is not None
+            best_subs_list.append(unpacked_c[0])
+            best_net_dmax_list.append(unpacked_c[1])
+
+        subs_rgb = (best_subs_list[0], best_subs_list[1], best_subs_list[2])
+        net_dmax_rgb = (best_net_dmax_list[0], best_net_dmax_list[1], best_net_dmax_list[2])
+        cmy_net_final = predict_analytic_hd_cmy(
+            exposures,
+            stock=stock,
+            sublayers_rgb=subs_rgb,
+            net_dmax_rgb=net_dmax_rgb,
+        )
+        d_pred = densitometer.status_density(cmy_net_final, status=char_curves.densitometry)
+        ch_diffs = [
+            d_pred[active_mask[:, ch], ch] - d_ds[active_mask[:, ch], ch] for ch in range(3)
+        ]
+        rms_rgb = tuple(float(np.sqrt(np.mean(d * d))) if d.size else 0.0 for d in ch_diffs)
+        max_rgb = tuple(float(np.max(np.abs(d))) if d.size else 0.0 for d in ch_diffs)
+        d_max_rgb_out = (
+            float(net_dmax_rgb[0] + d_min_rgb[0]),
+            float(net_dmax_rgb[1] + d_min_rgb[1]),
+            float(net_dmax_rgb[2] + d_min_rgb[2]),
+        )
+        return CrystalSublayerFitResult(
+            sublayers=subs_rgb[1],
+            d_max_target=sum(d_max_rgb_out) / 3.0,
+            midgray_log10_h=fixed_midgray_lh,
+            rms_od_rgb=(rms_rgb[0], rms_rgb[1], rms_rgb[2]),
+            max_abs_od_rgb=(max_rgb[0], max_rgb[1], max_rgb[2]),
+            sublayers_rgb=subs_rgb,
+            d_max_rgb=d_max_rgb_out,
+        )
 
     slow0, med0, fast0 = stock.crystals.sublayers
     x0 = np.array(
@@ -753,8 +960,8 @@ def fit_stock_sublayers_to_datasheet(
             w_slow >= 0.05
             and w_fast >= 0.05
             and w_med >= 0.05
-            and 0.02 <= sf_slow <= 0.90
-            and 1.10 <= sf_fast <= 25.0
+            and 0.005 <= sf_slow <= 0.90
+            and 1.10 <= sf_fast <= 30.0
             and (lh_ds[0] + 0.1) <= midgray_lh <= (lh_ds[-1] - 0.1)
             and dmax_floor <= cand_net_dmax <= 4.5
         ):
