@@ -8,6 +8,25 @@ Releases use [PEP 440](https://peps.python.org/pep-0440/) version numbers (such 
 
 ## [Unreleased]
 
+## [0.1.0a3] - 2026-12-28
+
+Adds **Fujichrome Velvia 100 (`velvia_100`)** alongside Provia 100F and Velvia 50, makes everyday exports simpler and faster with JPEG-by-default `--export`, and makes `filmsim` easier to install and check from the command line.
+
+### Highlights
+- **New film stock — Fujichrome Velvia 100 (`velvia_100`):** A punchy, ultra-saturated daylight slide film with finer grain than Velvia 50, bolder contrast, deep skies, and vivid reds—tuned so skin tones and reds stay balanced instead of shifting overly orange.
+- **Simpler exports (`--export`):** Choose `--export jpg` (new default), `--export tiff`, or `--export both` when developing photos or rendering test targets. Everyday runs save disk space and time, while 16-bit TIFFs are still one flag away.
+- **Easier standalone install & `--version`:** You can now install `filmsim` cleanly as a standalone command-line tool and check your installed version with `filmsim --version`.
+
+### Improvements & Fixes
+- Passing `--microscope-xy` now enables the Grain Microscope automatically—no need to also pass `--microscope`.
+- Test-target runs now keep all generated files together inside your chosen `--out` folder instead of writing into `samples/`.
+- Cleaner terminal output and faster, more informative `filmsim benchmark` reports (including optional `--darkroom-matrix` comparisons for push/pull, agitation, and scanner vs. lightbox).
+- Friendlier error messages if a numeric option like `--max-dim` or `--samples` is invalid.
+
+### Good to Know
+- **CLI change:** `--no-tiff` and `--no-jpg` have been replaced by `--export` (`jpg`, `tiff`, or `both`), and `filmsim develop` / `filmsim test-target` now save JPEG only by default. Pass `--export both` to restore the old behavior.
+- **Velvia 100 look:** Because Velvia 100 is naturally punchier and higher-contrast than Velvia 50, it can look quite vivid under the default `--readout scanner` setting. Try `--readout lightbox` for a calmer, more restrained look.
+
 ## [0.1.0a2] - 2026-12-25
 
 Photos developed with `provia_100f` and `velvia_50` now look much closer to real scanned slides—with deeper blacks, cleaner highlights, richer color, and more natural skin tones.
@@ -48,6 +67,7 @@ The first alpha release of `filmsim` — a local Apple Silicon desktop tool that
 - On first use, `filmsim` downloads and verifies the selected spectral color preset (`arctic2026` by default) and caches it locally (override the folder with `FILMSIM_CACHE_DIR`).
 - Developed with an MIT license and accompanied by quick-start recipes and guides in `README.md` and `docs/`.
 
-[Unreleased]: https://github.com/ManuelFreytag/Filmsim/compare/v0.1.0a2...HEAD
+[Unreleased]: https://github.com/ManuelFreytag/Filmsim/compare/v0.1.0a3...HEAD
+[0.1.0a3]: https://github.com/ManuelFreytag/Filmsim/compare/v0.1.0a2...v0.1.0a3
 [0.1.0a2]: https://github.com/ManuelFreytag/Filmsim/compare/v0.1.0a1...v0.1.0a2
 [0.1.0a1]: https://github.com/ManuelFreytag/Filmsim/releases/tag/v0.1.0a1
