@@ -82,6 +82,7 @@ def _format_log_h_tick(tick: float) -> str:
 
 
 def _polyline_points(
+    *,
     xs: Sequence[float],
     ys: Sequence[float],
     map_x: Callable[[float], float],
@@ -155,7 +156,9 @@ def render_hd_curves_svg(suite: BenchmarkSuiteReport) -> str:
                 "width": width,
                 "dash": dash,
                 "opacity": "",
-                "points": _polyline_points(report.hd.log10_h, vals, map_x, map_y),
+                "points": _polyline_points(
+                    xs=report.hd.log10_h, ys=vals, map_x=map_x, map_y=map_y
+                ),
             }
             for vals, color, width, dash in (
                 (report.hd.density_c, "#dc2626", "1.6", ""),
@@ -190,7 +193,10 @@ def render_hd_curves_svg(suite: BenchmarkSuiteReport) -> str:
                             "dash": "2,3",
                             "opacity": "0.75",
                             "points": _polyline_points(
-                                [p[0] for p in pts], [p[1] for p in pts], map_x, map_y
+                                xs=[p[0] for p in pts],
+                                ys=[p[1] for p in pts],
+                                map_x=map_x,
+                                map_y=map_y,
                             ),
                         }
                     )
@@ -295,7 +301,9 @@ def render_mtf_curves_svg(suite: BenchmarkSuiteReport) -> str:
                         "width": width,
                         "dash": "",
                         "opacity": "",
-                        "points": _polyline_points(report.mtf.frequencies_cymm, vals, map_x, map_y),
+                        "points": _polyline_points(
+                            xs=report.mtf.frequencies_cymm, ys=vals, map_x=map_x, map_y=map_y
+                        ),
                     }
                     for vals, color, width in (
                         (report.mtf.mtf_red, "#dc2626", "1.3"),

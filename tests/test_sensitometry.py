@@ -434,8 +434,12 @@ def test_signed_iie_preserves_neutral_chemistry_invariance() -> None:
 
     for level in (0.0225, 0.18, 0.72):
         patch = mx.full((16, 16, 3), level, dtype=mx.float32)
-        dev_a, inh_a = solve_developer_chemistry(patch, base_stock, sens, 6.0)
-        dev_b, inh_b = solve_developer_chemistry(patch, scaled_stock, sens, 6.0)
+        dev_a, inh_a = solve_developer_chemistry(
+            patch, stock=base_stock, base_sensitivities_rgb=sens, pixel_pitch_um=6.0
+        )
+        dev_b, inh_b = solve_developer_chemistry(
+            patch, stock=scaled_stock, base_sensitivities_rgb=sens, pixel_pitch_um=6.0
+        )
         np.testing.assert_allclose(np.asarray(dev_a), np.asarray(dev_b), atol=1e-5)
         tol = 1e-4 if abs(level - 0.18) < 1e-6 else 0.025
         assert float(np.max(np.abs(np.asarray(inh_a)))) < tol
@@ -1319,8 +1323,8 @@ def test_batched_uniform_chemistry_matches_2d_patches() -> None:
         for push_stops, agitation in regimes:
             dev_batch, inh_batch = solve_developer_chemistry(
                 row,
-                pipe.stock,
-                sens,
+                stock=pipe.stock,
+                base_sensitivities_rgb=sens,
                 pixel_pitch_um=6.0,
                 push_stops=push_stops,
                 agitation=agitation,
@@ -1329,7 +1333,12 @@ def test_batched_uniform_chemistry_matches_2d_patches() -> None:
             for idx, rgb in enumerate(probes):
                 patch = mx.array(np.broadcast_to(rgb, (8, 8, 3)).copy())
                 dev_2d, inh_2d = solve_developer_chemistry(
-                    patch, pipe.stock, sens, 6.0, push_stops=push_stops, agitation=agitation
+                    patch,
+                    stock=pipe.stock,
+                    base_sensitivities_rgb=sens,
+                    pixel_pitch_um=6.0,
+                    push_stops=push_stops,
+                    agitation=agitation,
                 )
                 mx.eval(dev_2d, inh_2d)
                 np.testing.assert_allclose(

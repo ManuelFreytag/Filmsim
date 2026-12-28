@@ -66,7 +66,11 @@ def test_fourth_cyan_layer_dir_inhibition_and_neutral_invariance() -> None:
 
     sens_rgb = (25.0, 25.0, 25.0)
     dev_g, inh_g = solve_developer_chemistry(
-        act_gray, stock_on, sens_rgb, pixel_pitch_um=6.0, spatial_diffusion=False
+        act_gray,
+        stock=stock_on,
+        base_sensitivities_rgb=sens_rgb,
+        pixel_pitch_um=6.0,
+        spatial_diffusion=False,
     )
     assert float(np.max(np.abs(np.asarray(inh_g)))) < 1e-4
     assert float(np.max(np.abs(np.asarray(dev_g) - 1.0))) < 1e-3
@@ -77,10 +81,18 @@ def test_fourth_cyan_layer_dir_inhibition_and_neutral_invariance() -> None:
     ).copy()
     act_cyan = apply_actinic_spectral_lut(cyan_rgb, tables, input_color_space="srgb")
     _, inh_on = solve_developer_chemistry(
-        act_cyan, stock_on, sens_rgb, pixel_pitch_um=6.0, spatial_diffusion=False
+        act_cyan,
+        stock=stock_on,
+        base_sensitivities_rgb=sens_rgb,
+        pixel_pitch_um=6.0,
+        spatial_diffusion=False,
     )
     _, inh_off = solve_developer_chemistry(
-        act_cyan, stock_off, sens_rgb, pixel_pitch_um=6.0, spatial_diffusion=False
+        act_cyan,
+        stock=stock_off,
+        base_sensitivities_rgb=sens_rgb,
+        pixel_pitch_um=6.0,
+        spatial_diffusion=False,
     )
     inh_on_mean = np.mean(np.asarray(inh_on), axis=(0, 1))
     inh_off_mean = np.mean(np.asarray(inh_off), axis=(0, 1))
@@ -148,7 +160,7 @@ def test_c41_spatial_boundary_developer_exhaustion_polarity() -> None:
 
     dev, _ = solve_developer_chemistry(
         mx.array(scene),
-        stock,
+        stock=stock,
         base_sensitivities_rgb=(25.0, 25.0, 25.0),
         pixel_pitch_um=4.0,
     )

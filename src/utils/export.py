@@ -140,6 +140,7 @@ def linear_to_srgb(linear_rgb: np.ndarray) -> np.ndarray:
 
 def save_developed_outputs(
     result: DevelopResult,
+    *,
     output_dir: Path,
     stem: str,
     export_format: ExportFormat = DEFAULT_EXPORT_FORMAT,

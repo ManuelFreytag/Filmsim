@@ -117,6 +117,7 @@ def _develop_actinic_patches(
 
 
 def _compute_sector_breakdown(
+    *,
     patch_names: list[str],
     abs_stops: np.ndarray,
     de2000: np.ndarray,
@@ -155,6 +156,7 @@ def _compute_sector_breakdown(
 
 def _audit_reflectance_dataset(
     dataset_name: str,
+    *,
     patch_names: list[str],
     reflectances: np.ndarray,
     stock: FilmStock,
@@ -163,7 +165,6 @@ def _audit_reflectance_dataset(
     calibrated: CalibratedCrystalParams,
     obs_d65: np.ndarray,
     sens_taking_norm: np.ndarray,
-    *,
     illuminant: str = "D65",
     sector_order: list[str] | None = None,
     patch_to_sector: dict[str, str] | None = None,
@@ -224,7 +225,13 @@ def _audit_reflectance_dataset(
     worst_idx = int(np.argmax(de2000))
 
     sectors = (
-        _compute_sector_breakdown(patch_names, abs_stops, de2000, sector_order, patch_to_sector)
+        _compute_sector_breakdown(
+            patch_names=patch_names,
+            abs_stops=abs_stops,
+            de2000=de2000,
+            sector_order=sector_order,
+            patch_to_sector=patch_to_sector,
+        )
         if sector_order and patch_to_sector
         else ()
     )
@@ -299,14 +306,14 @@ def measure_spectral_upsampling_ground_truth(
 
     cc_audit = _audit_reflectance_dataset(
         "ColorChecker N Ohta (24)",
-        cc_names,
-        cc_refl,
-        stock,
-        tables,
-        lightbox_tables,
-        calibrated,
-        obs_d65,
-        sens_taking_norm,
+        patch_names=cc_names,
+        reflectances=cc_refl,
+        stock=stock,
+        tables=tables,
+        lightbox_tables=lightbox_tables,
+        calibrated=calibrated,
+        obs_d65=obs_d65,
+        sens_taking_norm=sens_taking_norm,
         illuminant="D65",
         sector_order=cc_sector_order,
         patch_to_sector=cc_sector_lookup,
@@ -318,14 +325,14 @@ def measure_spectral_upsampling_ground_truth(
     )
     sf_audit = _audit_reflectance_dataset(
         "PMC Skin & Foliage (8)",
-        sf_names,
-        sf_refl,
-        stock,
-        tables,
-        lightbox_tables,
-        calibrated,
-        obs_d65,
-        sens_taking_norm,
+        patch_names=sf_names,
+        reflectances=sf_refl,
+        stock=stock,
+        tables=tables,
+        lightbox_tables=lightbox_tables,
+        calibrated=calibrated,
+        obs_d65=obs_d65,
+        sens_taking_norm=sens_taking_norm,
         illuminant="D65",
         sector_order=pmc_sector_order,
         patch_to_sector=pmc_sector_lookup,
@@ -350,14 +357,14 @@ def measure_spectral_upsampling_ground_truth(
         non_d65_audits.append(
             _audit_reflectance_dataset(
                 f"ColorChecker N Ohta (24) @ {label}",
-                cc_names,
-                cc_refl,
-                stock,
-                tables,
-                lightbox_tables,
-                calibrated,
-                obs_illum_d65,
-                sens_illum_norm,
+                patch_names=cc_names,
+                reflectances=cc_refl,
+                stock=stock,
+                tables=tables,
+                lightbox_tables=lightbox_tables,
+                calibrated=calibrated,
+                obs_d65=obs_illum_d65,
+                sens_taking_norm=sens_illum_norm,
                 illuminant=label,
                 sector_order=cc_sector_order,
                 patch_to_sector=cc_sector_lookup,
@@ -574,6 +581,7 @@ def measure_colorimetry_audit(
     tables: SpectralTables,
     lightbox_tables: ReadoutTables,
     calibrated: CalibratedCrystalParams,
+    *,
     specs: ReferenceSpecs | None = None,
     patch_px: int = 48,
     samples_per_pixel: int = 12,

@@ -53,6 +53,7 @@ class FujiMetadata:
 
 
 def _resolve_dr_compensation(
+    *,
     dr_setting: int | None,
     dev_dr: int | None,
     auto_dr: int | None,
@@ -264,7 +265,12 @@ def _parse_raf_stream(stream: BinaryIO, total_len: int) -> FujiMetadata:
         jpg_slice = stream.read(min(jpg_len, _MAX_JPEG_HEADER_SCAN_BYTES, total_len - jpg_off))
         dr_setting, dev_dr, auto_dr = _parse_jpeg_exif(jpg_slice)
 
-    dr_pct, dr_ev = _resolve_dr_compensation(dr_setting, dev_dr, auto_dr, raw_exposure_bias_ev)
+    dr_pct, dr_ev = _resolve_dr_compensation(
+        dr_setting=dr_setting,
+        dev_dr=dev_dr,
+        auto_dr=auto_dr,
+        raw_exposure_bias_ev=raw_exposure_bias_ev,
+    )
     return FujiMetadata(
         is_fujifilm=True,
         camera_model=camera_model,

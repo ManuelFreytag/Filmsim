@@ -154,11 +154,11 @@ def _compute_auto_exposure_gain(linear_rec2020: np.ndarray, target_midgray: floa
 
 def load_linear_scene(
     path: str | Path,
+    *,
     ev_compensation: float = 0.0,
     wb_mode: WhiteBalanceMode | str = "as-shot",
     auto_exposure: bool = False,
     max_dimension: int | None = None,
-    *,
     honor_fuji_dr: bool = True,
 ) -> LoadedScene:
     """Load a camera RAW (.RAF/.DNG/etc.) or linear TIFF/image into linear D65 Rec.2020 float32.

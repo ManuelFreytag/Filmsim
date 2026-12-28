@@ -207,6 +207,7 @@ def _build_mask_consumption_cmy(
 
 def _calibrate_neutral_dye_weights(
     dye_extinction_cmy: np.ndarray,
+    *,
     d55_spd: np.ndarray,
     cmfs: np.ndarray,
     target_max_density: float,
@@ -236,6 +237,7 @@ def _calibrate_neutral_dye_weights(
 
 def _calibrate_c41_dye_weights(
     dye_extinction_cmy: np.ndarray,
+    *,
     d_min_spectrum: np.ndarray,
     mask_consumption_cmy: np.ndarray,
     net_dmax_rgb: tuple[float, float, float],
@@ -412,6 +414,7 @@ def _build_scanner_led_spectra(wavelengths_nm: np.ndarray = WAVELENGTHS_NM) -> n
 
 def _build_e6_scanner_cmy_lut(
     flat_u: np.ndarray,
+    *,
     d_min_spectrum: np.ndarray,
     weighted_dyes: np.ndarray,
     net_dmax: float,
@@ -447,6 +450,7 @@ def _build_e6_scanner_cmy_lut(
 
 def _compute_c41_midgray_slope(
     stock: FilmStock,
+    *,
     d_min_spectrum: np.ndarray,
     effective_deltas: np.ndarray,
     led_t: np.ndarray,
@@ -458,7 +462,10 @@ def _compute_c41_midgray_slope(
     delta_lh = 0.05
     exps = np.array([0.18 * (10.0 ** (-delta_lh)), 0.18 * (10.0**delta_lh)], dtype=np.float64)
     cmy_pair = predict_analytic_hd_cmy(
-        exps, stock, stock.crystals.sublayers_rgb, stock.net_dmax_rgb
+        exps,
+        stock=stock,
+        sublayers_rgb=stock.crystals.sublayers_rgb,
+        net_dmax_rgb=stock.net_dmax_rgb,
     )
     net_dmax_arr = np.asarray(stock.net_dmax_rgb, dtype=np.float64)
     u_pair = cmy_pair / net_dmax_arr[None, :]
@@ -472,6 +479,7 @@ def _compute_c41_midgray_slope(
 
 def _build_c41_scanner_density_lut(
     stock: FilmStock,
+    *,
     flat_u: np.ndarray,
     d_min_spectrum: np.ndarray,
     effective_deltas: np.ndarray,
@@ -492,7 +500,13 @@ def _build_c41_scanner_density_lut(
     balance_scale = midgray_bal_density / np.maximum(d_mid, 1e-8)
 
     gamma_neg_mid = _compute_c41_midgray_slope(
-        stock, d_min_spectrum, effective_deltas, led_t, t_base, balance_scale, flare
+        stock,
+        d_min_spectrum=d_min_spectrum,
+        effective_deltas=effective_deltas,
+        led_t=led_t,
+        t_base=t_base,
+        balance_scale=balance_scale,
+        flare=flare,
     )
     spec = stock.scanner if stock.scanner is not None else DEFAULT_C41_SCANNER_SPEC
     calibration = C41ScannerCalibration(
@@ -533,13 +547,19 @@ def build_readout_tables(
     if stock.is_negative:
         mask_consumption = _build_mask_consumption_cmy(stock, d_min_spectrum, wavelengths)
         coupler_weights = _calibrate_c41_dye_weights(
-            dyes_cmy, d_min_spectrum, mask_consumption, net_dmax_rgb
+            dyes_cmy,
+            d_min_spectrum=d_min_spectrum,
+            mask_consumption_cmy=mask_consumption,
+            net_dmax_rgb=net_dmax_rgb,
         )
         weighted_dyes = coupler_weights[:, None] * dyes_cmy
         effective_deltas = weighted_dyes - mask_consumption
     else:
         coupler_weights = _calibrate_neutral_dye_weights(
-            dyes_cmy, illum_spd, cmfs, stock.net_dmax
+            dyes_cmy,
+            d55_spd=illum_spd,
+            cmfs=cmfs,
+            target_max_density=stock.net_dmax,
         )
         weighted_dyes = coupler_weights[:, None] * dyes_cmy
         effective_deltas = weighted_dyes
@@ -552,11 +572,19 @@ def build_readout_tables(
     c41_cal: C41ScannerCalibration | None = None
     if stock.is_negative and mode == "scanner":
         out_lut, c41_cal = _build_c41_scanner_density_lut(
-            stock, flat_u, d_min_spectrum, effective_deltas, wavelengths
+            stock,
+            flat_u=flat_u,
+            d_min_spectrum=d_min_spectrum,
+            effective_deltas=effective_deltas,
+            wavelengths_nm=wavelengths,
         )
     elif not stock.is_negative and mode == "scanner":
         out_lut = _build_e6_scanner_cmy_lut(
-            flat_u, d_min_spectrum, weighted_dyes, stock.net_dmax, wavelengths
+            flat_u,
+            d_min_spectrum=d_min_spectrum,
+            weighted_dyes=weighted_dyes,
+            net_dmax=stock.net_dmax,
+            wavelengths_nm=wavelengths,
         )
     else:
         illum_cmfs, _, xyz_to_d65_srgb = _build_lightbox_projection(
@@ -641,6 +669,7 @@ def _get_gamut_map_kernel():
 
 def _dispatch_rgb_strips(
     arr_mx: mx.array,
+    *,
     strip_rows: int,
     launch_strip: Callable[[mx.array, int], mx.array],
 ) -> mx.array:
@@ -689,7 +718,7 @@ def apply_cmy_spectral_lut(
         )
         return rgb_flat
 
-    lut_out = _dispatch_rgb_strips(cmy_density, strip_rows, _launch)
+    lut_out = _dispatch_rgb_strips(cmy_density, strip_rows=strip_rows, launch_strip=_launch)
     if readout_tables.c41_scanner is not None:
         return apply_c41_scanner_transfer(lut_out, readout_tables.c41_scanner, scan_ev=scan_ev)
     return lut_out
@@ -717,6 +746,7 @@ def apply_c41_scanner_transfer(
 
 def gamut_map_linear_rgb(
     unclipped_linear_srgb: mx.array | np.ndarray,
+    *,
     color_space: OutputColorSpace = "srgb",
     knee: float = 0.90,
     strip_rows: int = 2048,
@@ -747,7 +777,7 @@ def gamut_map_linear_rgb(
         )
         return rgb_flat
 
-    return _dispatch_rgb_strips(rgb_mx, strip_rows, _launch)
+    return _dispatch_rgb_strips(rgb_mx, strip_rows=strip_rows, launch_strip=_launch)
 
 
 def evaluate_readout(

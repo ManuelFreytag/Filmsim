@@ -25,6 +25,7 @@ from src.utils.stocks import FilmStock
 
 def _compute_slanted_edge_mtf_1d(
     eff_exposure: np.ndarray,
+    *,
     pixel_pitch_um: float,
     expected_slope: float,
     freqs_cymm: np.ndarray,
@@ -130,6 +131,7 @@ def measure_slanted_edge_mtf(
     tables: SpectralTables,
     lightbox_tables: ReadoutTables,
     calibrated: CalibratedCrystalParams,
+    *,
     hd: HDCharacteristicResult,
     pixel_pitch_um: float = 3.0,
     width_px: int = 512,
@@ -217,15 +219,31 @@ def measure_slanted_edge_mtf(
     freqs_cymm = np.arange(1.0, 121.0, 1.0, dtype=np.float64)
     lh_arr = np.asarray(hd.log10_h, dtype=np.float64)
 
-    eff_vis = invert_hd_density_to_exposure(d_vis_img, lh_arr, np.asarray(hd.density_visual))
-    eff_r = invert_hd_density_to_exposure(d_cmy_img[:, :, 0], lh_arr, np.asarray(hd.density_c))
-    eff_g = invert_hd_density_to_exposure(d_cmy_img[:, :, 1], lh_arr, np.asarray(hd.density_m))
-    eff_b = invert_hd_density_to_exposure(d_cmy_img[:, :, 2], lh_arr, np.asarray(hd.density_y))
+    eff_vis = invert_hd_density_to_exposure(
+        d_vis_img, log10_h_curve=lh_arr, density_curve=np.asarray(hd.density_visual)
+    )
+    eff_r = invert_hd_density_to_exposure(
+        d_cmy_img[:, :, 0], log10_h_curve=lh_arr, density_curve=np.asarray(hd.density_c)
+    )
+    eff_g = invert_hd_density_to_exposure(
+        d_cmy_img[:, :, 1], log10_h_curve=lh_arr, density_curve=np.asarray(hd.density_m)
+    )
+    eff_b = invert_hd_density_to_exposure(
+        d_cmy_img[:, :, 2], log10_h_curve=lh_arr, density_curve=np.asarray(hd.density_y)
+    )
 
-    mtf_vis = _compute_slanted_edge_mtf_1d(eff_vis, pixel_pitch_um, slope, freqs_cymm)
-    mtf_r = _compute_slanted_edge_mtf_1d(eff_r, pixel_pitch_um, slope, freqs_cymm)
-    mtf_g = _compute_slanted_edge_mtf_1d(eff_g, pixel_pitch_um, slope, freqs_cymm)
-    mtf_b = _compute_slanted_edge_mtf_1d(eff_b, pixel_pitch_um, slope, freqs_cymm)
+    mtf_vis = _compute_slanted_edge_mtf_1d(
+        eff_vis, pixel_pitch_um=pixel_pitch_um, expected_slope=slope, freqs_cymm=freqs_cymm
+    )
+    mtf_r = _compute_slanted_edge_mtf_1d(
+        eff_r, pixel_pitch_um=pixel_pitch_um, expected_slope=slope, freqs_cymm=freqs_cymm
+    )
+    mtf_g = _compute_slanted_edge_mtf_1d(
+        eff_g, pixel_pitch_um=pixel_pitch_um, expected_slope=slope, freqs_cymm=freqs_cymm
+    )
+    mtf_b = _compute_slanted_edge_mtf_1d(
+        eff_b, pixel_pitch_um=pixel_pitch_um, expected_slope=slope, freqs_cymm=freqs_cymm
+    )
 
     band_mask = (freqs_cymm >= 5.0) & (freqs_cymm <= 15.0)
     band_freqs = freqs_cymm[band_mask]

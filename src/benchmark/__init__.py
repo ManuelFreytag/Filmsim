@@ -102,6 +102,7 @@ from src.pipeline import FilmPipeline
 
 def benchmark_stock(
     stock_name_or_path: str | Path,
+    *,
     seed: int = 20261215,
     fast: bool = False,
     specs: ReferenceSpecs | None = None,
@@ -253,6 +254,7 @@ def compute_cross_stock_separation(
 
 def benchmark_stocks(
     stock_names: list[str],
+    *,
     seed: int = 20261215,
     fast: bool = False,
     specs: ReferenceSpecs | None = None,
@@ -260,7 +262,6 @@ def benchmark_stocks(
     agitation: AgitationMode = "rotary",
     upsampler: str | Path = DEFAULT_SPECTRAL_UPSAMPLER,
     readout_mode: ReadoutMode = DEFAULT_READOUT_MODE,
-    *,
     include_darkroom_matrix: bool = False,
 ) -> BenchmarkSuiteReport:
     """Run the quantitative benchmark suite across one or more film stocks."""

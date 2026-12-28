@@ -147,7 +147,10 @@ def test_chemistry_uniform_midgray_equilibrium_is_unity() -> None:
 
         mid_exp = mx.full((32, 32, 3), 0.18, dtype=mx.float32)
         dev_mid, inh_mid = solve_developer_chemistry(
-            mid_exp, stock, calibrated.base_sensitivities_rgb, pixel_pitch_um=6.0
+            mid_exp,
+            stock=stock,
+            base_sensitivities_rgb=calibrated.base_sensitivities_rgb,
+            pixel_pitch_um=6.0,
         )
         np.testing.assert_allclose(np.asarray(dev_mid), 1.0, atol=1e-3)
         assert float(np.max(np.abs(np.asarray(inh_mid)))) < 1e-4
@@ -155,7 +158,10 @@ def test_chemistry_uniform_midgray_equilibrium_is_unity() -> None:
         # Deep shadows must stay below the 1.25 upper clamp so Mackie-line headroom is preserved.
         shadow_exp = mx.full((32, 32, 3), 0.0225, dtype=mx.float32)
         dev_shadow, _ = solve_developer_chemistry(
-            shadow_exp, stock, calibrated.base_sensitivities_rgb, pixel_pitch_um=6.0
+            shadow_exp,
+            stock=stock,
+            base_sensitivities_rgb=calibrated.base_sensitivities_rgb,
+            pixel_pitch_um=6.0,
         )
         assert 1.02 < float(np.mean(np.asarray(dev_shadow))) < 1.25
 
@@ -305,7 +311,10 @@ def test_photon_threshold_wires_through_crystals_and_chemistry() -> None:
     mid_exp = mx.full((24, 24, 3), 0.18, dtype=mx.float32)
     for stock_var, cal_var in ((low_t, cal_low), (high_t, cal_high)):
         dev_mid, inh_mid = solve_developer_chemistry(
-            mid_exp, stock_var, cal_var.base_sensitivities_rgb, pixel_pitch_um=6.0
+            mid_exp,
+            stock=stock_var,
+            base_sensitivities_rgb=cal_var.base_sensitivities_rgb,
+            pixel_pitch_um=6.0,
         )
         np.testing.assert_allclose(np.asarray(dev_mid), 1.0, atol=1e-3)
         assert float(np.max(np.abs(np.asarray(inh_mid)))) < 1e-4
@@ -385,8 +394,8 @@ def test_e6_darkroom_controls_cli_validation_and_yaml_cleanup() -> None:
     for mode in VALID_AGITATION_MODES:
         dev_mid, inh_mid = solve_developer_chemistry(
             mid_exp,
-            stock,
-            calibrated.base_sensitivities_rgb,
+            stock=stock,
+            base_sensitivities_rgb=calibrated.base_sensitivities_rgb,
             pixel_pitch_um=6.0,
             agitation=mode,
         )
@@ -491,7 +500,11 @@ def test_chemistry_diffusion_resolution_invariance() -> None:
         scene[:, width_px // 2 :, :] = 0.72
 
         developer_activity, _ = solve_developer_chemistry(
-            mx.array(scene), stock, base_sensitivities, pixel_pitch_um=pitch_um, agitation="rotary"
+            mx.array(scene),
+            stock=stock,
+            base_sensitivities_rgb=base_sensitivities,
+            pixel_pitch_um=pitch_um,
+            agitation="rotary",
         )
         profile = np.asarray(developer_activity)[height_px // 2]
         transition_width_um = _measure_step_transition_width_um(profile, pitch_um)
@@ -505,7 +518,10 @@ def test_chemistry_diffusion_resolution_invariance() -> None:
     # Odd dimensions preserve exact output shape and uniform 18% mid-gray unity
     odd_midgray = mx.full((65, 257, 3), 0.18, dtype=mx.float32)
     dev_odd, inh_odd = solve_developer_chemistry(
-        odd_midgray, stock, base_sensitivities, pixel_pitch_um=5.77
+        odd_midgray,
+        stock=stock,
+        base_sensitivities_rgb=base_sensitivities,
+        pixel_pitch_um=5.77,
     )
     assert dev_odd.shape == (65, 257)
     assert inh_odd.shape == (65, 257, 3)
@@ -529,10 +545,16 @@ def test_chemistry_diffusion_radius_responds_to_stock_agitation_and_push() -> No
     stock_short = replace(stock, chemistry=replace(stock.chemistry, developer_diffusion_um=45.0))
     stock_long = replace(stock, chemistry=replace(stock.chemistry, developer_diffusion_um=90.0))
     dev_short, _ = solve_developer_chemistry(
-        luminance_step_mx, stock_short, base_sensitivities, pixel_pitch_um=pitch_um
+        luminance_step_mx,
+        stock=stock_short,
+        base_sensitivities_rgb=base_sensitivities,
+        pixel_pitch_um=pitch_um,
     )
     dev_long, _ = solve_developer_chemistry(
-        luminance_step_mx, stock_long, base_sensitivities, pixel_pitch_um=pitch_um
+        luminance_step_mx,
+        stock=stock_long,
+        base_sensitivities_rgb=base_sensitivities,
+        pixel_pitch_um=pitch_um,
     )
     short_width_um = _measure_step_transition_width_um(
         np.asarray(dev_short)[height_px // 2], pitch_um
@@ -546,7 +568,11 @@ def test_chemistry_diffusion_radius_responds_to_stock_agitation_and_push() -> No
     agitation_widths_um: dict[str, float] = {}
     for mode in VALID_AGITATION_MODES:
         dev_agitation, _ = solve_developer_chemistry(
-            luminance_step_mx, stock, base_sensitivities, pixel_pitch_um=pitch_um, agitation=mode
+            luminance_step_mx,
+            stock=stock,
+            base_sensitivities_rgb=base_sensitivities,
+            pixel_pitch_um=pitch_um,
+            agitation=mode,
         )
         agitation_widths_um[mode] = _measure_step_transition_width_um(
             np.asarray(dev_agitation)[height_px // 2], pitch_um
@@ -563,7 +589,11 @@ def test_chemistry_diffusion_radius_responds_to_stock_agitation_and_push() -> No
     push_widths_um: list[float] = []
     for push in (-1.0, 0.0, 1.0, 2.0):
         _, inh_push = solve_developer_chemistry(
-            red_green_step_mx, stock, base_sensitivities, pixel_pitch_um=pitch_um, push_stops=push
+            red_green_step_mx,
+            stock=stock,
+            base_sensitivities_rgb=base_sensitivities,
+            pixel_pitch_um=pitch_um,
+            push_stops=push,
         )
         inh_profile = np.asarray(inh_push)[height_px // 2, :, 1]
         push_widths_um.append(_measure_step_transition_width_um(inh_profile, pitch_um))
@@ -581,7 +611,10 @@ def test_chemistry_zero_diffusion_and_tiny_patch_safety() -> None:
     )
     midgray_exposure = mx.full((32, 32, 3), 0.18, dtype=mx.float32)
     dev_midgray, inh_midgray = solve_developer_chemistry(
-        midgray_exposure, stock_no_diffusion, base_sensitivities, pixel_pitch_um=5.77
+        midgray_exposure,
+        stock=stock_no_diffusion,
+        base_sensitivities_rgb=base_sensitivities,
+        pixel_pitch_um=5.77,
     )
     np.testing.assert_allclose(np.asarray(dev_midgray), 1.0, atol=1e-3)
     assert float(np.max(np.abs(np.asarray(inh_midgray)))) < 1e-4
@@ -589,7 +622,10 @@ def test_chemistry_zero_diffusion_and_tiny_patch_safety() -> None:
     step_exposure = np.full((32, 64, 3), 0.04, dtype=np.float32)
     step_exposure[:, 32:, :] = 0.72
     dev_step, _ = solve_developer_chemistry(
-        mx.array(step_exposure), stock_no_diffusion, base_sensitivities, pixel_pitch_um=5.77
+        mx.array(step_exposure),
+        stock=stock_no_diffusion,
+        base_sensitivities_rgb=base_sensitivities,
+        pixel_pitch_um=5.77,
     )
     row = np.asarray(dev_step)[16]
     assert np.all(np.isfinite(row))
@@ -602,7 +638,10 @@ def test_chemistry_zero_diffusion_and_tiny_patch_safety() -> None:
     tiny_midgray = mx.full((8, 8, 3), 0.18, dtype=mx.float32)
     for pitch_um in (1.0, 0.14):
         dev_tiny, inh_tiny = solve_developer_chemistry(
-            tiny_midgray, stock, base_sensitivities, pixel_pitch_um=pitch_um
+            tiny_midgray,
+            stock=stock,
+            base_sensitivities_rgb=base_sensitivities,
+            pixel_pitch_um=pitch_um,
         )
         np.testing.assert_allclose(np.asarray(dev_tiny), 1.0, atol=1e-3)
         assert float(np.max(np.abs(np.asarray(inh_tiny)))) < 1e-4
@@ -738,17 +777,47 @@ def test_crystals_splat_determinism_seamless_tiling_and_odd_dimensions() -> None
 
     run_a = np.asarray(
         simulate_crystals_and_dye_clouds(
-            grad_mx, dev_mx, inh_mx, stock, cal, 2000.0, 2000.0, 5.77, 12, seed=777, tile_size=128
+            grad_mx,
+            dev_mx,
+            inh_mx,
+            stock=stock,
+            calibrated=cal,
+            origin_x_um=2000.0,
+            origin_y_um=2000.0,
+            pixel_pitch_um=5.77,
+            samples_per_pixel=12,
+            seed=777,
+            tile_size=128,
         )
     )
     run_b = np.asarray(
         simulate_crystals_and_dye_clouds(
-            grad_mx, dev_mx, inh_mx, stock, cal, 2000.0, 2000.0, 5.77, 12, seed=777, tile_size=128
+            grad_mx,
+            dev_mx,
+            inh_mx,
+            stock=stock,
+            calibrated=cal,
+            origin_x_um=2000.0,
+            origin_y_um=2000.0,
+            pixel_pitch_um=5.77,
+            samples_per_pixel=12,
+            seed=777,
+            tile_size=128,
         )
     )
     run_tiled = np.asarray(
         simulate_crystals_and_dye_clouds(
-            grad_mx, dev_mx, inh_mx, stock, cal, 2000.0, 2000.0, 5.77, 12, seed=777, tile_size=64
+            grad_mx,
+            dev_mx,
+            inh_mx,
+            stock=stock,
+            calibrated=cal,
+            origin_x_um=2000.0,
+            origin_y_um=2000.0,
+            pixel_pitch_um=5.77,
+            samples_per_pixel=12,
+            seed=777,
+            tile_size=64,
         )
     )
 
@@ -804,12 +873,12 @@ def test_crystals_gather_determinism_seamless_tiling_and_coarse_preview() -> Non
                 grad_mx,
                 dev_mx,
                 inh_mx,
-                stock,
-                cal,
-                2000.0,
-                2000.0,
-                pitch_um,
-                spp,
+                stock=stock,
+                calibrated=cal,
+                origin_x_um=2000.0,
+                origin_y_um=2000.0,
+                pixel_pitch_um=pitch_um,
+                samples_per_pixel=spp,
                 seed=909,
                 tile_size=128,
             )
@@ -819,12 +888,12 @@ def test_crystals_gather_determinism_seamless_tiling_and_coarse_preview() -> Non
                 grad_mx,
                 dev_mx,
                 inh_mx,
-                stock,
-                cal,
-                2000.0,
-                2000.0,
-                pitch_um,
-                spp,
+                stock=stock,
+                calibrated=cal,
+                origin_x_um=2000.0,
+                origin_y_um=2000.0,
+                pixel_pitch_um=pitch_um,
+                samples_per_pixel=spp,
                 seed=909,
                 tile_size=128,
             )
@@ -834,12 +903,12 @@ def test_crystals_gather_determinism_seamless_tiling_and_coarse_preview() -> Non
                 grad_mx,
                 dev_mx,
                 inh_mx,
-                stock,
-                cal,
-                2000.0,
-                2000.0,
-                pitch_um,
-                spp,
+                stock=stock,
+                calibrated=cal,
+                origin_x_um=2000.0,
+                origin_y_um=2000.0,
+                pixel_pitch_um=pitch_um,
+                samples_per_pixel=spp,
                 seed=909,
                 tile_size=64,
             )

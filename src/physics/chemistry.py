@@ -106,6 +106,7 @@ def _poisson_tail(expected_photons: mx.array, threshold: int) -> mx.array:
 
 def _expected_silver_demand(
     actinic_exposure: mx.array,
+    *,
     stock: FilmStock,
     base_sensitivities_rgb: tuple[float, float, float],
 ) -> mx.array:
@@ -140,7 +141,10 @@ def _expected_silver_demand(
 
 
 def _downsample_for_diffusion(
-    field: mx.array, pixel_pitch_um: float, eff_diffusion_um: float
+    field: mx.array,
+    *,
+    pixel_pitch_um: float,
+    eff_diffusion_um: float,
 ) -> tuple[mx.array, float, int]:
     """Adaptively power-of-2 downsample a field for continuum PDE solving.
 
@@ -260,6 +264,7 @@ def _prepare_diffusion_kernel(
 
 @lru_cache(maxsize=32)
 def _compile_pde_step(
+    *,
     dev_passes: int,
     dev_collapse: bool,
     inh_passes: int,
@@ -324,9 +329,9 @@ def _build_inter_image_matrix_t(stock: FilmStock, n_channels: int) -> np.ndarray
 
 def _solve_uniform_ode(
     exposures: np.ndarray,
+    *,
     stock: FilmStock,
     base_sensitivities_rgb: tuple[float, float, float],
-    *,
     dev_time_factor: float = 1.0,
     exhaustion_scale: float = 1.0,
     agitation_scale: float = 1.0,
@@ -389,7 +394,12 @@ def uniform_first_developer_activity(
     chem_cfg = load_chemistry_config()
     exp_all = np.concatenate([exp_arr.reshape(-1), np.array([0.18], dtype=np.float64)])
     n_ch = 4 if stock.has_fourth_layer else 3
-    dev, _, _ = _solve_uniform_ode(exp_all, stock, base_sensitivities_rgb, n_channels=n_ch)
+    dev, _, _ = _solve_uniform_ode(
+        exp_all,
+        stock=stock,
+        base_sensitivities_rgb=base_sensitivities_rgb,
+        n_channels=n_ch,
+    )
     d_eq = max(float(dev[-1]), chem_cfg.dev_activity_min)
     return np.clip(dev[:-1] / d_eq, chem_cfg.dev_norm_min, chem_cfg.dev_norm_max).reshape(
         exp_arr.shape
@@ -398,12 +408,12 @@ def uniform_first_developer_activity(
 
 def solve_developer_chemistry(
     actinic_exposure: mx.array,
+    *,
     stock: FilmStock,
     base_sensitivities_rgb: tuple[float, float, float],
     pixel_pitch_um: float,
     push_stops: float = 0.0,
     agitation: AgitationMode = "rotary",
-    *,
     spatial_diffusion: bool = True,
 ) -> tuple[mx.array, mx.array]:
     """Solve 2D developer exhaustion and cross-layer iodide/DIR inhibition fields (E-6 & C-41).
@@ -436,13 +446,17 @@ def solve_developer_chemistry(
         else 0.0
     )
     coarse_exposure, coarse_pitch_um, stride = _downsample_for_diffusion(
-        actinic_exposure, pixel_pitch_um, eff_diffusion_um
+        actinic_exposure,
+        pixel_pitch_um=pixel_pitch_um,
+        eff_diffusion_um=eff_diffusion_um,
     )
     coarse_height, coarse_width, _ = coarse_exposure.shape
 
     effective_exposure = coarse_exposure * speed_mult if push != 0.0 else coarse_exposure
     silver_demand_rgb = _expected_silver_demand(
-        effective_exposure, stock, base_sensitivities_rgb
+        effective_exposure,
+        stock=stock,
+        base_sensitivities_rgb=base_sensitivities_rgb,
     )
     mx.eval(silver_demand_rgb)
     del coarse_exposure, effective_exposure
@@ -460,7 +474,12 @@ def solve_developer_chemistry(
     inh_weights, inh_passes, inh_collapse = _prepare_diffusion_kernel(
         sigma_step_inhibitor_px, max_coarse_dim
     )
-    step_fn = _compile_pde_step(dev_passes, dev_collapse, inh_passes, inh_collapse)
+    step_fn = _compile_pde_step(
+        dev_passes=dev_passes,
+        dev_collapse=dev_collapse,
+        inh_passes=inh_passes,
+        inh_collapse=inh_collapse,
+    )
 
     time_step = mx.array(dev_time_factor / float(chemistry.diffusion_steps), dtype=mx.float32)
     exhaustion_rate = mx.array(
@@ -494,8 +513,8 @@ def solve_developer_chemistry(
     # calibrated mid-gray density stays invariant while preserving local Mackie-line contrast.
     dev_eq_arr, inh_eq_arr, demand_eq_arr = _solve_uniform_ode(
         np.array([0.18], dtype=np.float64),
-        stock,
-        base_sensitivities_rgb,
+        stock=stock,
+        base_sensitivities_rgb=base_sensitivities_rgb,
         dev_time_factor=dev_time_factor,
         exhaustion_scale=exhaustion_scale,
         agitation_scale=agitation_scale,

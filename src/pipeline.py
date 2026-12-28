@@ -143,6 +143,7 @@ class DevelopResult:
 
 def _sample_patch_nearest_bilinear(
     field: np.ndarray | mx.array,
+    *,
     center_x_norm: float,
     center_y_norm: float,
     output_size_px: int,
@@ -270,7 +271,7 @@ class FilmPipeline:
         return by_mode[mode]
 
     @staticmethod
-    def pixel_pitch_for_frame(height: int, width: int, film_format: str) -> float:
+    def pixel_pitch_for_frame(*, height: int, width: int, film_format: str) -> float:
         """Map an image grid directly onto a physical film gate (um/px) without resampling."""
         if film_format not in FILM_FORMATS_MM:
             valid = ", ".join(FILM_FORMATS_MM)
@@ -363,6 +364,7 @@ class FilmPipeline:
 
     def render_microscope_patch(
         self,
+        *,
         actinic_opt: np.ndarray | mx.array,
         dev_activity: np.ndarray | mx.array,
         iodide_inhibition: np.ndarray | mx.array,
@@ -383,17 +385,29 @@ class FilmPipeline:
 
         exp_sub = mx.array(
             _sample_patch_nearest_bilinear(
-                actinic_rgb, center_xy[0], center_xy[1], size_px, span_image_px
+                actinic_rgb,
+                center_x_norm=center_xy[0],
+                center_y_norm=center_xy[1],
+                output_size_px=size_px,
+                span_px=span_image_px,
             )
         )
         dev_sub = mx.array(
             _sample_patch_nearest_bilinear(
-                dev_activity, center_xy[0], center_xy[1], size_px, span_image_px
+                dev_activity,
+                center_x_norm=center_xy[0],
+                center_y_norm=center_xy[1],
+                output_size_px=size_px,
+                span_px=span_image_px,
             )
         )
         inh_sub = mx.array(
             _sample_patch_nearest_bilinear(
-                iodide_inhibition, center_xy[0], center_xy[1], size_px, span_image_px
+                iodide_inhibition,
+                center_x_norm=center_xy[0],
+                center_y_norm=center_xy[1],
+                output_size_px=size_px,
+                span_px=span_image_px,
             )
         )
 
@@ -440,7 +454,9 @@ class FilmPipeline:
 
         height, width, _ = linear_rgb.shape
         # Frame gate geometry: project sensor grid directly onto the chosen film gate (no resize)
-        pixel_pitch_um = self.pixel_pitch_for_frame(height, width, config.film_format)
+        pixel_pitch_um = self.pixel_pitch_for_frame(
+            height=height, width=width, film_format=config.film_format
+        )
 
         # Stage 1: Spectral sensitization (wide-gamut Rec.2020 2D chromaticity spectral LUT)
         t_s1 = time.perf_counter()

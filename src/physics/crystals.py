@@ -116,9 +116,9 @@ def _ein_cut(x: float) -> float:
 def _solve_monotone_root(
     fn: Callable[[float], float],
     target: float,
+    *,
     lo: float,
     hi: float,
-    *,
     decreasing: bool = False,
 ) -> float:
     """Solve `fn(x) == target` for a monotone scalar function via bracket expansion and `brentq`."""
@@ -145,7 +145,7 @@ def _ein_cut_inv(y: float) -> float:
     """Invert `_ein_cut(x) == y` on `y >= 0`."""
     if y <= 0.0:
         return 0.0
-    return _solve_monotone_root(_ein_cut, y, 0.0, max(1.0, y / (1.0 - _U_MIN)))
+    return _solve_monotone_root(_ein_cut, y, lo=0.0, hi=max(1.0, y / (1.0 - _U_MIN)))
 
 
 def _build_ein_inv_lut(y_max: float) -> tuple[mx.array, float]:
@@ -258,12 +258,12 @@ def _layer_campbell_areas(
 
 def _layer_campbell_density(
     exposures: np.ndarray,
+    *,
     layer: LayerCrystalSpec,
     sublayers: tuple[CrystalSublayer, ...],
     cryst: CrystalSpec,
     dye_w: float,
     base_sens: float,
-    *,
     is_negative: bool = False,
 ) -> np.ndarray:
     """Evaluate exact Campbell transmittance-averaged net optical density for one RGB layer."""
@@ -283,11 +283,11 @@ def _layer_campbell_density(
 
 def _solve_channel_calibration(
     layer: LayerCrystalSpec,
+    *,
     sublayers: tuple[CrystalSublayer, ...],
     cryst: CrystalSpec,
     net_dmax: float,
     midgray_target: float,
-    *,
     is_negative: bool = False,
 ) -> tuple[float, float]:
     """Solve `(dye_weight, base_sensitivity)` for one RGB layer via Campbell's theorem."""
@@ -302,7 +302,7 @@ def _solve_channel_calibration(
         )
         return (rho_c / _LN10) * mean_base_cloud * total
 
-    dye_weight = _solve_monotone_root(_dmax_density, net_dmax, 1e-4, 10.0)
+    dye_weight = _solve_monotone_root(_dmax_density, net_dmax, lo=1e-4, hi=10.0)
     tier_eins = tuple(_ein_cut(_LN10 * dye_weight * sub.radius_factor) for sub in sublayers)
 
     def _midgray_density(log_eta: float) -> float:
@@ -322,8 +322,8 @@ def _solve_channel_calibration(
     log_eta = _solve_monotone_root(
         _midgray_density,
         midgray_target,
-        log_guess - 3.0,
-        log_guess + 3.0,
+        lo=log_guess - 3.0,
+        hi=log_guess + 3.0,
         decreasing=not is_negative,
     )
     return dye_weight, math.exp(log_eta)
@@ -344,10 +344,10 @@ def calibrate_stock_crystals(stock: FilmStock) -> CalibratedCrystalParams:
     solved = [
         _solve_channel_calibration(
             cryst.layers_rgb[ch],
-            cryst.sublayers_rgb[ch],
-            cryst,
-            net_dmax_rgb[ch],
-            cryst.midgray_density_target_rgb[ch],
+            sublayers=cryst.sublayers_rgb[ch],
+            cryst=cryst,
+            net_dmax=net_dmax_rgb[ch],
+            midgray_target=cryst.midgray_density_target_rgb[ch],
             is_negative=is_neg,
         )
         for ch in range(3)
@@ -375,6 +375,7 @@ def calibrate_stock_crystals(stock: FilmStock) -> CalibratedCrystalParams:
 
 def predict_analytic_hd_cmy(
     exposures: np.ndarray,
+    *,
     stock: FilmStock,
     sublayers_rgb: tuple[
         tuple[CrystalSublayer, ...],
@@ -394,10 +395,10 @@ def predict_analytic_hd_cmy(
     solved = [
         _solve_channel_calibration(
             active_cryst.layers_rgb[ch],
-            sublayers_rgb[ch],
-            active_cryst,
-            net_dmax_rgb[ch],
-            active_cryst.midgray_density_target_rgb[ch],
+            sublayers=sublayers_rgb[ch],
+            cryst=active_cryst,
+            net_dmax=net_dmax_rgb[ch],
+            midgray_target=active_cryst.midgray_density_target_rgb[ch],
             is_negative=is_neg,
         )
         for ch in range(3)
@@ -409,11 +410,11 @@ def predict_analytic_hd_cmy(
         [
             _layer_campbell_density(
                 eff_exposures,
-                active_cryst.layers_rgb[ch],
-                sublayers_rgb[ch],
-                active_cryst,
-                solved[ch][0],
-                solved[ch][1],
+                layer=active_cryst.layers_rgb[ch],
+                sublayers=sublayers_rgb[ch],
+                cryst=active_cryst,
+                dye_w=solved[ch][0],
+                base_sens=solved[ch][1],
                 is_negative=is_neg,
             )
             for ch in range(3)
@@ -463,6 +464,7 @@ def _choose_splat_threadgroup(n_samples: int) -> tuple[int, int]:
 def _plan_dispatch(
     stock: FilmStock,
     calibrated: CalibratedCrystalParams,
+    *,
     pixel_pitch_um: float,
     samples_per_pixel: int,
     tile_size: int,
@@ -533,13 +535,13 @@ def _plan_dispatch(
 
 def _dispatch_tile(
     kernel,
+    *,
     exp_tile: mx.array,
     dev_tile: mx.array,
     inh_tile: mx.array,
     stock: FilmStock,
     calibrated: CalibratedCrystalParams,
     plan: _DispatchPlan,
-    *,
     origin_x_um: float,
     origin_y_um: float,
     pixel_pitch_um: float,
@@ -617,6 +619,7 @@ def simulate_crystals_and_dye_clouds(
     actinic_exposure: mx.array,
     dev_activity: mx.array,
     iodide_inhibition: mx.array,
+    *,
     stock: FilmStock,
     calibrated: CalibratedCrystalParams,
     origin_x_um: float,
@@ -634,7 +637,13 @@ def simulate_crystals_and_dye_clouds(
     Campbell `Ein_cut` Beer-Lambert physics from `src/physics/shaders/crystals_common.metal`.
     """
     height, width, _ = actinic_exposure.shape
-    plan = _plan_dispatch(stock, calibrated, pixel_pitch_um, samples_per_pixel, tile_size)
+    plan = _plan_dispatch(
+        stock,
+        calibrated,
+        pixel_pitch_um=pixel_pitch_um,
+        samples_per_pixel=samples_per_pixel,
+        tile_size=tile_size,
+    )
     kernel = _get_crystal_kernel(
         "splat" if plan.use_splat else "gather", is_negative=stock.is_negative
     )
@@ -652,12 +661,12 @@ def simulate_crystals_and_dye_clouds(
             ex1 = min(width, x1 + plan.halo_px)
             tile_3d = _dispatch_tile(
                 kernel,
-                mx.contiguous(actinic_exposure[ey0:ey1, ex0:ex1, :]),
-                mx.contiguous(dev_activity[ey0:ey1, ex0:ex1]),
-                mx.contiguous(iodide_inhibition[ey0:ey1, ex0:ex1, :]),
-                stock,
-                calibrated,
-                plan,
+                exp_tile=mx.contiguous(actinic_exposure[ey0:ey1, ex0:ex1, :]),
+                dev_tile=mx.contiguous(dev_activity[ey0:ey1, ex0:ex1]),
+                inh_tile=mx.contiguous(iodide_inhibition[ey0:ey1, ex0:ex1, :]),
+                stock=stock,
+                calibrated=calibrated,
+                plan=plan,
                 origin_x_um=origin_x_um,
                 origin_y_um=origin_y_um,
                 pixel_pitch_um=pixel_pitch_um,

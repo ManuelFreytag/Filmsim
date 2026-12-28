@@ -13,7 +13,7 @@ from src.utils.stocks import OpticsSpec
 _MAX_FFT_TILE_DIM = 2048
 
 
-def _reflect_indices(start: int, length: int, size: int) -> np.ndarray:
+def _reflect_indices(*, start: int, length: int, size: int) -> np.ndarray:
     """Generate 1D reflect-padded source indices in `[0, size)` without full-frame copies."""
     if size <= 1:
         return np.zeros(length, dtype=np.int32)
@@ -50,6 +50,7 @@ def _channel_optics_params(optics: OpticsSpec, ch: int) -> tuple[float, float, f
 
 
 def _build_otf(
+    *,
     padded_height: int,
     padded_width: int,
     optics: OpticsSpec,
@@ -107,7 +108,7 @@ def apply_emulsion_optics(
         y1 = min(y0 + core_step, height)
         out_height = y1 - y0
         padded_height = next_fast_len(out_height + 2 * halo, real=True)
-        ry = _reflect_indices(y0 - halo, padded_height, height)
+        ry = _reflect_indices(start=y0 - halo, length=padded_height, size=height)
         y_in_bounds = (y0 - halo >= 0) and (y0 - halo + padded_height <= height)
 
         row_tiles: list[mx.array] = []
@@ -124,7 +125,7 @@ def apply_emulsion_optics(
                     :,
                 ]
             else:
-                rx = _reflect_indices(x0 - halo, padded_width, width)
+                rx = _reflect_indices(start=x0 - halo, length=padded_width, size=width)
                 y_min, y_max = int(ry.min()), int(ry.max()) + 1
                 x_min, x_max = int(rx.min()), int(rx.max()) + 1
                 sub = actinic_exposure[y_min:y_max, x_min:x_max, :]
@@ -133,7 +134,11 @@ def apply_emulsion_optics(
             otf_key = (padded_height, padded_width)
             if otf_key not in otf_cache:
                 otf_cache[otf_key] = _build_otf(
-                    padded_height, padded_width, optics, pixel_pitch_um, n_channels=n_channels
+                    padded_height=padded_height,
+                    padded_width=padded_width,
+                    optics=optics,
+                    pixel_pitch_um=pixel_pitch_um,
+                    n_channels=n_channels,
                 )
 
             spectrum = mx.fft.rfft2(padded_tile, axes=(0, 1))
