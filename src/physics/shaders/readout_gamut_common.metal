@@ -41,3 +41,4 @@ inline float3 lab_chroma_to_target_rgb(
     float3 xyz = float3(D65_XN * lab_f_inv(fx), Y, D65_ZN * lab_f_inv(fz));
     return mul_mat3_rows(m0, m1, m2, xyz);
 }
+

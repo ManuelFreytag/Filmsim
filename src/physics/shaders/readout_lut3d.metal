@@ -43,3 +43,4 @@ float3 rgb = mix(c0x, c1x, dc);
 rgb_out[base3 + 0u] = rgb.x;
 rgb_out[base3 + 1u] = rgb.y;
 rgb_out[base3 + 2u] = rgb.z;
+

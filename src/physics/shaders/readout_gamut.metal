@@ -86,3 +86,4 @@ float3 out_c = clamp(
 rgb_out[base3 + 0u] = out_c.x;
 rgb_out[base3 + 1u] = out_c.y;
 rgb_out[base3 + 2u] = out_c.z;
+
