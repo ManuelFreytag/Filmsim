@@ -31,7 +31,9 @@ datasheets:
     ref: "AF3-176E"
     process: "C-41"
     d_min: 0.60
-    d_max: 2.27
+    # AF3-176E Sec. 17 truncates the printed plot at log10 H=+0.60 (mean 2.27 OD) while still
+    # climbing at ~0.50 OD/decade; full -3.0..+2.5 log10 H sweep reaches asymptotic ~2.50 OD.
+    d_max: 2.50
     rms_granularity: 4
     gamma_low: 0.44
     gamma_high: 0.62

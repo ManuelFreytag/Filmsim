@@ -69,9 +69,9 @@ spectral_dyes:
     0.207, 0.202, 0.196, 0.190, 0.185, 0.177, 0.173, 0.170, 0.168
   ]
   d_max_rgb:
-    red: 1.863
-    green: 2.351
-    blue: 2.602
+    red: 2.100
+    green: 2.550
+    blue: 2.850
   yellow:
     optical_density: [
       0.208, 0.321, 0.467, 0.636, 0.800, 0.931, 0.996, 1.000, 0.945,
@@ -130,12 +130,12 @@ chemistry:
   developer_diffusion_um: 82.0
   exhaustion_strength: 0.42
   agitation_rate: 0.35
-  push_contrast_slope: 0.80
+  push_contrast_slope: 0.55
   inter_image_matrix:
     # [from_R, from_G, from_B] inhibiting target row [R, G, B]
-    - [0.00, 0.68, 0.18]
-    - [0.24, 0.00, 0.48]
-    - [0.18, 0.72, 0.00]
+    - [0.00, 0.50, 0.20]
+    - [0.35, 0.00, 0.45]
+    - [0.20, 0.65, 0.00]
   cyan_4th_dir_weights: [2.60, 0.45, 0.00]
 
 # Silver halide (AgBrI) Fine-Sigma tabular crystal architecture (ISO 10508 RMS = 4)
@@ -143,16 +143,16 @@ chemistry:
 crystals:
   cell_size_um: 1.04
   photon_threshold: 4
-  dye_cloud_sigma_multiplier: 1.85
+  dye_cloud_sigma_multiplier: 1.75
   midgray_density_target: 0.51
   sublayers:
-    - { name: "slow",   weight: 0.5050, radius_factor: 0.9000, sensitivity_factor: 0.1347 }
-    - { name: "medium", weight: 0.2865, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
-    - { name: "fast",   weight: 0.2085, radius_factor: 1.1000, sensitivity_factor: 5.2639 }
+    - { name: "slow",   weight: 0.4585, radius_factor: 0.9000, sensitivity_factor: 0.1367 }
+    - { name: "medium", weight: 0.3235, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
+    - { name: "fast",   weight: 0.2180, radius_factor: 1.1000, sensitivity_factor: 6.8813 }
   layers:
-    red:   { crystals_per_cell: 54, mean_radius_um: 0.175, lognormal_sigma: 0.46 }
-    green: { crystals_per_cell: 60, mean_radius_um: 0.165, lognormal_sigma: 0.46 }
-    blue:  { crystals_per_cell: 50, mean_radius_um: 0.185, lognormal_sigma: 0.46 }
+    red:   { crystals_per_cell: 22, mean_radius_um: 0.175, lognormal_sigma: 0.18 }
+    green: { crystals_per_cell: 25, mean_radius_um: 0.165, lognormal_sigma: 0.18 }
+    blue:  { crystals_per_cell: 21, mean_radius_um: 0.185, lognormal_sigma: 0.18 }
 
 # Viewing table (raw orange negative under D55) & calibrated Frontier/Noritsu C-41 scanner
 lightbox:
@@ -160,7 +160,7 @@ lightbox:
   viewing_flare: 0.0020
 
 scanner:
-  gamma_expansion: 2.50
+  gamma_expansion: 2.02
   highlight_shoulder_od: 0.03
   shadow_toe_dmax: 2.90
 
@@ -169,7 +169,7 @@ scanner:
 characteristic_curves:
   densitometry: "status_m"
   source: "Fujifilm AF3-176E / 013AR0328A Section 17 (CN-16/C-41, Status M)"
-  midgray_log10_h: -1.490
+  midgray_log10_h: -1.487
   log10_h: [
     -3.40, -3.20, -3.00, -2.80, -2.60, -2.40, -2.20, -2.00, -1.80, -1.60, -1.40,
     -1.20, -1.00, -0.80, -0.60, -0.40, -0.20,  0.00,  0.20,  0.40,  0.60

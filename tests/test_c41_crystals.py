@@ -234,7 +234,9 @@ def test_campbell_macro_field_matches_exact_crystals_and_validates_engine() -> N
         )
         assert np.all(np.isfinite(cmy_camp))
         assert np.all(cmy_camp >= 0.0)
-        mean_diff = np.max(np.abs(np.mean(cmy_camp, axis=(0, 1)) - np.mean(cmy_exact, axis=(0, 1))))
-        assert mean_diff < 0.015
+        # Beer-Lambert transmittance-averaged mean OD matches exact crystals
+        t_mean_camp = -np.log10(np.mean(np.power(10.0, -cmy_camp), axis=(0, 1)))
+        t_mean_exact = -np.log10(np.mean(np.power(10.0, -cmy_exact), axis=(0, 1)))
+        assert float(np.max(np.abs(t_mean_camp - t_mean_exact))) < 0.015
         std_ratio = np.std(cmy_camp, axis=(0, 1)) / np.maximum(np.std(cmy_exact, axis=(0, 1)), 1e-6)
-        assert np.all((std_ratio > 0.80) & (std_ratio < 1.25))
+        assert np.all((std_ratio > 0.85) & (std_ratio < 1.15))

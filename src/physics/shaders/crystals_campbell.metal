@@ -1,5 +1,5 @@
-// MLX Metal kernel body for O(1) Campbell macro-pitch compound shot-noise dye synthesis.
-// Compiled with crystals_campbell_common.metal as header.
+// MLX Metal kernel body for O(1) Campbell macro-pitch compound shot-noise dye synthesis
+// with unit-sum 3x3 dye-cloud spatial correlation and Beer-Lambert transmittance-mean matching.
 
 uint idx = thread_position_in_grid.x;
 uint n_pixels = uint(int_params[0]);
@@ -20,6 +20,7 @@ uint base3 = idx * 3u;
 float dev_act = dev_map[idx];
 float max_bin_f = float(n_bins - 1u);
 uint max_bin_idx = n_bins - 2u;
+uint seed_mix = frame_seed ^ 0xA511E9B3u;
 
 for (uint ch = 0u; ch < 3u; ++ch) {
     float eff_e = exposure[base3 + ch] * dev_act / (1.0f + inh_map[base3 + ch]);
@@ -50,9 +51,38 @@ for (uint ch = 0u; ch < 3u; ++ch) {
         continue;
     }
 
-    uint4 h = camp_pcg4d(uint4(px, py, ch, frame_seed ^ 0xA511E9B3u));
-    float u = float(h.x) * (1.0f / 4294967296.0f);
-    float z = clamp(camp_norm_inv(u), -4.5f, 4.5f);
-    float s2 = log(1.0f + var_d / (mu * mu));
-    out_cmy[base3 + ch] = mu * exp(sqrt(s2) * z - 0.5f * s2);
+    float w1 = float_params[3u + ch];
+    float z_unit;
+    float sum_k2;
+    if (w1 > 1e-4f) {
+        float inv_norm = 1.0f / (1.0f + 2.0f * w1);
+        float k0 = inv_norm;
+        float k1 = w1 * inv_norm;
+        float sum_k2_1d = k0 * k0 + 2.0f * k1 * k1;
+        sum_k2 = sum_k2_1d * sum_k2_1d;
+
+        float z_acc = 0.0f;
+        for (int dy = -1; dy <= 1; ++dy) {
+            float wy = (dy == 0) ? k0 : k1;
+            uint ny = uint(int(py) + dy + 1048576);
+            for (int dx = -1; dx <= 1; ++dx) {
+                float wx = (dx == 0) ? k0 : k1;
+                uint nx = uint(int(px) + dx + 1048576);
+                uint4 h = camp_pcg4d(uint4(nx, ny, ch, seed_mix));
+                float u = float(h.x) * (1.0f / 4294967296.0f);
+                z_acc += (wx * wy) * clamp(camp_norm_inv(u), -4.5f, 4.5f);
+            }
+        }
+        z_unit = clamp(z_acc / sqrt(sum_k2), -4.5f, 4.5f);
+    } else {
+        sum_k2 = 1.0f;
+        uint4 h = camp_pcg4d(uint4(px + 1048576u, py + 1048576u, ch, seed_mix));
+        float u = float(h.x) * (1.0f / 4294967296.0f);
+        z_unit = clamp(camp_norm_inv(u), -4.5f, 4.5f);
+    }
+
+    float var_d_1px = var_d * sum_k2;
+    float mu_arith = mu + 0.5f * kCampLn10 * min(var_d_1px, mu * 0.5f);
+    float s2 = log(1.0f + var_d_1px / (mu_arith * mu_arith));
+    out_cmy[base3 + ch] = mu_arith * exp(sqrt(s2) * z_unit - 0.5f * s2);
 }

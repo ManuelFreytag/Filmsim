@@ -45,7 +45,7 @@ _PROCESS_PROFILES: dict[str, ProcessProfile] = {
         process_id="C-41",
         is_negative=True,
         default_densitometry="status_m",
-        push_contrast_slope=0.80,
+        push_contrast_slope=0.55,
         default_hd_log10_h_bounds=(-3.0, 2.5),
     ),
 }

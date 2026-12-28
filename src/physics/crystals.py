@@ -80,10 +80,33 @@ def _get_crystal_kernel(mode: Literal["splat", "gather"], *, is_negative: bool =
     )
 
 
+_CAMPBELL_HEADER = """\
+#include <metal_stdlib>
+using namespace metal;
+
+constant float kCampLn10 = 2.30258509f;
+constant float kCampLn10Inv = 1.0f / 2.30258509f;
+
+inline uint4 camp_pcg4d(uint4 v) {
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.w; v.y += v.z * v.x; v.z += v.x * v.y; v.w += v.y * v.z;
+    v ^= v >> 16u;
+    v.x += v.y * v.w; v.y += v.z * v.x; v.z += v.x * v.y; v.w += v.y * v.z;
+    return v;
+}
+
+inline float camp_norm_inv(float u) {
+    float p = clamp(u, 1e-5f, 1.0f - 1e-5f) - 0.5f;
+    float r = p * p;
+    return p * (((-25.44106f * r + 41.39119f) * r - 18.61500f) * r + 2.506628f) /
+               ((((3.130829f * r - 21.06224f) * r + 23.08337f) * r - 8.473511f) * r + 1.0f);
+}
+"""
+
+
 @lru_cache(maxsize=1)
 def _get_campbell_kernel():
     """Load, compile, and cache the O(1) Campbell macro-pitch shot-noise Metal kernel."""
-    header = (_SHADERS_DIR / "crystals_campbell_common.metal").read_text(encoding="utf-8")
     source = (_SHADERS_DIR / "crystals_campbell.metal").read_text(encoding="utf-8")
     return mx.fast.metal_kernel(
         name="agx_crystal_campbell_macro_kernel",
@@ -97,7 +120,7 @@ def _get_campbell_kernel():
             "int_params",
         ],
         output_names=["out_cmy"],
-        header=header,
+        header=_CAMPBELL_HEADER,
         source=source,
         compile_options={"math_mode": "fast"},
     )
@@ -714,7 +737,6 @@ def _dispatch_tile(
         output_dtypes=[mx.float32],
     )
     tile_3d = tile_flat.reshape((tile_height, tile_width, 3))
-    mx.eval(tile_3d)
     return tile_3d
 
 
@@ -723,6 +745,7 @@ def _simulate_campbell_macro_field(
     dev_activity: mx.array,
     iodide_inhibition: mx.array,
     *,
+    stock: FilmStock,
     calibrated: CalibratedCrystalParams,
     pixel_pitch_um: float,
     seed: int,
@@ -735,8 +758,37 @@ def _simulate_campbell_macro_field(
     height, width, _ = actinic_exposure.shape
     inv_log_step = float(_CAMPBELL_LUT_BINS - 1) / (_CAMPBELL_LOG10_E_MAX - _CAMPBELL_LOG10_E_MIN)
     inv_pixel_area = 1.0 / max(float(pixel_pitch_um) ** 2, 1e-6)
+
+    crystals = stock.crystals
+    sub_pitch_um = float(pixel_pitch_um) / math.sqrt(12.0)
+    sigma_sub = min(_SIGMA_SUB_COEFF * sub_pitch_um, _MAX_SIGMA_SUB_UM)
+    two_sqrt_pi = 2.0 * math.sqrt(math.pi)
+    overlap_weights: list[float] = []
+    for layer in crystals.layers_rgb:
+        sigma_cloud = (
+            crystals.dye_cloud_sigma_multiplier
+            * layer.mean_radius_um
+            * math.exp(0.5 * (layer.lognormal_sigma**2))
+        )
+        sigma_eff = math.hypot(sigma_cloud, sigma_sub)
+        ratio = float(pixel_pitch_um) / max(sigma_eff, 1e-4)
+        w1 = (sigma_eff / (two_sqrt_pi * max(float(pixel_pitch_um), 1e-4))) * (
+            1.0 - math.exp(-0.5 * ratio * ratio)
+        )
+        overlap_weights.append(min(0.25, max(0.0, w1)))
+
     float_params = mx.array(
-        np.array([_CAMPBELL_LOG10_E_MIN, inv_log_step, inv_pixel_area], dtype=np.float32)
+        np.array(
+            [
+                _CAMPBELL_LOG10_E_MIN,
+                inv_log_step,
+                inv_pixel_area,
+                overlap_weights[0],
+                overlap_weights[1],
+                overlap_weights[2],
+            ],
+            dtype=np.float32,
+        )
     )
 
     strips: list[mx.array] = []
@@ -817,6 +869,7 @@ def simulate_crystals_and_dye_clouds(
             actinic_exposure,
             dev_activity,
             iodide_inhibition,
+            stock=stock,
             calibrated=calibrated,
             pixel_pitch_um=pixel_pitch_um,
             seed=seed,
@@ -835,11 +888,13 @@ def simulate_crystals_and_dye_clouds(
     )
     out_tiles_y: list[mx.array] = []
 
+    max_tiles_per_flush = 4 if plan.use_splat else 1
     for y0 in range(0, height, plan.tile_px):
         y1 = min(y0 + plan.tile_px, height)
         ey0 = max(0, y0 - plan.halo_px)
         ey1 = min(height, y1 + plan.halo_px)
         row_tiles: list[mx.array] = []
+        pending_eval: list[mx.array] = []
 
         for x0 in range(0, width, plan.tile_px):
             x1 = min(x0 + plan.tile_px, width)
@@ -865,10 +920,16 @@ def simulate_crystals_and_dye_clouds(
                 halo_off_y=y0 - ey0,
             )
             row_tiles.append(tile_3d)
+            pending_eval.append(tile_3d)
+            if len(pending_eval) >= max_tiles_per_flush:
+                mx.eval(*pending_eval)
+                pending_eval.clear()
 
+        if pending_eval:
+            mx.eval(*pending_eval)
         row_out = mx.concatenate(row_tiles, axis=1) if len(row_tiles) > 1 else row_tiles[0]
         mx.eval(row_out)
-        del row_tiles
+        del row_tiles, pending_eval
         out_tiles_y.append(row_out)
 
     result = mx.concatenate(out_tiles_y, axis=0) if len(out_tiles_y) > 1 else out_tiles_y[0]

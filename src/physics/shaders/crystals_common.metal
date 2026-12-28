@@ -51,6 +51,8 @@ struct ChannelLayer {
     float r_max_ch2;
     float r_max_ch;
     float r_max_full_px;
+    float bound_eff_e;
+    uint photon_threshold;
 };
 
 struct CrystalGeometry {
@@ -250,6 +252,8 @@ inline void update_channel_culling(
     float bound_eff_e,
     uint photon_threshold
 ) {
+    cl.bound_eff_e = bound_eff_e;
+    cl.photon_threshold = photon_threshold;
 #if FILM_NEGATIVE
     float max_r_scale = exp2(2.4f * cl.ln_sig_log2);
     float r_max_ch2 = 0.0f;
@@ -326,6 +330,14 @@ inline CrystalGeometry sample_crystal_geometry(
     float uz = float(h.z) * (1.0f / 4294967296.0f);
     float z_norm = clamp(fast_norm_inv(uz), -2.4f, 2.4f);
     float r_um = cl.mean_r * cl.rf[tier] * exp2(cl.ln_sig_log2 * z_norm);
+#if FILM_NEGATIVE
+    if (cl.p_bound[tier] < 0.9999f) {
+        float mu_r_bound = cl.pi_es[tier] * (r_um * r_um) * cl.bound_eff_e;
+        if (uw >= latent_prob_poisson(mu_r_bound, cl.photon_threshold)) {
+            return geom;
+        }
+    }
+#endif
     float sigma_dye = dye_mult * r_um;
     float var_dye = sigma_dye * sigma_dye;
     float var_eff = var_dye + var_sub;
