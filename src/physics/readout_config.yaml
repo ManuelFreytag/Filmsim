@@ -1,0 +1,51 @@
+# Declarative ISO 5-3:2009 densitometer spectral weights and virtual scanner hardware specs.
+# Loaded lazily and cached by src/physics/readout.py.
+
+# ISO 5-3:2009 10 nm spectral weighting functions (380-730 nm, 36 bands) for Status A
+# (E-6 slides / RA-4 prints; peaks 620 / 530 / 440 nm) and Status M (C-41 negatives;
+# peaks 640 / 540 / 450 nm). Tiny negative ASTM E308 boundary weights are omitted (0.0)
+# and each row is normalized to sum to 1.0 on load.
+iso53_status_weights:
+  status_a:
+    red:
+      start_nm: 610
+      weights: [
+        0.161010, 0.336610, 0.252100, 0.138063, 0.065052, 0.027120,
+        0.011805, 0.004955, 0.001998, 0.000810, 0.000313, 0.000119, 0.000046
+      ]
+    green:
+      start_nm: 510
+      weights: [
+        0.028792, 0.190835, 0.313490, 0.257708, 0.141056,
+        0.053509, 0.012920, 0.001655, 0.000035
+      ]
+    blue:
+      start_nm: 420
+      weights: [0.027518, 0.207648, 0.322665, 0.265777, 0.136566, 0.037085, 0.002741]
+  status_m:
+    red:
+      start_nm: 630
+      weights: [
+        0.131111, 0.345923, 0.278694, 0.137739, 0.062147, 0.026578,
+        0.010816, 0.004392, 0.001701, 0.000648, 0.000251
+      ]
+    green:
+      start_nm: 470
+      weights: [
+        0.000006, 0.000293, 0.003179, 0.014247, 0.042095, 0.095119, 0.166877,
+        0.223531, 0.219873, 0.147609, 0.065166, 0.018566, 0.003155, 0.000283
+      ]
+    blue:
+      start_nm: 420
+      weights: [
+        0.034934, 0.106710, 0.183567, 0.244853, 0.221842,
+        0.136909, 0.055166, 0.013717, 0.002175, 0.000127
+      ]
+
+# Frontier SP-3000 / Noritsu HS-1800-class narrowband RGB LED scanner hardware profile.
+scanner:
+  optical_flare: 0.0002
+  led_bands_nm:
+    red:   { peak_nm: 635.0, fwhm_nm: 20.0 }
+    green: { peak_nm: 532.0, fwhm_nm: 26.0 }
+    blue:  { peak_nm: 452.0, fwhm_nm: 20.0 }
