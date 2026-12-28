@@ -34,7 +34,7 @@ from src.utils.stocks import (
 _LOG10_2 = math.log10(2.0)
 _D_MID_POS = -math.log10(0.18)
 _SHADERS_DIR = Path(__file__).resolve().parent / "shaders"
-_DEFAULT_READOUT_CONFIG_PATH = Path(__file__).with_name("readout_config.yaml")
+_DEFAULT_READOUT_CONFIG_PATH = Path(__file__).resolve().parent / "config" / "readout_config.yaml"
 
 
 @dataclass(frozen=True)
@@ -49,10 +49,12 @@ class ReadoutConfig:
 def _pack_iso53_band_weights(
     bands: tuple[tuple[int, tuple[float, ...]], ...],
 ) -> np.ndarray:
-    """Place compact 10 nm ISO 5-3 filter segments onto the 36-band 380-730 nm grid."""
+    """Place compact ISO 5-3 filter segments onto the `WAVELENGTHS_NM` grid."""
+    grid_start_nm = float(WAVELENGTHS_NM[0])
+    grid_step_nm = float(WAVELENGTHS_NM[1] - WAVELENGTHS_NM[0])
     weights = np.zeros((len(bands), len(WAVELENGTHS_NM)), dtype=np.float64)
     for ch, (start_nm, vals) in enumerate(bands):
-        idx = (start_nm - 380) // 10
+        idx = int(round((start_nm - grid_start_nm) / grid_step_nm))
         weights[ch, idx : idx + len(vals)] = vals
     return weights / weights.sum(axis=1, keepdims=True)
 
