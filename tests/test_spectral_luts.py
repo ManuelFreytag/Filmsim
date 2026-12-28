@@ -260,7 +260,7 @@ def test_builtin_lut_invariants_neutral_hdr_shadows_rec2020_and_hash(
     white_spec = upsample_xyz_to_spectra(
         np.array([[1.0, 1.0, 1.0]]) @ REC2020_TO_XYZ_D65.T, loaded
     )[0]
-    sens = v_tables.sensitivity_curves_rgb.astype(np.float64)
+    sens = v_tables.sensitivity_curves[:3].astype(np.float64)
     norm_w = (white_spec[None, :] * sens * d55_36[None, :]).sum(axis=1)
     direct_act = (direct_specs @ (sens * d55_36[None, :]).T) / norm_w[None, :]
     gpu_act = np.asarray(apply_actinic_spectral_lut((cc_rgb2020 * 0.02)[None, :, :], v_tables))[0]

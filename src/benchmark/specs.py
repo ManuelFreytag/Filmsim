@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -60,8 +61,6 @@ class BenchmarkPreset:
     """Sampling dimensions and Monte Carlo ray counts for a benchmark run."""
 
     hd_n_steps: int
-    hd_log10_h_min: float
-    hd_log10_h_max: float
     hd_patch_px: int
     hd_samples_per_pixel: int
     rms_aperture_diameter_um: float
@@ -113,11 +112,6 @@ class GateThresholds:
     darkroom_push1_speed_tol_ev: float
     darkroom_agitation_midgray_tol_od: float
     darkroom_scanner_chroma_lift_min: float
-    cross_stock_velvia_chroma_delta_min: float
-    cross_stock_velvia_gamma_delta_min: float
-    cross_stock_velvia50_dmax_delta_min: float
-    cross_stock_velvia100_dmax_delta_min: float
-    cross_stock_velvia100_rms_abs_delta_max: float
     fourth_layer_neutral_inh_max: float = 1.0e-3
     fourth_layer_cyan_red_inh_delta_min: float = 0.015
     darkroom_scan_ev_cancel_tol_srgb: float = 0.06
@@ -198,8 +192,8 @@ class HDCharacteristicResult:
     gamma_midscale_cmy: tuple[float, float, float]
     gamma_max: float
     exposure_latitude_stops: float
-    log10_h_at_d03: float
-    log10_h_at_d25: float
+    log10_h_latitude_low: float
+    log10_h_latitude_high: float
     max_channel_mismatch_od: float
     exposure_at_net_d1: float
     densitometry_mode: DensitometryMode = "status_a"
@@ -284,7 +278,7 @@ class ColorPatchAudit:
     input_linear_srgb: tuple[float, float, float]
     output_linear_display_rgb: tuple[float, float, float]
     output_srgb_encoded: tuple[float, float, float]
-    unclipped_slide_linear_srgb: tuple[float, float, float]
+    unclipped_linear_srgb: tuple[float, float, float]
     cmy_net_density: tuple[float, float, float]
     delta_e_2000: float
     hue_shift_deg: float
@@ -600,6 +594,7 @@ class BenchmarkSuiteReport:
     push_stops: float = 0.0
     agitation: AgitationMode = "rotary"
     readout_mode: ReadoutMode = DEFAULT_READOUT_MODE
+    scan_ev: float = 0.0
     cross_stock_separation: tuple[CrossStockSeparationAudit, ...] = ()
     gates: tuple[GateCheckResult, ...] = ()
     darkroom_matrix: tuple[DarkroomMatrixStockResult, ...] = ()
@@ -614,11 +609,10 @@ def default_benchmarks_dir() -> Path:
     return Path(__file__).resolve().parent
 
 
-def load_reference_specs(path: str | Path | None = None) -> ReferenceSpecs:
-    """Load declarative Fujifilm datasheet targets, color probes, and presets from YAML."""
-    yaml_path = (
-        Path(path) if path is not None else default_benchmarks_dir() / "reference_specs.yaml"
-    )
+@lru_cache(maxsize=4)
+def _load_reference_specs_cached(resolved_path: str) -> ReferenceSpecs:
+    """Load and parse reference YAML specs from a resolved filesystem path."""
+    yaml_path = Path(resolved_path)
     with yaml_path.open("r", encoding="utf-8") as handle:
         raw = yaml.safe_load(handle)
 
@@ -650,8 +644,6 @@ def load_reference_specs(path: str | Path | None = None) -> ReferenceSpecs:
     presets = {
         name: BenchmarkPreset(
             hd_n_steps=int(cfg["hd_n_steps"]),
-            hd_log10_h_min=float(cfg["hd_log10_h_min"]),
-            hd_log10_h_max=float(cfg["hd_log10_h_max"]),
             hd_patch_px=int(cfg["hd_patch_px"]),
             hd_samples_per_pixel=int(cfg["hd_samples_per_pixel"]),
             rms_aperture_diameter_um=float(cfg["rms_aperture_diameter_um"]),
@@ -742,3 +734,11 @@ def load_reference_specs(path: str | Path | None = None) -> ReferenceSpecs:
         gate_thresholds=gate_thresholds,
         cross_stock_gates=cross_stock_gates,
     )
+
+
+def load_reference_specs(path: str | Path | None = None) -> ReferenceSpecs:
+    """Load and cache declarative Fujifilm datasheet targets, probes, and presets from YAML."""
+    yaml_path = (
+        Path(path) if path is not None else default_benchmarks_dir() / "reference_specs.yaml"
+    )
+    return _load_reference_specs_cached(str(yaml_path.resolve()))

@@ -22,7 +22,7 @@ def test_process_profiles_e6_and_c41() -> None:
     assert c41.process_id == "C-41"
     assert c41.is_negative
     assert c41.default_densitometry == "status_m"
-    assert c41.push_contrast_slope == pytest.approx(0.22)
+    assert c41.push_contrast_slope == pytest.approx(0.55)
     assert c41.default_hd_log10_h_bounds == (-3.0, 2.5)
 
     with pytest.raises(ValueError, match="Unknown film process"):

@@ -302,8 +302,8 @@ def test_tabulated_neutral_coupler_balancing_and_provia_vs_velvia_separation() -
 
     # Measured Fujifilm AF3-0221E2 vs AF3-036E physical spectral separation:
     # 1. Velvia 50 has lower R*G cross-overlap and a deeper 580-610 nm green-red spectral notch
-    p_sens = p_tables.sensitivity_curves_rgb.astype(np.float64)
-    v_sens = v_tables.sensitivity_curves_rgb.astype(np.float64)
+    p_sens = p_tables.sensitivity_curves[:3].astype(np.float64)
+    v_sens = v_tables.sensitivity_curves[:3].astype(np.float64)
     p_gr_overlap = float(np.sum(p_sens[0] * p_sens[1]))
     v_gr_overlap = float(np.sum(v_sens[0] * v_sens[1]))
     assert v_gr_overlap < 0.70 * p_gr_overlap

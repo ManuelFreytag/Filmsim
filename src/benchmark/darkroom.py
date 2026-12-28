@@ -36,11 +36,6 @@ from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 from src.pipeline import FilmPipeline
 from src.utils.export import linear_to_srgb
 
-_DEFAULT_SPECS = load_reference_specs()
-DARKROOM_PUSH_STOPS: tuple[float, ...] = _DEFAULT_SPECS.darkroom_matrix.push_stops
-DARKROOM_AGITATION_MODES: tuple[AgitationMode, ...] = _DEFAULT_SPECS.darkroom_matrix.agitation_modes
-DARKROOM_READOUT_MODES: tuple[ReadoutMode, ...] = _DEFAULT_SPECS.darkroom_matrix.readout_modes
-
 
 def measure_darkroom_matrix(
     stock_name_or_path: str | Path,

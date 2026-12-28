@@ -44,7 +44,7 @@ class SpectralTables:
     """Pre-integrated 36-band Stage 1 spectral sensitization 2D `tc` LUT for GPU execution."""
 
     wavelengths_nm: np.ndarray
-    sensitivity_curves_rgb: np.ndarray
+    sensitivity_curves: np.ndarray
     actinic_lut_2d: np.ndarray
     spline_coeffs_mx: mx.array
     rec2020_to_xyz_mx: mx.array
@@ -55,7 +55,6 @@ class SpectralTables:
     lut_sha256: str = ""
     n_channels: int = 3
     daylight_vs_native_gain: tuple[float, ...] = (1.0, 1.0, 1.0)
-    sensitivity_curves: np.ndarray | None = None
 
     def rgb_to_xyz_scene(self, color_space: InputColorSpace | None = None) -> np.ndarray:
         """Return the 3x3 linear RGB -> XYZ matrix adapted to the LUT's scene illuminant."""
@@ -178,7 +177,6 @@ def build_spectral_tables(
     sens_layers = np.stack(
         [build_sensitivity_curve(band, wavelengths) for band in stock.sensing_layers], axis=0
     )
-    sens_rgb = sens_layers[:3]
     n_channels = int(sens_layers.shape[0])
 
     loaded = load_spectral_lut(upsampler)
@@ -201,7 +199,7 @@ def build_spectral_tables(
 
     return SpectralTables(
         wavelengths_nm=wavelengths.astype(np.float32),
-        sensitivity_curves_rgb=sens_rgb.astype(np.float32),
+        sensitivity_curves=sens_layers.astype(np.float32),
         actinic_lut_2d=act_2d_f32,
         spline_coeffs_mx=spline_coeffs_mx,
         rec2020_to_xyz_mx=rec2020_to_xyz_mx,
@@ -212,7 +210,6 @@ def build_spectral_tables(
         lut_sha256=lut_sha256,
         n_channels=n_channels,
         daylight_vs_native_gain=daylight_gain,
-        sensitivity_curves=sens_layers.astype(np.float32),
     )
 
 

@@ -52,9 +52,7 @@ def _make_c41_crystal_stock(
 
     cryst = replace(
         base.crystals,
-        midgray_density_target=sum(midgray_rgb) / 3.0,
         midgray_density_target_rgb=midgray_rgb,
-        sublayers=sub_std,
         sublayers_rgb=sublayers_rgb,
     )
     return replace(
@@ -63,7 +61,6 @@ def _make_c41_crystal_stock(
         name="Synthetic C-41 Crystal Test",
         process="C-41",
         d_min_spectrum=d_min,
-        d_max_target=sum(d_max_rgb) / 3.0,
         d_max_rgb=d_max_rgb,
         crystals=cryst,
     )

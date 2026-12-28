@@ -66,9 +66,7 @@ def _make_synthetic_c41_stock_with_mask() -> FilmStock:
     )
     cryst = replace(
         base.crystals,
-        midgray_density_target=0.65,
         midgray_density_target_rgb=(0.65, 0.65, 0.65),
-        sublayers=sub,
         sublayers_rgb=(sub, sub, sub),
     )
     d_max_rgb = (2.10, 2.45, 2.75)
@@ -79,7 +77,6 @@ def _make_synthetic_c41_stock_with_mask() -> FilmStock:
         process="C-41",
         d_min_wavelengths_nm=wl,
         d_min_spectrum=d_min,
-        d_max_target=sum(d_max_rgb) / 3.0,
         d_max_rgb=d_max_rgb,
         colored_coupler_mask=mask_spec,
         crystals=cryst,

@@ -84,16 +84,6 @@ def load_readout_config(path: Path | None = None) -> ReadoutConfig:
     )
 
 
-def default_densitometry_for_process(process: str) -> DensitometryMode:
-    """Select the standard ISO 5-3 densitometry response for a photographic film process."""
-    normalized = process.strip().upper().replace("-", "")
-    if normalized == "C41":
-        return "status_m"
-    if normalized in ("BW", "B&W", "MONOCHROME"):
-        return "visual"
-    return "status_a"
-
-
 def get_status_filter_weights(status: DensitometryMode | str) -> np.ndarray:
     """Return normalized `(3, 36)` ISO 5-3 Status A or Status M filter weights across 380-730 nm."""
     mode = validate_densitometry_mode(status)

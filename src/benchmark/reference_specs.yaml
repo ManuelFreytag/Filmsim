@@ -213,11 +213,6 @@ gate_thresholds:
   darkroom_push1_speed_tol_ev: 0.30
   darkroom_agitation_midgray_tol_od: 0.02
   darkroom_scanner_chroma_lift_min: 0.10
-  cross_stock_velvia_chroma_delta_min: 0.06
-  cross_stock_velvia_gamma_delta_min: 0.20
-  cross_stock_velvia50_dmax_delta_min: 0.15
-  cross_stock_velvia100_dmax_delta_min: 0.05
-  cross_stock_velvia100_rms_abs_delta_max: 1.25
   fourth_layer_neutral_inh_max: 1.0e-3
   fourth_layer_cyan_red_inh_delta_min: 0.015
   darkroom_scan_ev_cancel_tol_srgb: 0.06
@@ -228,8 +223,6 @@ gate_thresholds:
 presets:
   full:
     hd_n_steps: 41
-    hd_log10_h_min: -3.0
-    hd_log10_h_max: 1.5
     hd_patch_px: 48
     hd_samples_per_pixel: 8
     rms_aperture_diameter_um: 48.0
@@ -248,8 +241,6 @@ presets:
     color_samples_per_pixel: 12
   fast:
     hd_n_steps: 41
-    hd_log10_h_min: -3.0
-    hd_log10_h_max: 1.5
     hd_patch_px: 32
     hd_samples_per_pixel: 4
     rms_aperture_diameter_um: 48.0

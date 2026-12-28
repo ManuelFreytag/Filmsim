@@ -155,7 +155,7 @@ crystals:
     blue:  { crystals_per_cell: 21, mean_radius_um: 0.185, lognormal_sigma: 0.18 }
 
 # Viewing table (raw orange negative under D55) & calibrated Frontier/Noritsu C-41 scanner
-lightbox:
+viewing:
   illuminant: "D55"
   viewing_flare: 0.0020
 

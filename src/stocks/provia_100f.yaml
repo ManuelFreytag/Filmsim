@@ -120,7 +120,7 @@ crystals:
     blue:  { crystals_per_cell: 14, mean_radius_um: 0.28, lognormal_sigma: 0.24 }
 
 # Direct-positive lightbox / slide scanner readout
-lightbox:
+viewing:
   illuminant: "D55"
   viewing_flare: 0.0020                # 0.20% optical viewing flare lifts Dmax naturally
 

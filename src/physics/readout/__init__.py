@@ -8,7 +8,6 @@ from src.physics.readout.densitometry import (
     build_d_min_spectrum,
     build_dye_curve,
     build_spectral_densitometer,
-    default_densitometry_for_process,
     get_status_filter_weights,
     load_readout_config,
 )
@@ -42,7 +41,6 @@ __all__ = [
     "build_dye_curve",
     "build_readout_tables",
     "build_spectral_densitometer",
-    "default_densitometry_for_process",
     "evaluate_readout",
     "gamut_map_linear_rgb",
     "get_status_filter_weights",

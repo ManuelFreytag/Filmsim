@@ -417,7 +417,7 @@ def test_e6_darkroom_controls_cli_validation_and_yaml_cleanup() -> None:
     stocks_dir = default_stocks_dir()
     for stock_key in ("provia_100f", "velvia_100", "velvia_50"):
         raw = yaml.safe_load((stocks_dir / f"{stock_key}.yaml").read_text(encoding="utf-8"))
-        assert "display_gamma_adaptation" not in raw.get("lightbox", {})
+        assert "display_gamma_adaptation" not in raw.get("viewing", {})
 
 
 # Exact 10%-to-90% transition width of a unit-sigma Gaussian CDF: 2 * Phi^-1(0.90)

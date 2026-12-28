@@ -14,6 +14,7 @@ from src.benchmark.specs import (
     StockBenchmarkReport,
     load_reference_specs,
 )
+from src.utils.stocks import get_process_profile
 
 _DENSITOMETRY_GATE_LABELS: dict[str, str] = {
     "status_a": "Status A Mean D_max",
@@ -126,8 +127,7 @@ def _stock_gates(
     dmax_gate_name = _DENSITOMETRY_GATE_LABELS.get(
         report.hd.densitometry_mode, "Status A Mean D_max"
     )
-    is_c41 = report.process.strip().upper().replace("-", "") == "C41"
-    gamma_gate_name = "Average Gradient (C-41)" if is_c41 else "Mid-Scale Gamma"
+    gamma_gate_name = get_process_profile(report.process).gamma_label
     if ref is not None and nominal_push:
         d_max_tol = thresholds.d_max_tol_od
         gamma_lo = ref.gamma_low - thresholds.gamma_tol
@@ -474,11 +474,11 @@ def _darkroom_gates(
             )
         )
 
-    readout_by_mode = {pt.readout_mode: pt for pt in darkroom.readout_points}
-    is_c41 = darkroom.process.strip().upper().replace("-", "") == "C41"
+    readout_by_mode = {point.readout_mode: point for point in darkroom.readout_points}
+    is_negative = get_process_profile(darkroom.process).is_negative
     if {"scanner", "lightbox"} <= set(readout_by_mode):
         scanner, lightbox = readout_by_mode["scanner"], readout_by_mode["lightbox"]
-        if is_c41:
+        if is_negative:
             lb_r, lb_g, lb_b = lightbox.midgray_srgb
             rb_delta = lb_r - lb_b
             orange_ok = (
