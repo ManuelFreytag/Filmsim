@@ -1,6 +1,6 @@
 ![Filmsim banner](./docs/banner.jpg)
 
-A physics-based analog film simulator, local desktop Proof of Concept inspired by [AaronFilm](https://www.aanalog.co/products/#aaronfilm), [Spektrafilm](https://github.com/andreavolpato/spektrafilm), [Filmulator](https://github.com/CarVac/filmulator-gui), and Newson et al. (2017). Instead of tone curves and digital grain overlays, `filmsim` simulates **16–23 billion procedural silver-halide ($\text{AgBrI}$) microcrystals** per 35mm frame.
+A physics-based analog film simulator, local desktop Proof of Concept inspired by [AaronFilm](https://www.aanalog.co/products/#aaronfilm), [Spektrafilm](https://github.com/andreavolpato/spektrafilm), [Filmulator](https://github.com/CarVac/filmulator-gui), and Newson et al. (2017). Instead of tone curves and digital grain overlays, `filmsim` simulates **billions of procedural silver-halide ($\text{AgBrI}$) microcrystals** per 35mm frame across **E-6 slide** and **C-41 color negative** emulsions.
 
 The goal of this is repo is to be a realistic simulation which recreates the physical process of analog photography. It should create a digital picture which is faithful to the characteristics, traits and feel of the original filmstock. However, ultimately a creative tool and it still takes many assumptions.
 
@@ -10,7 +10,7 @@ I do this for fun and will focus on Apple Silicon GPUs (**Apple MLX + inline JIT
 
 ## How a Photo Moves Through the Virtual Darkroom
 
-Each frame goes through the same physical journey as a real E-6 slide film (orchestrated in [`src/pipeline.py`](./src/pipeline.py), CLI entrypoint [`src/cli.py`](./src/cli.py)):
+Each frame goes through the same physical journey as real analog film (E-6 reversal or C-41 negative, orchestrated in [`src/pipeline.py`](./src/pipeline.py), CLI entrypoint [`src/cli.py`](./src/cli.py)):
 
 1. **Turning digital pixels back into real light** ([`raw_loader.py`](./src/utils/raw_loader.py), [`spectral.py`](./src/physics/spectral.py))  
    Your linear RAW image is mapped onto a real physical frame size (e.g., 36 × 24 mm for 35mm). Each RGB pixel is upsampled back into a smooth spectrum of wavelengths so `filmsim` can measure how much light actually hits the film's red-, green-, and blue-sensitive layers—capturing how film "sees" color differently from a digital sensor.
@@ -24,12 +24,12 @@ Each frame goes through the same physical journey as a real E-6 slide film (orch
 4. **Billions of crystals turning into CMY dye clouds** ([`crystals.py`](./src/physics/crystals.py))  
    `filmsim` procedurally simulates billions of microscopic silver-halide crystals across the frame, each with its own size and sensitivity. Because slide film is a reversal process, the *unexposed* crystals become overlapping **Cyan, Magenta, and Yellow dye clouds**. Tone curve, sharpness, and organic format-dependent grain all come directly from this step—and you can zoom in with `--microscope` to inspect individual sub-micron dye clouds.
 
-5. **Scanning or viewing the slide** ([`lightbox.py`](./src/physics/lightbox.py), [`export.py`](./src/utils/export.py))  
-   Finally, a narrowband RGB film scanner (`--readout scanner`, default) or standardized **D55 daylight lightbox** (`--readout lightbox`) reads the stacked CMY dye clouds using the physical Beer-Lambert law (including real dye side-absorptions), converting the finished transparency into an ICC-profiled JPEG (or optional 16-bit TIFF via `--export`).
+5. **Scanning or viewing the film** ([`readout/`](./src/physics/readout/), [`export.py`](./src/utils/export.py))  
+   Finally, a narrowband RGB film scanner (`--readout scanner`, default — inverting C-41's colored-coupler orange mask with Frontier/Noritsu-style tone and `--scan-ev` printer-light control) or standardized **D55 daylight lightbox** (`--readout lightbox`) reads the stacked CMY dye clouds using the physical Beer-Lambert law, converting the finished image into an ICC-profiled JPEG (or optional 16-bit TIFF via `--export`).
 
 ## Included Film Stocks
 
-Currently includes three datasheet-calibrated **E-6 Color Reversal (slide)** emulsions for direct comparison against **Fujifilm X-S20** in-camera Film Simulations:
+Currently includes three datasheet-calibrated **E-6 Color Reversal (slide)** emulsions and one **C-41 Color Negative** emulsion for direct comparison against **Fujifilm X-S20** in-camera Film Simulations:
 
 ### `provia_100f` — Fujichrome Provia 100F (`RDP III`, ISO 100, RMS 8, $D_{\max} = 3.35$)
 Best all-rounder for everyday photography, travel, street scenes, architecture, and portraits where accurate, believable color matters. Its balanced neutral-to-crisp palette keeps skin tones natural and highlights clean, while still delivering classic slide-film depth, ultra-fine grain, and rich blacks. It handles bright daylight, overcast skies, and mixed contrast more forgivingly than Velvia, giving you noticeably more breathing room in highlights and shadows. Reach for Provia when you want a refined, true-to-life look that elevates a scene without overpowering it.
@@ -39,6 +39,9 @@ Built for dramatic landscapes, nature, autumn foliage, sunrises, sunsets, and bo
 
 ### `velvia_100` — Fujichrome Velvia 100 (`RVP 100`, ISO 100, RMS 8, $D_{\max} = 3.63$)
 Combines Velvia's ultra-high saturation and steep slide contrast with a full stop of extra speed (ISO 100) and Provia 100F-class micro-fine grain (RMS 8). Built around Fujifilm's newer X/V/S dye couplers and Color-Extension Layer (`AF3-202E`), it delivers deep, clean reds, vivid skies and foliage with slightly cooler, cleaner color separation than Velvia 50, and pronounced Mackie-line edge bite. Great for landscapes, travel, and graphic scenes where you want bold slide punch without Velvia 50's warmer yellow-green bias or coarser grain.
+
+### `pro_400h` — Fujicolor Pro 400H (`PRO 400H`, C-41, ISO 400, RMS 4)
+Daylight-balanced professional C-41 color negative film featuring Fujifilm's 4th cyan-sensitive DIR layer, monodisperse Fine-Sigma tabular grain (ISO 10508 RMS 4), colored-coupler orange mask, wide overexposure latitude, open shadows, and soft pastel portrait contrast. Overexpose by `+1` to `+2 EV` and pull back with `--scan-ev -1` / `--scan-ev -2` for classic airy high-key skin tones and silky highlight roll-off.
 
 ## Install & Upgrade
 
@@ -140,7 +143,10 @@ uv run filmsim develop samples/hero.RAF --stock velvia_50 --format 645 --color-s
 # 8. Inspect individual CMY dye clouds at a specific spot in your photo (normalized x,y in 0..1; implies --microscope)
 uv run filmsim develop samples/DSCF0001.RAF --stock provia_100f --microscope-xy 0.5,0.4
 
-# 9. Fast O(1) Campbell grain engine for dense fine-grain stocks (e.g. pro_400h: ~2.5s vs. ~61s on 26 MP)
+# 9. Overexpose Pro 400H C-41 negative by +2 EV and pull back at scan time for airy highlights
+uv run filmsim develop samples/portrait.RAF --stock pro_400h --ev +2.0 --scan-ev -2.0
+
+# 10. Fast O(1) Campbell grain engine for rapid previews (~2.5s on 26 MP vs. ~25s exact)
 uv run filmsim develop samples/DSCF0001.RAF --stock pro_400h --grain-engine campbell
 ```
 
@@ -148,9 +154,10 @@ uv run filmsim develop samples/DSCF0001.RAF --stock pro_400h --grain-engine camp
 
 | Flag | Default | What it does for your photo |
 | :--- | :--- | :--- |
-| `--stock` | `provia_100f` | Stock to develop (`provia_100f`, `velvia_50`, `velvia_100`, comma-separated list, or `all`). |
+| `--stock` | `provia_100f` | Stock to develop (`provia_100f`, `velvia_50`, `velvia_100`, `pro_400h`, comma-separated list, or `all`). |
 | `--format` | `35mm` | Physical film gate size (`apsc`, `35mm`, `645`). Larger formats shrink crystal/grain size relative to the frame and increase perceived micro-detail. |
-| `--ev` | `0.0` | Exposure compensation in stops (e.g., `-0.3`, `+0.5`). Essential on slide film to protect highlights or open shadows. |
+| `--ev` | `0.0` | Exposure compensation in stops (e.g., `-0.3`, `+0.5`, `+2.0`). Essential on slide film to protect highlights or on C-41 to overexpose for open shadows. |
+| `--scan-ev` | `0.0` | C-41 virtual scanner printer-light density offset in stops (`-4.0` to `+4.0`). Pair `--ev +2.0 --scan-ev -2.0` to shift the negative up its H&D curve while restoring midtone brightness. Also supported on `filmsim benchmark` and `filmsim test-target`. |
 | `--push` | `0.0` | E-6 First-Developer push/pull in stops (`-1.0` to `+2.0`). Pushing (`+1`, `+2`) extends First-Dev time to lift effective speed and steepen slide contrast; pulling (`-1`) softens contrast. Also supported on `filmsim benchmark`. |
 | `--agitation` | `rotary` | E-6 First-Developer agitation regime: `rotary` (continuous lab agitation, subtle acutance), `intermittent` (hand-tank inversion), or `stand` (minimal replenishment for pronounced Mackie-line border micro-contrast with unchanged mid-gray). Also supported on `filmsim benchmark`. |
 | `--readout` | `scanner` | Stage 5 film readout model: `scanner` (narrowband RGB film scanner for deep blacks and clean whites) or `lightbox` (physical D55 viewing table). Also supported on `filmsim test-target` and `filmsim benchmark`. |

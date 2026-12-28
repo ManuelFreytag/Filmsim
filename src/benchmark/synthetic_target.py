@@ -27,9 +27,6 @@ from src.utils.export import (
 )
 from src.utils.raw_loader import load_linear_scene
 
-# Canonical 24 classic Macbeth ColorChecker patches loaded from reference_specs.yaml
-COLORCHECKER_24_LINEAR_SRGB = load_reference_specs().colorchecker_24_linear_srgb
-
 
 def generate_synthetic_test_target(width: int = 1800, height: int = 1200) -> np.ndarray:
     """Build a linear float32 scene (`0.18` = middle gray, speculars up to `6.0`) for verification.
@@ -106,9 +103,10 @@ def generate_synthetic_test_target(width: int = 1800, height: int = 1200) -> np.
     pad_y = max(3, int(cell_h * 0.08))
     pad_x = max(3, int(cell_w * 0.06))
 
+    colorchecker_rgb = load_reference_specs().colorchecker_24_linear_srgb
     for r in range(rows):
         for c in range(cols):
-            patch_rgb = COLORCHECKER_24_LINEAR_SRGB[r * cols + c]
+            patch_rgb = colorchecker_rgb[r * cols + c]
             y0 = y_cc_start + r * cell_h + pad_y
             y1 = y_cc_start + (r + 1) * cell_h - pad_y
             x0 = margin_x + c * cell_w + pad_x
@@ -202,6 +200,7 @@ def run_synthetic_target_benchmark(
     seed: int = 20261215,
     upsampler: str | Path = DEFAULT_SPECTRAL_UPSAMPLER,
     readout_mode: ReadoutMode = DEFAULT_READOUT_MODE,
+    scan_ev: float = 0.0,
     export_format: ExportFormat = DEFAULT_EXPORT_FORMAT,
 ) -> tuple[Path, list[SyntheticTargetStockResult]]:
     """Generate the 14-stop HDR synthetic test target, develop each stock, and save triptychs.
@@ -226,6 +225,7 @@ def run_synthetic_target_benchmark(
         seed=seed,
         render_microscope=False,
         readout_mode=resolved_readout,
+        scan_ev=scan_ev,
     )
 
     results: list[SyntheticTargetStockResult] = []
@@ -280,6 +280,7 @@ def run_synthetic_target_benchmark(
                 microscope_pitch_um=0.12,
                 seed=seed,
                 readout_mode=resolved_readout,
+                scan_ev=scan_ev,
             )
             micro_panels.append(panel)
 

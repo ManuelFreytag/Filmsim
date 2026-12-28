@@ -83,7 +83,7 @@ def _signed_hue_diff_deg(lab_ref: np.ndarray, lab_test: np.ndarray) -> float:
 def _develop_actinic_patches(
     actinic_patches: np.ndarray,
     stock: FilmStock,
-    lightbox_tables: ReadoutTables,
+    readout_tables: ReadoutTables,
     calibrated: CalibratedCrystalParams,
     *,
     patch_px: int,
@@ -92,8 +92,9 @@ def _develop_actinic_patches(
     origin_um: float,
     push_stops: float,
     agitation: AgitationMode,
+    scan_ev: float = 0.0,
 ) -> np.ndarray:
-    """Develop a list of `(N, 3)` actinic exposure patches through Stages 3-5 into linear sRGB."""
+    """Develop a list of `(N, 3|4)` actinic exposure patches through Stages 3-5 into linear sRGB."""
     n_patches = actinic_patches.shape[0]
     cmy_mx = develop_uniform_patch_strip(
         actinic_patches,
@@ -107,7 +108,7 @@ def _develop_actinic_patches(
         push_stops=push_stops,
         agitation=agitation,
     )
-    unclipped_mx = apply_cmy_spectral_lut(cmy_mx, lightbox_tables)
+    unclipped_mx = apply_cmy_spectral_lut(cmy_mx, readout_tables, scan_ev=scan_ev)
     lin_disp_mx = gamut_map_linear_rgb(unclipped_mx, color_space="srgb")
     lin_disp = np.array(lin_disp_mx, dtype=np.float32, copy=True)
     del cmy_mx, unclipped_mx, lin_disp_mx
@@ -294,11 +295,7 @@ def measure_spectral_upsampling_ground_truth(
     cmfs_36, taking_spd, d65_spd = _cie_cmfs_and_illuminant(stock.taking_illuminant)
     obs_d65 = (d65_spd[:, None] * cmfs_36) / float(np.sum(d65_spd * cmfs_36[:, 1]))
 
-    sens_raw = (
-        tables.sensitivity_curves
-        if tables.sensitivity_curves is not None
-        else tables.sensitivity_curves_rgb
-    ).astype(np.float64)
+    sens_raw = tables.sensitivity_curves.astype(np.float64)
     sens_taking = sens_raw * taking_spd[None, :]
     sens_taking_norm = sens_taking / np.sum(sens_taking, axis=1, keepdims=True)
 
@@ -418,7 +415,7 @@ def _max_polyline_bend_deg(
 def measure_planckian_sweep(
     stock: FilmStock,
     tables: SpectralTables,
-    lightbox_tables: ReadoutTables,
+    readout_tables: ReadoutTables,
     calibrated: CalibratedCrystalParams,
     *,
     temperatures_k: tuple[float, ...] | None = None,
@@ -428,6 +425,7 @@ def measure_planckian_sweep(
     seed: int = 20261215,
     push_stops: float = 0.0,
     agitation: AgitationMode = "rotary",
+    scan_ev: float = 0.0,
 ) -> PlanckianSweepAuditResult:
     """Sweep blackbody illuminants (2700 K–12000 K) anchored to 5500 K daylight balance.
 
@@ -447,11 +445,7 @@ def measure_planckian_sweep(
     white_ref_xyz = bb_ref @ cmfs_norm
     cat_ref_to_d65 = bradford_cat_matrix(white_ref_xyz, D65_WHITE_XYZ)
 
-    sens_raw = (
-        tables.sensitivity_curves
-        if tables.sensitivity_curves is not None
-        else tables.sensitivity_curves_rgb
-    ).astype(np.float64)
+    sens_raw = tables.sensitivity_curves.astype(np.float64)
     ref_actinic = bb_ref @ sens_raw.T
 
     n_temps = len(active_temperatures_k)
@@ -477,7 +471,7 @@ def measure_planckian_sweep(
     lin_direct = _develop_actinic_patches(
         e_direct,
         stock,
-        lightbox_tables,
+        readout_tables,
         calibrated,
         patch_px=patch_px,
         samples_per_pixel=samples_per_pixel,
@@ -485,11 +479,12 @@ def measure_planckian_sweep(
         origin_um=8500.0,
         push_stops=push_stops,
         agitation=agitation,
+        scan_ev=scan_ev,
     )
     lin_lut = _develop_actinic_patches(
         e_lut,
         stock,
-        lightbox_tables,
+        readout_tables,
         calibrated,
         patch_px=patch_px,
         samples_per_pixel=samples_per_pixel,
@@ -497,6 +492,7 @@ def measure_planckian_sweep(
         origin_um=8500.0,
         push_stops=push_stops,
         agitation=agitation,
+        scan_ev=scan_ev,
     )
 
     srgb_direct = linear_to_srgb(lin_direct.astype(np.float32))
@@ -601,6 +597,7 @@ def measure_fourth_layer_dir_audit(
     seed: int = 20261215,
     push_stops: float = 0.0,
     agitation: AgitationMode = "rotary",
+    scan_ev: float = 0.0,
 ) -> FourthLayerDIRAuditResult | None:
     """Verify 4th cyan-layer DIR chemistry: neutral invariance and cyan Red/Green inhibition."""
     if not stock.has_fourth_layer:
@@ -648,6 +645,7 @@ def measure_fourth_layer_dir_audit(
         origin_um=9200.0,
         push_stops=push_stops,
         agitation=agitation,
+        scan_ev=scan_ev,
     )
     lin_off = _develop_actinic_patches(
         actinic,
@@ -660,6 +658,7 @@ def measure_fourth_layer_dir_audit(
         origin_um=9200.0,
         push_stops=push_stops,
         agitation=agitation,
+        scan_ev=scan_ev,
     )
     srgb_on = linear_to_srgb(lin_on.astype(np.float32))
     srgb_off = linear_to_srgb(lin_off.astype(np.float32))
@@ -680,7 +679,7 @@ def measure_fourth_layer_dir_audit(
 def measure_colorimetry_audit(
     stock: FilmStock,
     tables: SpectralTables,
-    lightbox_tables: ReadoutTables,
+    readout_tables: ReadoutTables,
     calibrated: CalibratedCrystalParams,
     *,
     specs: ReferenceSpecs | None = None,
@@ -689,6 +688,7 @@ def measure_colorimetry_audit(
     seed: int = 20261215,
     push_stops: float = 0.0,
     agitation: AgitationMode = "rotary",
+    scan_ev: float = 0.0,
 ) -> ColorimetryAuditResult:
     """Audit neutral-axis achromaticity, 24-patch ColorChecker response, and gamut clipping.
 
@@ -739,7 +739,7 @@ def measure_colorimetry_audit(
         push_stops=push_stops,
         agitation=agitation,
     )
-    unclipped_disp_mx = apply_cmy_spectral_lut(cmy_mx, lightbox_tables)
+    unclipped_disp_mx = apply_cmy_spectral_lut(cmy_mx, readout_tables, scan_ev=scan_ev)
     lin_disp_mx = gamut_map_linear_rgb(unclipped_disp_mx, color_space="srgb")
     cmy_strip = np.array(cmy_mx, dtype=np.float32, copy=True)
     unclipped_disp_strip = np.array(unclipped_disp_mx, dtype=np.float32, copy=True)
@@ -806,7 +806,7 @@ def measure_colorimetry_audit(
                     float(mean_lin_disp[2]),
                 ),
                 output_srgb_encoded=(float(mean_srgb[0]), float(mean_srgb[1]), float(mean_srgb[2])),
-                unclipped_slide_linear_srgb=(
+                unclipped_linear_srgb=(
                     float(mean_unclipped[0]),
                     float(mean_unclipped[1]),
                     float(mean_unclipped[2]),
@@ -838,7 +838,7 @@ def measure_colorimetry_audit(
     spectral_upsampling = measure_spectral_upsampling_ground_truth(
         stock,
         tables,
-        lightbox_tables,
+        readout_tables,
         calibrated,
         specs=ref_specs,
         patch_px=min(patch_px, 32),
@@ -850,25 +850,27 @@ def measure_colorimetry_audit(
     planckian_sweep = measure_planckian_sweep(
         stock,
         tables,
-        lightbox_tables,
+        readout_tables,
         calibrated,
         patch_px=min(patch_px, 32),
         samples_per_pixel=min(samples_per_pixel, 8),
         seed=seed,
         push_stops=push_stops,
         agitation=agitation,
+        scan_ev=scan_ev,
     )
-    dye_space_check = measure_dye_space_it8_check(stock, lightbox_tables)
+    dye_space_check = measure_dye_space_it8_check(stock, readout_tables)
     fourth_layer_dir = measure_fourth_layer_dir_audit(
         stock,
         tables,
-        lightbox_tables,
+        readout_tables,
         calibrated,
         patch_px=min(patch_px, 32),
         samples_per_pixel=min(samples_per_pixel, 8),
         seed=seed,
         push_stops=push_stops,
         agitation=agitation,
+        scan_ev=scan_ev,
     )
 
     if stock.neutral_axis_mode == "midgray_anchored":

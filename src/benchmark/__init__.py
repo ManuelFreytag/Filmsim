@@ -22,12 +22,7 @@ from src.benchmark.colorimetry import (
     measure_planckian_sweep,
     measure_spectral_upsampling_ground_truth,
 )
-from src.benchmark.darkroom import (
-    DARKROOM_AGITATION_MODES,
-    DARKROOM_PUSH_STOPS,
-    DARKROOM_READOUT_MODES,
-    measure_darkroom_matrix,
-)
+from src.benchmark.darkroom import measure_darkroom_matrix
 from src.benchmark.gates import evaluate_benchmark_gates
 from src.benchmark.it8 import (
     default_it8_cache_dir,
@@ -87,7 +82,6 @@ from src.benchmark.specs import (
     load_reference_specs,
 )
 from src.benchmark.synthetic_target import (
-    COLORCHECKER_24_LINEAR_SRGB,
     SyntheticTargetStockResult,
     SyntheticTargetZoneMeasurement,
     generate_synthetic_test_target,
@@ -114,6 +108,7 @@ def benchmark_stock(
     agitation: AgitationMode = "rotary",
     upsampler: str | Path = DEFAULT_SPECTRAL_UPSAMPLER,
     readout_mode: ReadoutMode = DEFAULT_READOUT_MODE,
+    scan_ev: float = 0.0,
 ) -> StockBenchmarkReport:
     """Run the full quantitative datasheet benchmark suite for a single film stock."""
     start_time = time.perf_counter()
@@ -123,13 +118,13 @@ def benchmark_stock(
     pipeline = FilmPipeline.from_stock(stock_name_or_path, upsampler=upsampler)
     stock = pipeline.stock
     tables = pipeline.spectral_tables
-    lightbox_tables = pipeline.get_readout_tables(resolved_readout)
+    readout_tables = pipeline.get_readout_tables(resolved_readout)
     calibrated = pipeline.calibrated_crystals
 
     hd = measure_hd_curve(
         stock,
         tables,
-        lightbox_tables,
+        readout_tables,
         calibrated,
         n_steps=preset.hd_n_steps,
         log10_h_min=None,
@@ -142,7 +137,7 @@ def benchmark_stock(
     )
     granularity = measure_iso10508_granularity(
         stock,
-        lightbox_tables,
+        readout_tables,
         calibrated,
         exposure_at_net_d1=hd.exposure_at_net_d1,
         sample_pitch_um=preset.rms_sample_pitch_um,
@@ -159,7 +154,7 @@ def benchmark_stock(
     mtf = measure_slanted_edge_mtf(
         stock,
         tables,
-        lightbox_tables,
+        readout_tables,
         calibrated,
         hd=hd,
         pixel_pitch_um=preset.mtf_pixel_pitch_um,
@@ -175,7 +170,7 @@ def benchmark_stock(
     halation = measure_halation_profile(
         stock,
         tables,
-        lightbox_tables,
+        readout_tables,
         calibrated,
         samples_per_pixel=preset.color_samples_per_pixel,
         seed=seed,
@@ -185,7 +180,7 @@ def benchmark_stock(
     spatial_chemistry = measure_spatial_chemistry_boundary(
         stock,
         tables,
-        lightbox_tables,
+        readout_tables,
         calibrated,
         samples_per_pixel=preset.color_samples_per_pixel,
         seed=seed,
@@ -195,7 +190,7 @@ def benchmark_stock(
     colorimetry = measure_colorimetry_audit(
         stock,
         tables,
-        lightbox_tables,
+        readout_tables,
         calibrated,
         specs=ref_specs,
         patch_px=preset.color_patch_px,
@@ -203,6 +198,7 @@ def benchmark_stock(
         seed=seed,
         push_stops=push_stops,
         agitation=agitation,
+        scan_ev=scan_ev,
     )
 
     return StockBenchmarkReport(
@@ -270,6 +266,7 @@ def benchmark_stocks(
     agitation: AgitationMode = "rotary",
     upsampler: str | Path = DEFAULT_SPECTRAL_UPSAMPLER,
     readout_mode: ReadoutMode = DEFAULT_READOUT_MODE,
+    scan_ev: float = 0.0,
     include_darkroom_matrix: bool = False,
 ) -> BenchmarkSuiteReport:
     """Run the quantitative benchmark suite across one or more film stocks."""
@@ -285,6 +282,7 @@ def benchmark_stocks(
             agitation=agitation,
             upsampler=upsampler,
             readout_mode=resolved_readout,
+            scan_ev=scan_ev,
         )
         for name in stock_names
     )
@@ -320,6 +318,7 @@ def benchmark_stocks(
         push_stops=push_stops,
         agitation=agitation,
         readout_mode=resolved_readout,
+        scan_ev=scan_ev,
         cross_stock_separation=compute_cross_stock_separation(reports),
         darkroom_matrix=darkroom_results,
     )
@@ -327,10 +326,6 @@ def benchmark_stocks(
 
 
 __all__ = [
-    "COLORCHECKER_24_LINEAR_SRGB",
-    "DARKROOM_AGITATION_MODES",
-    "DARKROOM_PUSH_STOPS",
-    "DARKROOM_READOUT_MODES",
     "BenchmarkPreset",
     "BenchmarkSuiteReport",
     "ColorPatchAudit",

@@ -190,6 +190,8 @@ def _cmd_develop(args: argparse.Namespace) -> int:
                 retain_intermediates=False,
             )
             details = [args.format, args.color_space, f"wb={wb_mode}"]
+            if args.ev != 0.0:
+                details.append(f"ev={args.ev:+.1f}EV")
             if dr_label:
                 details.append(dr_label)
             if args.push != 0.0:
@@ -244,6 +246,7 @@ def _cmd_test_target(args: argparse.Namespace) -> int:
         samples_per_pixel=args.samples,
         upsampler=args.upsampler,
         readout_mode=args.readout,
+        scan_ev=args.scan_ev,
         export_format=args.export,
     )
     _print_synthetic_target_results(target_path, args.width, args.height, results)
@@ -323,6 +326,8 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
     ]
     if args.push != 0.0 or args.agitation != "rotary":
         header_parts.extend([f"push={args.push:+.1f}EV", f"agitation={args.agitation}"])
+    if args.scan_ev != 0.0:
+        header_parts.append(f"scan_ev={args.scan_ev:+.1f}EV")
     print(f"Running sensitometry benchmark ({', '.join(header_parts)}) on: {joined}")
     suite = benchmark_stocks(
         stock_keys,
@@ -332,6 +337,7 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
         agitation=args.agitation,
         upsampler=args.upsampler,
         readout_mode=args.readout,
+        scan_ev=args.scan_ev,
         include_darkroom_matrix=args.darkroom_matrix,
     )
     written = write_benchmark_artifacts(suite, output_dir=out_dir)
@@ -369,6 +375,7 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
             seed=args.seed,
             upsampler=args.upsampler,
             readout_mode=args.readout,
+            scan_ev=args.scan_ev,
         )
         _print_synthetic_target_results(target_path, width, height, target_results)
 
@@ -552,6 +559,15 @@ def build_parser() -> argparse.ArgumentParser:
         stock_help="Stock key or 'all' (default: all)",
         include_samples=True,
         include_export=True,
+    )
+    target_parser.add_argument(
+        "--scan-ev",
+        type=_parse_scan_ev,
+        default=0.0,
+        help=(
+            f"C-41 scanner printer-light density offset in stops "
+            f"[{MIN_SCAN_EV:+.1f}, {MAX_SCAN_EV:+.1f}] (default: 0.0)"
+        ),
     )
     target_parser.add_argument(
         "--width", type=_parse_positive_int, default=1800, help="Synthetic target width"

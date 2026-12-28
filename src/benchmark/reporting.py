@@ -17,6 +17,7 @@ from src.benchmark.specs import (
     ReferenceSpecs,
     load_reference_specs,
 )
+from src.utils.stocks import get_process_profile
 
 _TEMPLATES_DIR = Path(__file__).with_name("templates")
 _MD_TEMPLATE = Environment(
@@ -201,12 +202,14 @@ def render_hd_curves_svg(suite: BenchmarkSuiteReport) -> str:
             legend_items.append({"color": "#4b5563", "label": "Datasheet (dotted)", "dash": "2,3"})
             legend_w = 122
 
-        is_c41 = report.process.strip().upper().replace("-", "") == "C41"
-        if is_c41:
+        profile = get_process_profile(report.process)
+        mean_dmax_dens = sum(report.hd.d_max_cmy) / 3.0
+        if profile.is_negative:
             band_hi = map_y(max(report.hd.d_max_visual - 0.15, report.hd.d_min_visual + 0.30))
             band_lo = map_y(report.hd.d_min_visual + 0.15)
         else:
             band_hi, band_lo = map_y(2.5), map_y(0.3)
+        dens_label = _DENSITOMETRY_LABELS.get(report.hd.densitometry_mode, "Status A")
         panels.append(
             {
                 "ox": origin_x,
@@ -214,8 +217,9 @@ def render_hd_curves_svg(suite: BenchmarkSuiteReport) -> str:
                 "py0": py0,
                 "title": f"{report.stock_name} ({report.stock_code})",
                 "subtitle": (
-                    f"Dmin={report.hd.d_min_visual:.2f} | Dmax={report.hd.d_max_visual:.2f} "
-                    f"(target {report.d_max_target:.2f}) | gamma={report.hd.gamma_midscale:.2f} | "
+                    f"Dmin={report.hd.d_min_visual:.2f} | "
+                    f"Dmax({dens_label})={mean_dmax_dens:.2f} (target {report.d_max_target:.2f}) | "
+                    f"gamma={report.hd.gamma_midscale:.2f} | "
                     f"Lat={report.hd.exposure_latitude_stops:.2f} EV"
                 ),
                 "x_label": "Relative Exposure (log10 H, 0 = 18% gray)",

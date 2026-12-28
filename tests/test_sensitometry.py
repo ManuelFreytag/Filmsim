@@ -44,13 +44,12 @@ from src.physics.chemistry import AgitationMode, solve_developer_chemistry
 from src.physics.readout import (
     build_readout_tables,
     build_spectral_densitometer,
-    default_densitometry_for_process,
     get_status_filter_weights,
 )
 from src.physics.spectral import WAVELENGTHS_NM
 from src.pipeline import FilmPipeline
 from src.utils.export import get_icc_profile_bytes
-from src.utils.stocks import DyeSpaceReferenceSpec, load_stock
+from src.utils.stocks import DyeSpaceReferenceSpec, get_process_profile, load_stock
 
 
 def test_reference_specs_yaml_and_circular_aperture_invariants() -> None:
@@ -91,10 +90,8 @@ def test_iso53_spectral_densitometry_modes_and_invariants() -> None:
         )
         assert measured_peaks == expected_peaks_nm
 
-    assert default_densitometry_for_process("E-6") == "status_a"
-    assert default_densitometry_for_process("RA-4") == "status_a"
-    assert default_densitometry_for_process("C-41") == "status_m"
-    assert default_densitometry_for_process("B&W") == "visual"
+    assert get_process_profile("E-6").default_densitometry == "status_a"
+    assert get_process_profile("C-41").default_densitometry == "status_m"
 
     stock = load_stock("provia_100f")
     lb = build_readout_tables(stock, lut_size=8)
@@ -413,7 +410,7 @@ def test_colorimetry_audit_neutral_axis_and_velvia_chroma() -> None:
     v_by_name = {patch.name: patch for patch in v_col.patches}
     # In-gamut midgray patch must match unclipped vs display RGB without Jensen density bias
     np.testing.assert_allclose(
-        p_by_name["Neutral 5 (18%)"].unclipped_slide_linear_srgb,
+        p_by_name["Neutral 5 (18%)"].unclipped_linear_srgb,
         p_by_name["Neutral 5 (18%)"].output_linear_display_rgb,
         atol=1e-5,
     )
@@ -920,8 +917,8 @@ def test_report_metadata_and_dynamic_hd_svg_bounds() -> None:
         gamma_midscale_cmy=(1.8, 1.8, 1.8),
         gamma_max=2.1,
         exposure_latitude_stops=5.0,
-        log10_h_at_d03=1.2,
-        log10_h_at_d25=-2.4,
+        log10_h_latitude_low=1.2,
+        log10_h_latitude_high=-2.4,
         max_channel_mismatch_od=0.0,
         exposure_at_net_d1=0.15,
     )
@@ -1150,8 +1147,8 @@ def test_benchmark_gates_pass_fail_and_non_nominal_skip() -> None:
         gamma_midscale_cmy=(1.60, 1.60, 1.60),
         gamma_max=2.0,
         exposure_latitude_stops=4.8,
-        log10_h_at_d03=1.0,
-        log10_h_at_d25=-2.0,
+        log10_h_latitude_low=1.0,
+        log10_h_latitude_high=-2.0,
         max_channel_mismatch_od=0.10,
         exposure_at_net_d1=0.16,
     )
