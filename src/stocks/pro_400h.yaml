@@ -1,0 +1,179 @@
+name: "Fujicolor Pro 400H"
+code: "PRO 400H"
+datasheet_ref: "Fujifilm AF3-176E"
+process: "C-41"
+iso: 400
+rms_granularity: 4
+description: >-
+  Daylight-balanced professional C-41 color negative film featuring Fujifilm's
+  4th cyan-sensitive DIR color layer, Fine-Sigma tabular grain (RMS 4), orange
+  colored-coupler mask, soft pastel highlight roll-off, natural skin rendition,
+  and wide overexposure latitude.
+
+taking_illuminant: "D55"
+neutral_axis_mode: "full_ramp"
+
+# Spectral sensitivity curves (380-730 nm @ 10 nm, 36 bands)
+# Digitized directly from Fujifilm AF3-176E / 013AR0328A Section 18 (CN-16/C-41, Status M,
+# D_min + 1.0), including Fujifilm's 4th cyan-sensitive layer peaking around ~520 nm.
+spectral_sensitivity:
+  wavelengths_nm: [
+    380, 390, 400, 410, 420, 430, 440, 450, 460,
+    470, 480, 490, 500, 510, 520, 530, 540, 550,
+    560, 570, 580, 590, 600, 610, 620, 630, 640,
+    650, 660, 670, 680, 690, 700, 710, 720, 730
+  ]
+  blue:
+    log10_sensitivity: [
+      -0.100, 0.747, 1.852, 2.277, 2.347, 2.341, 2.318, 2.309, 2.383,
+      2.520, 2.146, 1.455, 0.944, 0.548, 0.200, -0.450, -1.100, -1.750,
+      -2.400, -3.050, -3.700, -4.350, -5.000, -5.650, -6.300, -6.950, -7.600,
+      -8.250, -8.900, -9.550, -10.200, -10.850, -11.500, -12.150, -12.800, -13.450
+    ]
+  green:
+    log10_sensitivity: [
+      -3.621, -3.071, -2.521, -1.971, -1.421, -0.871, -0.321, 0.229, 0.352,
+      0.510, 0.834, 1.270, 1.693, 1.907, 2.072, 2.212, 2.298, 2.347,
+      2.318, 2.065, 1.485, 0.642, -0.150, -0.800, -1.450, -2.100, -2.750,
+      -3.400, -4.050, -4.700, -5.350, -6.000, -6.650, -7.300, -7.950, -8.600
+    ]
+  red:
+    log10_sensitivity: [
+      -9.230, -8.680, -8.130, -7.580, -7.030, -6.480, -5.930, -5.380, -4.830,
+      -4.280, -3.730, -3.180, -2.630, -2.080, -1.530, -0.980, -0.430, 0.120,
+      0.402, 0.790, 1.261, 1.696, 1.981, 2.061, 2.046, 2.059, 1.958,
+      1.471, 0.795, 0.120, -0.530, -1.180, -1.830, -2.480, -3.130, -3.780
+    ]
+  cyan_4th:
+    log10_sensitivity: [
+      -4.400, -3.850, -3.300, -2.750, -2.200, -1.650, -1.100, -0.550, 0.000,
+      0.550, 0.984, 1.151, 1.294, 1.395, 1.423, 1.396, 1.279, 1.045,
+      0.680, 0.250, -0.400, -1.050, -1.700, -2.350, -3.000, -3.650, -4.300,
+      -4.950, -5.600, -6.250, -6.900, -7.550, -8.200, -8.850, -9.500, -10.150
+    ]
+
+# Spectral dye absorption profiles (380-730 nm @ 10 nm, 36 bands) after C-41/CN-16 CD-4
+# development, constrained to Fujifilm AF3-176E Section 20 unexposed D_min(lambda) and
+# mid-scale neutral spectral curves plus unreacted colored-coupler orange mask consumption.
+spectral_dyes:
+  wavelengths_nm: [
+    380, 390, 400, 410, 420, 430, 440, 450, 460,
+    470, 480, 490, 500, 510, 520, 530, 540, 550,
+    560, 570, 580, 590, 600, 610, 620, 630, 640,
+    650, 660, 670, 680, 690, 700, 710, 720, 730
+  ]
+  d_min_spectrum: [
+    1.261, 1.141, 1.049, 1.012, 0.969, 0.974, 0.968, 0.945, 0.919,
+    0.887, 0.853, 0.816, 0.786, 0.764, 0.742, 0.719, 0.694, 0.667,
+    0.651, 0.633, 0.553, 0.424, 0.306, 0.230, 0.211, 0.206, 0.206,
+    0.207, 0.202, 0.196, 0.190, 0.185, 0.177, 0.173, 0.170, 0.168
+  ]
+  d_max_rgb:
+    red: 1.863
+    green: 2.351
+    blue: 2.602
+  yellow:
+    optical_density: [
+      0.208, 0.321, 0.467, 0.636, 0.800, 0.931, 0.996, 1.000, 0.945,
+      0.840, 0.706, 0.562, 0.424, 0.305, 0.210, 0.139, 0.090, 0.058,
+      0.038, 0.027, 0.021, 0.017, 0.016, 0.015, 0.015, 0.015, 0.015,
+      0.015, 0.015, 0.015, 0.015, 0.015, 0.015, 0.015, 0.015, 0.015
+    ]
+  magenta:
+    optical_density: [
+      0.090, 0.114, 0.141, 0.166, 0.184, 0.194, 0.196, 0.195, 0.203,
+      0.233, 0.296, 0.399, 0.538, 0.697, 0.848, 0.957, 1.000, 0.976,
+      0.888, 0.747, 0.583, 0.422, 0.285, 0.181, 0.109, 0.064, 0.038,
+      0.025, 0.019, 0.016, 0.015, 0.015, 0.015, 0.015, 0.015, 0.015
+    ]
+  cyan:
+    optical_density: [
+      0.124, 0.140, 0.153, 0.162, 0.167, 0.167, 0.164, 0.160, 0.157,
+      0.155, 0.156, 0.160, 0.167, 0.175, 0.184, 0.193, 0.201, 0.209,
+      0.217, 0.228, 0.244, 0.268, 0.305, 0.358, 0.429, 0.517, 0.618,
+      0.725, 0.829, 0.918, 0.980, 1.000, 0.989, 0.942, 0.865, 0.764
+    ]
+  colored_coupler_mask:
+    cyan_coupler:
+      peak_density: 0.28
+      optical_density: [
+        0.044, 0.065, 0.094, 0.132, 0.180, 0.240, 0.312, 0.395, 0.486,
+        0.583, 0.681, 0.775, 0.860, 0.930, 0.980, 1.000, 0.994, 0.922,
+        0.790, 0.628, 0.461, 0.314, 0.198, 0.116, 0.063, 0.032, 0.015,
+        0.006, 0.003, 0.001, 0.000, 0.000, 0.000, 0.000, 0.000, 0.000
+      ]
+    magenta_coupler:
+      peak_density: 0.32
+      optical_density: [
+        0.388, 0.513, 0.648, 0.778, 0.889, 0.967, 1.000, 0.984, 0.916,
+        0.805, 0.668, 0.524, 0.387, 0.270, 0.178, 0.111, 0.065, 0.036,
+        0.019, 0.009, 0.004, 0.002, 0.001, 0.000, 0.000, 0.000, 0.000,
+        0.000, 0.000, 0.000, 0.000, 0.000, 0.000, 0.000, 0.000, 0.000
+      ]
+
+# Intra-emulsion optical scattering (MTF turbidity & C-41 AHU residual halation in um)
+# Physical AF3-176E Section 14 stack order: Blue -> Green -> 4th Cyan -> Red -> AHU -> Base.
+# Calibrated to AF3-176E Section 19 MTF50 (~54 cy/mm) and subtle AHU halation.
+optics:
+  mtf_sigma_um:
+    blue: 1.92
+    green: 2.78
+    cyan_4th: 3.40
+    red: 3.98
+  halation:
+    radius_um: [180.0, 115.0, 60.0, 140.0]
+    strength: [0.025, 0.008, 0.001, 0.012]
+
+# C-41 / CN-16 2D developer reaction-diffusion & 4-layer DIR inhibition
+chemistry:
+  diffusion_steps: 36
+  developer_diffusion_um: 82.0
+  exhaustion_strength: 0.42
+  agitation_rate: 0.35
+  push_contrast_slope: 0.22
+  inter_image_matrix:
+    # [from_R, from_G, from_B] inhibiting target row [R, G, B]
+    - [0.00, 0.68, 0.18]
+    - [0.24, 0.00, 0.48]
+    - [0.18, 0.72, 0.00]
+  cyan_4th_dir_weights: [2.80, 0.00, 0.00]
+
+# Silver halide (AgBrI) Fine-Sigma tabular crystal architecture (ISO 10508 RMS = 4)
+# 3 speed sub-populations fitted to AF3-176E Section 17 Status M H&D curves.
+crystals:
+  cell_size_um: 1.04
+  photon_threshold: 4
+  dye_cloud_sigma_multiplier: 1.85
+  midgray_density_target: 0.51
+  sublayers:
+    - { name: "slow",   weight: 0.5050, radius_factor: 0.9000, sensitivity_factor: 0.1347 }
+    - { name: "medium", weight: 0.2865, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
+    - { name: "fast",   weight: 0.2085, radius_factor: 1.1000, sensitivity_factor: 5.2639 }
+  layers:
+    red:   { crystals_per_cell: 54, mean_radius_um: 0.175, lognormal_sigma: 0.46 }
+    green: { crystals_per_cell: 60, mean_radius_um: 0.165, lognormal_sigma: 0.46 }
+    blue:  { crystals_per_cell: 50, mean_radius_um: 0.185, lognormal_sigma: 0.46 }
+
+# Viewing table (raw orange negative under D55) & calibrated Frontier/Noritsu C-41 scanner
+lightbox:
+  illuminant: "D55"
+  viewing_flare: 0.0020
+
+scanner:
+  gamma_expansion: 2.50
+  highlight_shoulder_od: 0.03
+  shadow_toe_dmax: 2.65
+
+# Digitized H&D characteristic curves from Fujifilm AF3-176E / 013AR0328A Section 17 (Status M).
+# ISO 400 sits ~2 EV (-0.60 log10 H) faster than ISO 100 Provia 100F (-0.922 -> -1.508).
+characteristic_curves:
+  densitometry: "status_m"
+  source: "Fujifilm AF3-176E / 013AR0328A Section 17 (CN-16/C-41, Status M)"
+  midgray_log10_h: -1.490
+  log10_h: [
+    -3.40, -3.20, -3.00, -2.80, -2.60, -2.40, -2.20, -2.00, -1.80, -1.60, -1.40,
+    -1.20, -1.00, -0.80, -0.60, -0.40, -0.20,  0.00,  0.20,  0.40,  0.60
+  ]
+  red:   [0.171, 0.172, 0.178, 0.186, 0.202, 0.234, 0.304, 0.396, 0.502, 0.617, 0.737, 0.860, 0.984, 1.107, 1.229, 1.349, 1.467, 1.584, 1.691, 1.795, 1.896]
+  green: [0.680, 0.680, 0.680, 0.687, 0.705, 0.751, 0.833, 0.927, 1.033, 1.143, 1.260, 1.377, 1.489, 1.603, 1.714, 1.823, 1.930, 2.034, 2.142, 2.242, 2.341]
+  blue:  [0.949, 0.949, 0.953, 0.963, 0.989, 1.036, 1.117, 1.211, 1.320, 1.429, 1.536, 1.642, 1.746, 1.852, 1.956, 2.061, 2.166, 2.274, 2.375, 2.480, 2.575]
