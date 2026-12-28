@@ -11,6 +11,7 @@ import numpy as np
 import tifffile
 from PIL import Image
 
+from src.benchmark.specs import load_reference_specs
 from src.physics.readout import (
     DEFAULT_READOUT_MODE,
     ReadoutMode,
@@ -26,40 +27,8 @@ from src.utils.export import (
 )
 from src.utils.raw_loader import load_linear_scene
 
-# 24 classic Macbeth ColorChecker patches approximated in linear D65 sRGB reflectance
-COLORCHECKER_24_LINEAR_SRGB = np.array(
-    [
-        # Row 1: Dark Skin, Light Skin, Blue Sky, Foliage, Blue Flower, Bluish Green
-        [0.172, 0.082, 0.056],
-        [0.545, 0.296, 0.215],
-        [0.105, 0.198, 0.352],
-        [0.092, 0.158, 0.052],
-        [0.235, 0.215, 0.445],
-        [0.125, 0.465, 0.405],
-        # Row 2: Orange, Purplish Blue, Moderate Red, Purple, Yellow Green, Orange Yellow
-        [0.640, 0.195, 0.025],
-        [0.068, 0.105, 0.395],
-        [0.495, 0.075, 0.115],
-        [0.110, 0.045, 0.155],
-        [0.340, 0.495, 0.048],
-        [0.745, 0.355, 0.025],
-        # Row 3: Blue, Green, Red, Yellow, Magenta, Cyan
-        [0.025, 0.055, 0.310],
-        [0.060, 0.295, 0.065],
-        [0.415, 0.032, 0.035],
-        [0.815, 0.595, 0.020],
-        [0.455, 0.065, 0.290],
-        [0.015, 0.235, 0.395],
-        # Row 4: White 90%, Neutral 8, Neutral 6.5, Neutral 5 (18%), Neutral 3.5, Black 3.1%
-        [0.900, 0.900, 0.900],
-        [0.591, 0.591, 0.591],
-        [0.362, 0.362, 0.362],
-        [0.180, 0.180, 0.180],
-        [0.090, 0.090, 0.090],
-        [0.031, 0.031, 0.031],
-    ],
-    dtype=np.float32,
-)
+# Canonical 24 classic Macbeth ColorChecker patches loaded from reference_specs.yaml
+COLORCHECKER_24_LINEAR_SRGB = load_reference_specs().colorchecker_24_linear_srgb
 
 
 def generate_synthetic_test_target(width: int = 1800, height: int = 1200) -> np.ndarray:

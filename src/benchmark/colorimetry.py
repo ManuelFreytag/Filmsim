@@ -26,7 +26,6 @@ from src.benchmark.specs import (
     SpectralUpsamplingSetAudit,
     load_reference_specs,
 )
-from src.benchmark.synthetic_target import COLORCHECKER_24_LINEAR_SRGB
 from src.physics.chemistry import AgitationMode
 from src.physics.crystals import CalibratedCrystalParams
 from src.physics.readout import (
@@ -49,42 +48,6 @@ from src.utils.export import linear_to_srgb
 from src.utils.stocks import FilmStock
 
 _D65_WHITE_XY = colour.XYZ_to_xy(D65_WHITE_XYZ)
-
-_PLANCKIAN_TEMPERATURES_K: tuple[float, ...] = (
-    2700.0,
-    3200.0,
-    3800.0,
-    4500.0,
-    5000.0,
-    5500.0,
-    6500.0,
-    7500.0,
-    9000.0,
-    10500.0,
-    12000.0,
-)
-
-_PMC_SKIN_FOLIAGE_KEYS: tuple[str, ...] = (
-    "Caucasian",
-    "Oriental",
-    "South Asian",
-    "African",
-    "Yellow Green",
-    "Green Apple",
-    "Summer Grass",
-    "Bluish Green",
-)
-
-_PMC_SECTOR_LOOKUP: dict[str, str] = {
-    "caucasian": "skin_tones",
-    "oriental": "skin_tones",
-    "south asian": "skin_tones",
-    "african": "skin_tones",
-    "yellow green": "foliage",
-    "green apple": "foliage",
-    "summer grass": "foliage",
-    "bluish green": "foliage",
-}
 
 
 def _xyz_d65_to_lab(xyz: np.ndarray) -> np.ndarray:
@@ -327,7 +290,11 @@ def measure_spectral_upsampling_ground_truth(
     cc_refl = np.stack([cc_sds[k].copy().align(shape_36).values for k in cc_names], axis=0)
 
     pmc_sds = colour.SDS_COLOURCHECKERS["PMC"]
-    sf_names = list(_PMC_SKIN_FOLIAGE_KEYS)
+    pmc_sector_lookup = {
+        name.strip().lower(): sector
+        for name, sector in ref_specs.pmc_skin_foliage_sectors.items()
+    }
+    sf_names = list(ref_specs.pmc_skin_foliage_sectors.keys())
     sf_refl = np.stack([pmc_sds[k].copy().align(shape_36).values for k in sf_names], axis=0)
 
     cc_audit = _audit_reflectance_dataset(
@@ -361,7 +328,7 @@ def measure_spectral_upsampling_ground_truth(
         sens_taking_norm,
         illuminant="D65",
         sector_order=pmc_sector_order,
-        patch_to_sector=_PMC_SECTOR_LOOKUP,
+        patch_to_sector=pmc_sector_lookup,
         patch_px=patch_px,
         samples_per_pixel=samples_per_pixel,
         seed=seed,
@@ -438,7 +405,7 @@ def measure_planckian_sweep(
     lightbox_tables: ReadoutTables,
     calibrated: CalibratedCrystalParams,
     *,
-    temperatures_k: tuple[float, ...] = _PLANCKIAN_TEMPERATURES_K,
+    temperatures_k: tuple[float, ...] | None = None,
     reference_white_k: float = 5500.0,
     patch_px: int = 32,
     samples_per_pixel: int = 8,
@@ -452,6 +419,11 @@ def measure_planckian_sweep(
     `--wb daylight` adaptation (5500 K white -> D65 neutral), checking smooth warm-to-cool
     progression, 5500 K neutrality, and absence of chromaticity kinks.
     """
+    active_temperatures_k = (
+        temperatures_k
+        if temperatures_k is not None
+        else load_reference_specs().planckian_temperatures_k
+    )
     shape_36 = colour.SpectralShape(380, 730, 10)
     cmfs_36, _, _ = _cie_cmfs_and_illuminant(stock.illuminant)
     bb_ref = colour.sd_blackbody(reference_white_k, shape=shape_36).values.astype(np.float64)
@@ -462,11 +434,11 @@ def measure_planckian_sweep(
     sens_raw = tables.sensitivity_curves_rgb.astype(np.float64)
     ref_actinic = bb_ref @ sens_raw.T
 
-    n_temps = len(temperatures_k)
+    n_temps = len(active_temperatures_k)
     e_direct = np.empty((n_temps, 3), dtype=np.float32)
     rgb_rec2020 = np.empty((n_temps, 3), dtype=np.float32)
 
-    for idx, temp_k in enumerate(temperatures_k):
+    for idx, temp_k in enumerate(active_temperatures_k):
         spd_t = colour.sd_blackbody(temp_k, shape=shape_36).values.astype(np.float64)
         y_t = float(np.sum(spd_t * cmfs_norm[:, 1]))
         spd_y018 = spd_t * (MIDGRAY_EXPOSURE / max(y_t, 1e-12))
@@ -537,19 +509,19 @@ def measure_planckian_sweep(
             ),
             lut_vs_direct_delta_e2000=float(de2000[idx]),
         )
-        for idx, temp_k in enumerate(temperatures_k)
+        for idx, temp_k in enumerate(active_temperatures_k)
     )
 
-    ref_idx = int(np.argmin([abs(t - reference_white_k) for t in temperatures_k]))
+    ref_idx = int(np.argmin([abs(t - reference_white_k) for t in active_temperatures_k]))
     neut_direct_c = math.hypot(float(lab_direct[ref_idx, 1]), float(lab_direct[ref_idx, 2]))
     neut_lut_c = math.hypot(float(lab_lut[ref_idx, 1]), float(lab_lut[ref_idx, 2]))
     neut_lut_spread = float(np.max(srgb_lut[ref_idx]) - np.min(srgb_lut[ref_idx]))
 
-    direct_bend, direct_bend_t = _max_polyline_bend_deg(lab_direct[:, 1:3], temperatures_k)
-    lut_bend, lut_bend_t = _max_polyline_bend_deg(lab_lut[:, 1:3], temperatures_k)
+    direct_bend, direct_bend_t = _max_polyline_bend_deg(lab_direct[:, 1:3], active_temperatures_k)
+    lut_bend, lut_bend_t = _max_polyline_bend_deg(lab_lut[:, 1:3], active_temperatures_k)
 
     return PlanckianSweepAuditResult(
-        temperatures_k=tuple(float(t) for t in temperatures_k),
+        temperatures_k=tuple(float(t) for t in active_temperatures_k),
         reference_white_k=float(reference_white_k),
         points=points,
         neutral_5500k_direct_chroma_ab=neut_direct_c,
@@ -627,7 +599,9 @@ def measure_colorimetry_audit(
         )
     for idx, name in enumerate(ref_specs.colorchecker_24_names):
         cat = "colorchecker_neutral" if idx >= 18 else "colorchecker_chromatic"
-        patch_meta.append((name, cat, COLORCHECKER_24_LINEAR_SRGB[idx].astype(np.float64)))
+        patch_meta.append(
+            (name, cat, ref_specs.colorchecker_24_linear_srgb[idx].astype(np.float64))
+        )
     for probe in ref_specs.saturated_primary_probes:
         patch_meta.append((probe.name, "saturated_primary", np.array(probe.rgb, dtype=np.float64)))
 

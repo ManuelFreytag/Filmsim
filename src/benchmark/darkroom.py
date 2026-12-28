@@ -27,9 +27,12 @@ from src.physics.readout import DEFAULT_READOUT_MODE, ReadoutMode
 from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 from src.pipeline import FilmPipeline
 
-DARKROOM_PUSH_STOPS: tuple[float, ...] = (-1.0, 0.0, 1.0, 2.0)
-DARKROOM_AGITATION_MODES: tuple[AgitationMode, ...] = ("rotary", "intermittent", "stand")
-DARKROOM_READOUT_MODES: tuple[ReadoutMode, ...] = ("scanner", "lightbox")
+_DEFAULT_SPECS = load_reference_specs()
+DARKROOM_PUSH_STOPS: tuple[float, ...] = _DEFAULT_SPECS.darkroom_matrix.push_stops
+DARKROOM_AGITATION_MODES: tuple[AgitationMode, ...] = (
+    _DEFAULT_SPECS.darkroom_matrix.agitation_modes
+)
+DARKROOM_READOUT_MODES: tuple[ReadoutMode, ...] = _DEFAULT_SPECS.darkroom_matrix.readout_modes
 
 
 def measure_darkroom_matrix(
@@ -76,9 +79,13 @@ def measure_darkroom_matrix(
             agitation=agitation,
         )
 
+    push_stops = ref_specs.darkroom_matrix.push_stops
+    agitation_modes = ref_specs.darkroom_matrix.agitation_modes
+    readout_modes = ref_specs.darkroom_matrix.readout_modes
+
     # 1. Push/Pull sweep at rotary agitation
     hd_by_push: dict[float, HDCharacteristicResult] = {}
-    for push in DARKROOM_PUSH_STOPS:
+    for push in push_stops:
         if (
             base_report is not None
             and abs(base_push_stops - push) < 1e-6
@@ -101,13 +108,13 @@ def measure_darkroom_matrix(
             d_max_visual=hd_by_push[push].d_max_visual,
             max_channel_mismatch_od=hd_by_push[push].max_channel_mismatch_od,
         )
-        for push in DARKROOM_PUSH_STOPS
+        for push in push_stops
     )
 
     # 2. Agitation sweep at nominal push=0.0
     rotary_midgray = hd_by_push[0.0].midgray_density_visual
     agitation_points: list[DarkroomAgitationPoint] = []
-    for mode in DARKROOM_AGITATION_MODES:
+    for mode in agitation_modes:
         reuse_base = (
             base_report is not None
             and abs(base_push_stops) < 1e-6
@@ -161,7 +168,7 @@ def measure_darkroom_matrix(
 
     # 3. Readout sweep at nominal push=0.0, rotary agitation
     readout_points: list[DarkroomReadoutPoint] = []
-    for rmode in DARKROOM_READOUT_MODES:
+    for rmode in readout_modes:
         if (
             base_report is not None
             and abs(base_push_stops) < 1e-6

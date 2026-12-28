@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
 
+import numpy as np
 import yaml
 
 from src.physics.chemistry import AgitationMode
@@ -62,14 +63,58 @@ class BenchmarkPreset:
 
 
 @dataclass(frozen=True)
+class DarkroomMatrixConfig:
+    """Declarative sweep axes for the darkroom control matrix."""
+
+    push_stops: tuple[float, ...]
+    agitation_modes: tuple[AgitationMode, ...]
+    readout_modes: tuple[ReadoutMode, ...]
+
+
+@dataclass(frozen=True)
+class GateThresholds:
+    """Declarative numeric tolerances for PASS/FAIL benchmark gate evaluation."""
+
+    hd_datasheet_rms_max_od: float
+    hd_datasheet_max_err_od: float
+    d_max_tol_od: float
+    gamma_tol: float
+    active_channel_mismatch_max_od: float
+    rms_granularity_tol_full: float
+    rms_granularity_tol_fast: float
+    selwyn_apsc_ratio_min: float
+    selwyn_645_ratio_min: float
+    selwyn_645_ratio_max: float
+    optics_energy_err_max: float
+    mackie_boost_min: float
+    mtf_50_tol_cymm: float
+    neutral_srgb_spread_max: float
+    neutral_actinic_rel_spread_max: float
+    clipping_hue_twist_max_deg: float
+    darkroom_push1_speed_tol_ev: float
+    darkroom_agitation_midgray_tol_od: float
+    darkroom_scanner_chroma_lift_min: float
+    cross_stock_velvia_chroma_delta_min: float
+    cross_stock_velvia_gamma_delta_min: float
+    cross_stock_velvia50_dmax_delta_min: float
+    cross_stock_velvia100_dmax_delta_min: float
+    cross_stock_velvia100_rms_abs_delta_max: float
+
+
+@dataclass(frozen=True)
 class ReferenceSpecs:
-    """Loaded verification reference data (datasheets, probes, and run presets)."""
+    """Loaded verification reference data (datasheets, probes, thresholds, and presets)."""
 
     datasheets: dict[str, DatasheetReference]
     colorchecker_24_names: tuple[str, ...]
+    colorchecker_24_linear_srgb: np.ndarray
     saturated_primary_probes: tuple[ColorProbe, ...]
     presets: dict[str, BenchmarkPreset]
     memory_color_sectors: dict[str, tuple[str, ...]]
+    pmc_skin_foliage_sectors: dict[str, str]
+    planckian_temperatures_k: tuple[float, ...]
+    darkroom_matrix: DarkroomMatrixConfig
+    gate_thresholds: GateThresholds
 
 
 @dataclass(frozen=True)
@@ -572,10 +617,39 @@ def load_reference_specs(path: str | Path | None = None) -> ReferenceSpecs:
         str(sector): tuple(str(name) for name in names) for sector, names in raw_sectors.items()
     }
 
+    colorchecker_entries = raw["colorchecker_24"]
+    colorchecker_names = tuple(str(item["name"]) for item in colorchecker_entries)
+    colorchecker_rgb = np.array(
+        [[float(channel) for channel in item["rgb"]] for item in colorchecker_entries],
+        dtype=np.float32,
+    )
+    pmc_sectors = {
+        str(name): str(sector) for name, sector in raw["pmc_skin_foliage_sectors"].items()
+    }
+    planckian_temps = tuple(float(temp) for temp in raw["planckian_temperatures_k"])
+    dm_raw = raw["darkroom_matrix"]
+    darkroom_cfg = DarkroomMatrixConfig(
+        push_stops=tuple(float(val) for val in dm_raw["push_stops"]),
+        agitation_modes=tuple(dm_raw["agitation_modes"]),
+        readout_modes=tuple(dm_raw["readout_modes"]),
+    )
+    gt_raw = raw["gate_thresholds"]
+    gate_thresholds = GateThresholds(
+        **{
+            field_name: float(gt_raw[field_name])
+            for field_name in GateThresholds.__dataclass_fields__
+        }
+    )
+
     return ReferenceSpecs(
         datasheets=datasheets,
-        colorchecker_24_names=tuple(str(n) for n in raw["colorchecker_24_names"]),
+        colorchecker_24_names=colorchecker_names,
+        colorchecker_24_linear_srgb=colorchecker_rgb,
         saturated_primary_probes=probes,
         presets=presets,
         memory_color_sectors=memory_color_sectors,
+        pmc_skin_foliage_sectors=pmc_sectors,
+        planckian_temperatures_k=planckian_temps,
+        darkroom_matrix=darkroom_cfg,
+        gate_thresholds=gate_thresholds,
     )

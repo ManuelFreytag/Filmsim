@@ -1,4 +1,4 @@
-# Declarative Fujifilm datasheet targets, synthetic color probes, and benchmark presets.
+# Declarative Fujifilm datasheet targets, synthetic color probes, gate thresholds, and presets.
 # Kept strictly separate from physical simulation code in src/physics/.
 
 datasheets:
@@ -27,32 +27,36 @@ datasheets:
     gamma_high: 2.00
     mtf_50_cymm: 45.0
 
-# Canonical Macbeth ColorChecker 24 patch names matching COLORCHECKER_24_LINEAR_SRGB order
-colorchecker_24_names:
-  - "Dark Skin"
-  - "Light Skin"
-  - "Blue Sky"
-  - "Foliage"
-  - "Blue Flower"
-  - "Bluish Green"
-  - "Orange"
-  - "Purplish Blue"
-  - "Moderate Red"
-  - "Purple"
-  - "Yellow Green"
-  - "Orange Yellow"
-  - "Blue"
-  - "Green"
-  - "Red"
-  - "Yellow"
-  - "Magenta"
-  - "Cyan"
-  - "White 90%"
-  - "Neutral 8"
-  - "Neutral 6.5"
-  - "Neutral 5 (18%)"
-  - "Neutral 3.5"
-  - "Black 3.1%"
+# Canonical 24 Macbeth ColorChecker patches (row-major) in linear D65 sRGB reflectance
+colorchecker_24:
+  # Row 1: Dark Skin, Light Skin, Blue Sky, Foliage, Blue Flower, Bluish Green
+  - { name: "Dark Skin", rgb: [0.172, 0.082, 0.056] }
+  - { name: "Light Skin", rgb: [0.545, 0.296, 0.215] }
+  - { name: "Blue Sky", rgb: [0.105, 0.198, 0.352] }
+  - { name: "Foliage", rgb: [0.092, 0.158, 0.052] }
+  - { name: "Blue Flower", rgb: [0.235, 0.215, 0.445] }
+  - { name: "Bluish Green", rgb: [0.125, 0.465, 0.405] }
+  # Row 2: Orange, Purplish Blue, Moderate Red, Purple, Yellow Green, Orange Yellow
+  - { name: "Orange", rgb: [0.640, 0.195, 0.025] }
+  - { name: "Purplish Blue", rgb: [0.068, 0.105, 0.395] }
+  - { name: "Moderate Red", rgb: [0.495, 0.075, 0.115] }
+  - { name: "Purple", rgb: [0.110, 0.045, 0.155] }
+  - { name: "Yellow Green", rgb: [0.340, 0.495, 0.048] }
+  - { name: "Orange Yellow", rgb: [0.745, 0.355, 0.025] }
+  # Row 3: Blue, Green, Red, Yellow, Magenta, Cyan
+  - { name: "Blue", rgb: [0.025, 0.055, 0.310] }
+  - { name: "Green", rgb: [0.060, 0.295, 0.065] }
+  - { name: "Red", rgb: [0.415, 0.032, 0.035] }
+  - { name: "Yellow", rgb: [0.815, 0.595, 0.020] }
+  - { name: "Magenta", rgb: [0.455, 0.065, 0.290] }
+  - { name: "Cyan", rgb: [0.015, 0.235, 0.395] }
+  # Row 4: White 90%, Neutral 8, Neutral 6.5, Neutral 5 (18%), Neutral 3.5, Black 3.1%
+  - { name: "White 90%", rgb: [0.900, 0.900, 0.900] }
+  - { name: "Neutral 8", rgb: [0.591, 0.591, 0.591] }
+  - { name: "Neutral 6.5", rgb: [0.362, 0.362, 0.362] }
+  - { name: "Neutral 5 (18%)", rgb: [0.180, 0.180, 0.180] }
+  - { name: "Neutral 3.5", rgb: [0.090, 0.090, 0.090] }
+  - { name: "Black 3.1%", rgb: [0.031, 0.031, 0.031] }
 
 # Memory-color sector partition covering all 18 chromatic ColorChecker 24 patches
 memory_color_sectors:
@@ -80,6 +84,21 @@ memory_color_sectors:
     - "Purple"
     - "Magenta"
 
+# Held-out PMC skin & foliage patch names mapped to memory-color sectors
+pmc_skin_foliage_sectors:
+  "Caucasian": skin_tones
+  "Oriental": skin_tones
+  "South Asian": skin_tones
+  "African": skin_tones
+  "Yellow Green": foliage
+  "Green Apple": foliage
+  "Summer Grass": foliage
+  "Bluish Green": foliage
+
+# Blackbody illuminant sweep temperatures (K) anchored to 5500 K daylight balance
+planckian_temperatures_k:
+  [2700.0, 3200.0, 3800.0, 4500.0, 5000.0, 5500.0, 6500.0, 7500.0, 9000.0, 10500.0, 12000.0]
+
 # High-saturation linear D65 sRGB probes for gamut clipping and hue-twist audits
 saturated_primary_probes:
   - { name: "Vivid Red", rgb: [2.00, 0.00, 0.00] }
@@ -88,6 +107,39 @@ saturated_primary_probes:
   - { name: "Canary Yellow", rgb: [0.35, 0.35, 0.00] }
   - { name: "Electric Cyan", rgb: [0.00, 0.25, 0.25] }
   - { name: "Deep Magenta", rgb: [0.40, 0.00, 0.40] }
+
+# Darkroom control matrix sweep settings
+darkroom_matrix:
+  push_stops: [-1.0, 0.0, 1.0, 2.0]
+  agitation_modes: [rotary, intermittent, stand]
+  readout_modes: [scanner, lightbox]
+
+# Quantitative PASS/FAIL verification gate tolerances
+gate_thresholds:
+  hd_datasheet_rms_max_od: 0.11
+  hd_datasheet_max_err_od: 0.22
+  d_max_tol_od: 0.20
+  gamma_tol: 0.08
+  active_channel_mismatch_max_od: 0.40
+  rms_granularity_tol_full: 1.25
+  rms_granularity_tol_fast: 2.00
+  selwyn_apsc_ratio_min: 1.15
+  selwyn_645_ratio_min: 0.45
+  selwyn_645_ratio_max: 0.90
+  optics_energy_err_max: 1.0e-5
+  mackie_boost_min: 0.015
+  mtf_50_tol_cymm: 10.0
+  neutral_srgb_spread_max: 0.04
+  neutral_actinic_rel_spread_max: 1.0e-4
+  clipping_hue_twist_max_deg: 0.50
+  darkroom_push1_speed_tol_ev: 0.30
+  darkroom_agitation_midgray_tol_od: 0.02
+  darkroom_scanner_chroma_lift_min: 0.10
+  cross_stock_velvia_chroma_delta_min: 0.06
+  cross_stock_velvia_gamma_delta_min: 0.20
+  cross_stock_velvia50_dmax_delta_min: 0.15
+  cross_stock_velvia100_dmax_delta_min: 0.05
+  cross_stock_velvia100_rms_abs_delta_max: 1.25
 
 # Benchmark execution presets (full datasheet verification vs fast CI/iteration mode)
 presets:
