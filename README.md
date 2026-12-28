@@ -139,6 +139,9 @@ uv run filmsim develop samples/hero.RAF --stock velvia_50 --format 645 --color-s
 
 # 8. Inspect individual CMY dye clouds at a specific spot in your photo (normalized x,y in 0..1; implies --microscope)
 uv run filmsim develop samples/DSCF0001.RAF --stock provia_100f --microscope-xy 0.5,0.4
+
+# 9. Fast O(1) Campbell grain engine for dense fine-grain stocks (e.g. pro_400h: ~2.5s vs. ~61s on 26 MP)
+uv run filmsim develop samples/DSCF0001.RAF --stock pro_400h --grain-engine campbell
 ```
 
 ### `filmsim develop` Options
@@ -157,7 +160,8 @@ uv run filmsim develop samples/DSCF0001.RAF --stock provia_100f --microscope-xy 
 | `--no-fuji-dr` | off | By default, Fujifilm `DR200`/`DR400` `.RAF` underexposure is automatically restored (+1/+2 EV); pass this flag to keep raw sensor brightness as-is. |
 | `--color-space` | `srgb` | Output display gamut with embedded ICC profile: `srgb` (smooth hue-preserving gamut compression) or `p3` (wide-gamut Display-P3 16-bit TIFF/JPEG). |
 | `--max-dim` | full res | Caps the long edge in pixels (e.g., `2000`) for quick preview renders before committing to a full-resolution run. |
-| `--samples` | `12` | Sub-pixel Monte Carlo rays per pixel in the Metal crystal kernel. Use `4`–`6` for fast drafts or `24`+ for ultra-clean print masters. |
+| `--samples` | `12` | Sub-pixel Monte Carlo rays per pixel in the `exact` Metal crystal kernel. Use `4`–`6` for fast drafts or `24`+ for ultra-clean print masters. Ignored when `--grain-engine campbell` is active. |
+| `--grain-engine` | `exact` | Stage 4 grain synthesis engine: `exact` (per-crystal AgBrI simulation) or `campbell` ($O(1)$ per-pixel shot noise from exact Campbell tables; ideal for dense fine-grain stocks like `pro_400h` and fast previews). See [docs/04-grain-engines.md](./docs/04-grain-engines.md). |
 | `--microscope` / `--microscope-xy` | off / `0.5,0.5` | Also saves a 0.14 µm/px Grain Microscope PNG centered at normalized `x,y` coordinates in `0..1`. Passing `--microscope-xy` automatically enables `--microscope`. |
 | `--export` | `jpg` | Developed output format: `jpg` (quality-96 4:4:4 JPEG with ICC profile), `tiff` (16-bit deflate TIFF with ICC profile), or `both`. Also supported on `filmsim test-target`. |
 | `--out` | `output` | Output directory for developed files. |
@@ -211,3 +215,4 @@ While Spektrafilm focuses on spectral color-negative and darkroom print workflow
 - **[docs/01-film-physics-and-prior-art.md](./docs/01-film-physics-and-prior-art.md)** — Photochemical pipeline, cellular Poisson crystal math & prior art
 - **[docs/02-physics-and-compute-engines.md](./docs/02-physics-and-compute-engines.md)** — Compute/physics engine benchmark for Apple M2 Pro (16 GB UMA)
 - **[docs/03-poc-architecture-and-tradeoffs.md](./docs/03-poc-architecture-and-tradeoffs.md)** — POC architecture & core engineering tradeoffs
+- **[docs/04-grain-engines.md](./docs/04-grain-engines.md)** — Explicit `--grain-engine` modes (`exact` vs. `campbell`), math & tradeoffs
