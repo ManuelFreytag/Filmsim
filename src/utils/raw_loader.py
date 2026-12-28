@@ -84,13 +84,18 @@ def _is_srgb_uint16_tiff(page: tifffile.TiffPage) -> bool:
     return False
 
 
-def _decode_raw_with_rawpy(path: Path, wb_mode: WhiteBalanceMode = "as-shot") -> np.ndarray:
+def _decode_raw_with_rawpy(
+    path: Path,
+    wb_mode: WhiteBalanceMode = "as-shot",
+    *,
+    max_dimension: int | None = None,
+) -> np.ndarray:
     """Decode Bayer or Fujifilm 6x6 X-Trans RAW linearly in wide-gamut D65 Rec.2020 via LibRaw.
 
     Uses `rawpy.ColorSpace.Rec2020`, which performs LibRaw's internal float `camera -> CIE XYZ
-    (D65) -> Rec.2020` projection before 16-bit quantization. This preserves out-of-sRGB and
-    out-of-P3 camera colors without `ColorSpace.sRGB` pre-clipping while avoiding the `uint16`
-    `Z = 1.08883 -> 1.0` white-highlight clipping artifact present in `ColorSpace.XYZ`.
+    (D65) -> Rec.2020` projection before 16-bit quantization. When `max_dimension` is at most half
+    the sensor long edge, switches to fast preview decoding (`LINEAR` for 6x6 X-Trans, `half_size`
+    for Bayer) to avoid paying full 3-pass Markesteijn decode cost before downsampling.
     """
     with rawpy.imread(str(path)) as raw:
         use_cam = wb_mode == "as-shot"
@@ -99,8 +104,15 @@ def _decode_raw_with_rawpy(path: Path, wb_mode: WhiteBalanceMode = "as-shot") ->
             _normalize_daylight_wb(raw.daylight_whitebalance) if wb_mode == "daylight" else None
         )
 
-        # Leave demosaic_algorithm=None so LibRaw automatically uses 3-pass Markesteijn
-        # for Fujifilm X-Trans CMOS 4 (.RAF) and high-quality AHD/DCB for Bayer sensors.
+        use_half_size = False
+        demosaic_algo = None
+        if max_dimension is not None:
+            sensor_long = max(int(raw.sizes.width), int(raw.sizes.height))
+            is_xtrans = raw.raw_pattern.shape == (6, 6)
+            if max_dimension <= (sensor_long // 2):
+                use_half_size = not is_xtrans
+                demosaic_algo = rawpy.DemosaicAlgorithm.LINEAR if is_xtrans else None
+
         rgb16 = raw.postprocess(
             gamma=(1, 1),
             no_auto_bright=True,
@@ -109,7 +121,8 @@ def _decode_raw_with_rawpy(path: Path, wb_mode: WhiteBalanceMode = "as-shot") ->
             use_camera_wb=use_cam,
             use_auto_wb=use_auto,
             user_wb=user_wb,
-            half_size=False,
+            half_size=use_half_size,
+            demosaic_algorithm=demosaic_algo,
         )
     return (rgb16.astype(np.float32) / 65535.0) * DEFAULT_RAW_HEADROOM_GAIN
 
@@ -192,7 +205,9 @@ def load_linear_scene(
     if is_raw:
         fuji_meta = parse_fuji_raf_metadata(file_path)
         try:
-            linear = _decode_raw_with_rawpy(file_path, wb_mode=effective_wb)
+            linear = _decode_raw_with_rawpy(
+                file_path, wb_mode=effective_wb, max_dimension=max_dimension
+            )
             if honor_fuji_dr and fuji_meta.is_fujifilm:
                 fuji_dr_ev = fuji_meta.dr_ev_compensation
         except (rawpy.LibRawError, rawpy.NotSupportedError) as exc:

@@ -394,3 +394,31 @@ def test_big_endian_short2_inline_decoding() -> None:
     """Verify big-endian TIFF `SHORT[2]` decodes inline instead of treating bytes as an offset."""
     raw_val = struct.pack(">2H", 200, 400)
     assert _decode_uint_scalar(b"", ">", (3, 2, raw_val)) == 200
+
+
+def test_raw_fast_preview_uses_linear_for_xtrans_and_half_size_for_bayer(tmp_path: Path) -> None:
+    """Fast `--max-dim` <= half sensor long edge switches X-Trans to LINEAR and Bayer to half."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from src.utils.raw_loader import _decode_raw_with_rawpy
+
+    for pattern_shape, max_dim, expect_half, expect_algo in (
+        ((6, 6), 2000, False, rawpy.DemosaicAlgorithm.LINEAR),
+        ((6, 6), None, False, None),
+        ((2, 2), 2000, True, None),
+        ((2, 2), 4500, False, None),
+    ):
+        mock_raw = MagicMock()
+        mock_raw.__enter__.return_value = mock_raw
+        mock_raw.sizes = SimpleNamespace(width=6252, height=4176)
+        mock_raw.raw_pattern = np.zeros(pattern_shape, dtype=np.uint8)
+        mock_raw.daylight_whitebalance = [1.0, 1.0, 1.0, 1.0]
+        mock_raw.postprocess.return_value = np.zeros((16, 16, 3), dtype=np.uint16)
+
+        with patch("rawpy.imread", return_value=mock_raw):
+            _decode_raw_with_rawpy(tmp_path / "dummy.RAF", max_dimension=max_dim)
+
+        kwargs = mock_raw.postprocess.call_args.kwargs
+        assert kwargs["half_size"] is expect_half
+        assert kwargs["demosaic_algorithm"] == expect_algo
