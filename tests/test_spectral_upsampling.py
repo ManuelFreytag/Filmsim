@@ -19,10 +19,10 @@ with warnings.catch_warnings():
     warnings.simplefilter("ignore")
     import colour
 
-from src.physics.lightbox import (
+from src.physics.readout import (
     build_d_min_spectrum,
     build_dye_curve,
-    build_lightbox_tables,
+    build_readout_tables,
     build_spectral_densitometer,
     gamut_map_linear_rgb,
 )
@@ -34,7 +34,7 @@ from src.physics.spectral import (
     build_spectral_tables,
 )
 from src.physics.spectral_luts import load_spectral_lut
-from src.pipeline import DevelopConfig, E6Pipeline
+from src.pipeline import DevelopConfig, FilmPipeline
 from src.utils.colorimetry import (
     D65_WHITE_XYZ,
     DISPLAY_P3_TO_SRGB,
@@ -278,8 +278,8 @@ def test_tabulated_neutral_coupler_balancing_and_provia_vs_velvia_separation() -
     velvia = load_stock("velvia_50")
     p_tables = build_spectral_tables(provia)
     v_tables = build_spectral_tables(velvia)
-    p_lightbox = build_lightbox_tables(provia, lut_size=33)
-    v_lightbox = build_lightbox_tables(velvia, lut_size=33)
+    p_lightbox = build_readout_tables(provia, lut_size=33)
+    v_lightbox = build_readout_tables(velvia, lut_size=33)
 
     cmfs, d55_spd, _ = _cie_cmfs_and_illuminant("D55")
     white_xyz = np.sum(d55_spd[:, None] * cmfs, axis=0)
@@ -480,7 +480,7 @@ def test_display_p3_icc_profile_and_wide_gamut_export(tmp_path: Path) -> None:
     patch = np.zeros((32, 64, 3), dtype=np.float32)
     patch[:, :32, :] = np.array([0.01, 0.65, 0.72], dtype=np.float32)  # Electric Cyan (Rec.2020)
     patch[:, 32:, :] = 0.18  # Neutral mid-gray
-    velvia_pipeline = E6Pipeline.from_stock("velvia_50")
+    velvia_pipeline = FilmPipeline.from_stock("velvia_50")
     res_p3 = velvia_pipeline.develop(
         patch,
         DevelopConfig(samples_per_pixel=4, color_space="p3"),

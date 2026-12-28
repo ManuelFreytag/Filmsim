@@ -20,9 +20,15 @@ from src.physics.chemistry import (
     VALID_AGITATION_MODES,
     validate_push_stops,
 )
-from src.physics.lightbox import DEFAULT_READOUT_MODE, VALID_READOUT_MODES
+from src.physics.readout import DEFAULT_READOUT_MODE, VALID_READOUT_MODES
 from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
-from src.pipeline import DevelopConfig, E6Pipeline
+from src.pipeline import (
+    MAX_SCAN_EV,
+    MIN_SCAN_EV,
+    DevelopConfig,
+    FilmPipeline,
+    validate_scan_ev,
+)
 from src.utils.colorimetry import VALID_OUTPUT_COLOR_SPACES
 from src.utils.export import (
     DEFAULT_EXPORT_FORMAT,
@@ -66,9 +72,17 @@ def _parse_positive_int(value: str) -> int:
 
 
 def _parse_push_stops(value: str) -> float:
-    """Parse and validate `--push` stops within the supported E-6 range [-1.0, +2.0]."""
+    """Parse and validate `--push` stops within the supported range [-1.0, +2.0]."""
     try:
         return validate_push_stops(float(value))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _parse_scan_ev(value: str) -> float:
+    """Parse and validate `--scan-ev` scanner density offset within [-4.0, +4.0]."""
+    try:
+        return validate_scan_ev(float(value))
     except ValueError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
 
@@ -167,6 +181,8 @@ def _cmd_develop(args: argparse.Namespace) -> int:
                 push_stops=args.push,
                 agitation=args.agitation,
                 readout_mode=args.readout,
+                scan_ev=args.scan_ev,
+                wb_mode=wb_mode,
             )
             details = [args.format, args.color_space, f"wb={wb_mode}"]
             if dr_label:
@@ -177,11 +193,13 @@ def _cmd_develop(args: argparse.Namespace) -> int:
                 details.append(f"agit={args.agitation}")
             if args.readout != DEFAULT_READOUT_MODE:
                 details.append(f"readout={args.readout}")
+            if args.scan_ev != 0.0:
+                details.append(f"scan_ev={args.scan_ev:+.1f}EV")
             if args.upsampler != DEFAULT_SPECTRAL_UPSAMPLER:
                 details.append(f"upsampler={args.upsampler}")
             details.append(f"{args.samples} spp")
             print(f"Developing {file_path.name} -> [{stock_key}] ({', '.join(details)})...")
-            pipeline = E6Pipeline.from_stock(stock_key, upsampler=args.upsampler)
+            pipeline = FilmPipeline.from_stock(stock_key, upsampler=args.upsampler)
             result = pipeline.develop(scene.linear_rec2020, config=cfg, input_color_space="rec2020")
             written = save_developed_outputs(
                 result,
@@ -379,8 +397,17 @@ def _add_shared_options(
             choices=VALID_AGITATION_MODES,
             default="rotary",
             help=(
-                "E-6 First-Developer agitation regime modulating Mackie-line border acutance: "
+                "Developer agitation regime modulating Mackie-line border acutance: "
                 "'rotary' (default, continuous lab agitation), 'intermittent', or 'stand'"
+            ),
+        )
+        subparser.add_argument(
+            "--scan-ev",
+            type=_parse_scan_ev,
+            default=0.0,
+            help=(
+                f"C-41 scanner printer-light density offset in stops "
+                f"[{MIN_SCAN_EV:+.1f}, {MAX_SCAN_EV:+.1f}] (default: 0.0)"
             ),
         )
     subparser.add_argument(

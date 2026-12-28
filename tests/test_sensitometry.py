@@ -39,16 +39,16 @@ from src.benchmark import (
     render_hd_curves_svg,
 )
 from src.cli import main as cli_main
-from src.physics.chemistry import AgitationMode, solve_e6_first_developer_chemistry
+from src.physics.chemistry import AgitationMode, solve_developer_chemistry
 from src.physics.crystals import fit_stock_sublayers_to_datasheet
-from src.physics.lightbox import (
-    build_lightbox_tables,
+from src.physics.readout import (
+    build_readout_tables,
     build_spectral_densitometer,
     default_densitometry_for_process,
     get_status_filter_weights,
 )
 from src.physics.spectral import WAVELENGTHS_NM
-from src.pipeline import E6Pipeline
+from src.pipeline import FilmPipeline
 from src.utils.export import get_icc_profile_bytes
 from src.utils.stocks import DyeSpaceReferenceSpec, load_stock
 
@@ -95,7 +95,7 @@ def test_iso53_spectral_densitometry_modes_and_invariants() -> None:
     assert default_densitometry_for_process("B&W") == "visual"
 
     stock = load_stock("provia_100f")
-    lb = build_lightbox_tables(stock, lut_size=8)
+    lb = build_readout_tables(stock, lut_size=8)
     densitometer = build_spectral_densitometer(stock, lb)
 
     # Zero net dye must match direct Status A projection of d_min_spectrum
@@ -118,13 +118,13 @@ def test_iso53_spectral_densitometry_modes_and_invariants() -> None:
 
 def test_hd_characteristic_curves_and_determinism() -> None:
     """Verify 41-step H&D curves capture Status A datasheet tracking, contrast, and determinism."""
-    p_pipe = E6Pipeline.from_stock("provia_100f")
-    v_pipe = E6Pipeline.from_stock("velvia_50")
+    p_pipe = FilmPipeline.from_stock("provia_100f")
+    v_pipe = FilmPipeline.from_stock("velvia_50")
 
     p_hd = measure_hd_curve(
         p_pipe.stock,
         p_pipe.spectral_tables,
-        p_pipe.lightbox_tables,
+        p_pipe.readout_tables,
         p_pipe.calibrated_crystals,
         patch_px=32,
         samples_per_pixel=4,
@@ -133,7 +133,7 @@ def test_hd_characteristic_curves_and_determinism() -> None:
     p_hd_repeat = measure_hd_curve(
         p_pipe.stock,
         p_pipe.spectral_tables,
-        p_pipe.lightbox_tables,
+        p_pipe.readout_tables,
         p_pipe.calibrated_crystals,
         patch_px=32,
         samples_per_pixel=4,
@@ -142,7 +142,7 @@ def test_hd_characteristic_curves_and_determinism() -> None:
     v_hd = measure_hd_curve(
         v_pipe.stock,
         v_pipe.spectral_tables,
-        v_pipe.lightbox_tables,
+        v_pipe.readout_tables,
         v_pipe.calibrated_crystals,
         patch_px=32,
         samples_per_pixel=4,
@@ -206,7 +206,7 @@ def test_hd_characteristic_curves_and_determinism() -> None:
 def test_full_curve_sublayer_fitter_recovers_low_error() -> None:
     """Verify offline Nelder-Mead crystal sub-layer fitter tracks Provia 100F Status A curves."""
     stock = load_stock("provia_100f")
-    lb = build_lightbox_tables(stock, lut_size=8)
+    lb = build_readout_tables(stock, lut_size=8)
     fit = fit_stock_sublayers_to_datasheet(stock, lb, maxiter=400)
 
     assert len(fit.sublayers) == 3
@@ -225,11 +225,11 @@ def test_full_curve_sublayer_fitter_recovers_low_error() -> None:
 
 def test_iso10508_rms_granularity_and_selwyn_scaling() -> None:
     """Verify 48 um micro-densitometer lands at net D=1.00 and obeys Selwyn format scaling."""
-    pipe = E6Pipeline.from_stock("provia_100f")
+    pipe = FilmPipeline.from_stock("provia_100f")
     hd = measure_hd_curve(
         pipe.stock,
         pipe.spectral_tables,
-        pipe.lightbox_tables,
+        pipe.readout_tables,
         pipe.calibrated_crystals,
         patch_px=32,
         samples_per_pixel=4,
@@ -237,7 +237,7 @@ def test_iso10508_rms_granularity_and_selwyn_scaling() -> None:
     )
     gran = measure_iso10508_granularity(
         pipe.stock,
-        pipe.lightbox_tables,
+        pipe.readout_tables,
         pipe.calibrated_crystals,
         exposure_at_net_d1=hd.exposure_at_net_d1,
         patch_size_px=1536,
@@ -257,11 +257,11 @@ def test_iso10508_rms_granularity_and_selwyn_scaling() -> None:
     assert all(sf.selwyn_g_od_um > 0.0 for sf in gran.selwyn_formats)
 
     # Velvia 50 (RMS 9) must be strictly grainier than Provia 100F (RMS 8) and close to datasheet
-    v_pipe = E6Pipeline.from_stock("velvia_50")
+    v_pipe = FilmPipeline.from_stock("velvia_50")
     v_hd = measure_hd_curve(
         v_pipe.stock,
         v_pipe.spectral_tables,
-        v_pipe.lightbox_tables,
+        v_pipe.readout_tables,
         v_pipe.calibrated_crystals,
         patch_px=32,
         samples_per_pixel=4,
@@ -269,7 +269,7 @@ def test_iso10508_rms_granularity_and_selwyn_scaling() -> None:
     )
     v_gran = measure_iso10508_granularity(
         v_pipe.stock,
-        v_pipe.lightbox_tables,
+        v_pipe.readout_tables,
         v_pipe.calibrated_crystals,
         exposure_at_net_d1=v_hd.exposure_at_net_d1,
         patch_size_px=1536,
@@ -285,11 +285,11 @@ def test_iso10508_rms_granularity_and_selwyn_scaling() -> None:
 
 def test_slanted_edge_mtf_mackie_boost_and_layer_hierarchy() -> None:
     """Verify slanted-edge MTF detects Mackie-line adjacency overshoot and optical roll-off."""
-    pipe = E6Pipeline.from_stock("provia_100f")
+    pipe = FilmPipeline.from_stock("provia_100f")
     hd = measure_hd_curve(
         pipe.stock,
         pipe.spectral_tables,
-        pipe.lightbox_tables,
+        pipe.readout_tables,
         pipe.calibrated_crystals,
         patch_px=32,
         samples_per_pixel=4,
@@ -298,7 +298,7 @@ def test_slanted_edge_mtf_mackie_boost_and_layer_hierarchy() -> None:
     mtf = measure_slanted_edge_mtf(
         pipe.stock,
         pipe.spectral_tables,
-        pipe.lightbox_tables,
+        pipe.readout_tables,
         pipe.calibrated_crystals,
         hd=hd,
         height_px=256,
@@ -324,11 +324,11 @@ def test_slanted_edge_mtf_mackie_boost_and_layer_hierarchy() -> None:
     assert mtf50_b > mtf50_r
 
     # Velvia 50 resolves finer detail (~60 cy/mm) with stronger Mackie-line adjacency overshoot
-    v_pipe = E6Pipeline.from_stock("velvia_50")
+    v_pipe = FilmPipeline.from_stock("velvia_50")
     v_hd = measure_hd_curve(
         v_pipe.stock,
         v_pipe.spectral_tables,
-        v_pipe.lightbox_tables,
+        v_pipe.readout_tables,
         v_pipe.calibrated_crystals,
         patch_px=32,
         samples_per_pixel=4,
@@ -337,7 +337,7 @@ def test_slanted_edge_mtf_mackie_boost_and_layer_hierarchy() -> None:
     v_mtf = measure_slanted_edge_mtf(
         v_pipe.stock,
         v_pipe.spectral_tables,
-        v_pipe.lightbox_tables,
+        v_pipe.readout_tables,
         v_pipe.calibrated_crystals,
         hd=v_hd,
         height_px=256,
@@ -354,13 +354,13 @@ def test_slanted_edge_mtf_mackie_boost_and_layer_hierarchy() -> None:
 
 def test_colorimetry_audit_neutral_axis_and_velvia_chroma() -> None:
     """Verify neutral-axis achromaticity and Velvia 50 stronger ColorChecker chroma ratio."""
-    p_pipe = E6Pipeline.from_stock("provia_100f")
-    v_pipe = E6Pipeline.from_stock("velvia_50")
+    p_pipe = FilmPipeline.from_stock("provia_100f")
+    v_pipe = FilmPipeline.from_stock("velvia_50")
 
     p_col = measure_colorimetry_audit(
         p_pipe.stock,
         p_pipe.spectral_tables,
-        p_pipe.lightbox_tables,
+        p_pipe.readout_tables,
         p_pipe.calibrated_crystals,
         patch_px=32,
         samples_per_pixel=8,
@@ -369,7 +369,7 @@ def test_colorimetry_audit_neutral_axis_and_velvia_chroma() -> None:
     v_col = measure_colorimetry_audit(
         v_pipe.stock,
         v_pipe.spectral_tables,
-        v_pipe.lightbox_tables,
+        v_pipe.readout_tables,
         v_pipe.calibrated_crystals,
         patch_px=32,
         samples_per_pixel=8,
@@ -422,7 +422,7 @@ def test_colorimetry_audit_neutral_axis_and_velvia_chroma() -> None:
 
 def test_signed_iie_preserves_neutral_chemistry_invariance() -> None:
     """Verify scaling inter_image_matrix leaves neutral dev_activity and inh==0 invariant."""
-    pipe = E6Pipeline.from_stock("velvia_50")
+    pipe = FilmPipeline.from_stock("velvia_50")
     base_stock = pipe.stock
     scaled_mat = tuple(
         tuple(v * 2.0 for v in row) for row in base_stock.chemistry.inter_image_matrix
@@ -434,8 +434,8 @@ def test_signed_iie_preserves_neutral_chemistry_invariance() -> None:
 
     for level in (0.0225, 0.18, 0.72):
         patch = mx.full((16, 16, 3), level, dtype=mx.float32)
-        dev_a, inh_a = solve_e6_first_developer_chemistry(patch, base_stock, sens, 6.0)
-        dev_b, inh_b = solve_e6_first_developer_chemistry(patch, scaled_stock, sens, 6.0)
+        dev_a, inh_a = solve_developer_chemistry(patch, base_stock, sens, 6.0)
+        dev_b, inh_b = solve_developer_chemistry(patch, scaled_stock, sens, 6.0)
         np.testing.assert_allclose(np.asarray(dev_a), np.asarray(dev_b), atol=1e-5)
         tol = 1e-4 if abs(level - 0.18) < 1e-6 else 0.025
         assert float(np.max(np.abs(np.asarray(inh_a)))) < tol
@@ -445,11 +445,11 @@ def test_signed_iie_preserves_neutral_chemistry_invariance() -> None:
 def test_planckian_illuminant_sweep_smoothness_and_daylight_neutrality() -> None:
     """Verify 2700-12000 K sweep stays monotonic warm-to-cool with neutral 5500 K daylight."""
     for stock_key in ("provia_100f", "velvia_100", "velvia_50"):
-        pipe = E6Pipeline.from_stock(stock_key)
+        pipe = FilmPipeline.from_stock(stock_key)
         sweep = measure_planckian_sweep(
             pipe.stock,
             pipe.spectral_tables,
-            pipe.lightbox_tables,
+            pipe.readout_tables,
             pipe.calibrated_crystals,
             patch_px=32,
             samples_per_pixel=8,
@@ -470,11 +470,11 @@ def test_planckian_illuminant_sweep_smoothness_and_daylight_neutrality() -> None
 
 def test_spectral_upsampling_non_d65_and_sector_breakdown() -> None:
     """Verify Stage 1 upsampling audit tracks Illum A, FL11, and memory-color sectors."""
-    pipe = E6Pipeline.from_stock("provia_100f")
+    pipe = FilmPipeline.from_stock("provia_100f")
     audit = measure_spectral_upsampling_ground_truth(
         pipe.stock,
         pipe.spectral_tables,
-        pipe.lightbox_tables,
+        pipe.readout_tables,
         pipe.calibrated_crystals,
         patch_px=24,
         samples_per_pixel=4,
@@ -493,13 +493,13 @@ def test_spectral_upsampling_non_d65_and_sector_breakdown() -> None:
 
 def test_optional_it8_dye_space_check_parser_hash_and_skip(tmp_path: Path) -> None:
     """Verify IT8 CGATS.5 parser, SHA-256 enforcement, dye reconstruction, and clean skip."""
-    pipe = E6Pipeline.from_stock("provia_100f")
+    pipe = FilmPipeline.from_stock("provia_100f")
     # Stocks without dye_space_reference skip cleanly
     no_ref_stock = replace(pipe.stock, dye_space_reference=None)
-    assert measure_dye_space_it8_check(no_ref_stock, pipe.lightbox_tables) is None
+    assert measure_dye_space_it8_check(no_ref_stock, pipe.readout_tables) is None
 
     # Generate a synthetic D65 CGATS.5 IT8.7/1 target directly from Provia's Beer-Lambert dyes
-    densitometer = build_spectral_densitometer(pipe.stock, pipe.lightbox_tables)
+    densitometer = build_spectral_densitometer(pipe.stock, pipe.readout_tables)
     d_min = densitometer.d_min_spectrum.astype(np.float64)
     dyes = densitometer.weighted_dyes.astype(np.float64)
     flare = float(densitometer.viewing_flare)
@@ -546,7 +546,7 @@ def test_optional_it8_dye_space_check_parser_hash_and_skip(tmp_path: Path) -> No
             target_id="SYNTH_IT8", standard="IT8.7/1", sha256=good_sha, illuminant="D65"
         ),
     )
-    res = measure_dye_space_it8_check(good_stock, pipe.lightbox_tables, target_path=it8_file)
+    res = measure_dye_space_it8_check(good_stock, pipe.readout_tables, target_path=it8_file)
     assert res is not None
     assert res.n_patches == 18
     assert res.n_neutral_patches == 10
@@ -558,7 +558,7 @@ def test_optional_it8_dye_space_check_parser_hash_and_skip(tmp_path: Path) -> No
 
     # IT8 dye-space audit must be bit-identical across scanner and lightbox readout tables
     res_lb = measure_dye_space_it8_check(
-        good_stock, pipe.get_lightbox_tables("lightbox"), target_path=it8_file
+        good_stock, pipe.get_readout_tables("lightbox"), target_path=it8_file
     )
     assert res_lb is not None
     assert res_lb.gamut_area_ratio == res.gamut_area_ratio
@@ -571,7 +571,7 @@ def test_optional_it8_dye_space_check_parser_hash_and_skip(tmp_path: Path) -> No
         ),
     )
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
-        measure_dye_space_it8_check(bad_stock, pipe.lightbox_tables, target_path=it8_file)
+        measure_dye_space_it8_check(bad_stock, pipe.readout_tables, target_path=it8_file)
 
 
 def test_benchmark_cli_writes_json_markdown_and_svg_plots(tmp_path: Path) -> None:
@@ -667,11 +667,11 @@ def test_benchmark_cli_with_target_writes_visual_artifacts_in_out_dir(tmp_path: 
 
 def test_push_processing_increases_speed_and_contrast_in_sensitometry() -> None:
     """Verify --push +1 increases effective speed (~+1 EV) and contrast while -1 softens both."""
-    pipe = E6Pipeline.from_stock("provia_100f")
+    pipe = FilmPipeline.from_stock("provia_100f")
     hd_pull = measure_hd_curve(
         pipe.stock,
         pipe.spectral_tables,
-        pipe.lightbox_tables,
+        pipe.readout_tables,
         pipe.calibrated_crystals,
         patch_px=32,
         samples_per_pixel=4,
@@ -681,7 +681,7 @@ def test_push_processing_increases_speed_and_contrast_in_sensitometry() -> None:
     hd_nom = measure_hd_curve(
         pipe.stock,
         pipe.spectral_tables,
-        pipe.lightbox_tables,
+        pipe.readout_tables,
         pipe.calibrated_crystals,
         patch_px=32,
         samples_per_pixel=4,
@@ -691,7 +691,7 @@ def test_push_processing_increases_speed_and_contrast_in_sensitometry() -> None:
     hd_push = measure_hd_curve(
         pipe.stock,
         pipe.spectral_tables,
-        pipe.lightbox_tables,
+        pipe.readout_tables,
         pipe.calibrated_crystals,
         patch_px=32,
         samples_per_pixel=4,
@@ -713,11 +713,11 @@ def test_push_processing_increases_speed_and_contrast_in_sensitometry() -> None:
 
 def test_stand_agitation_boosts_mackie_mtf_without_shifting_midgray() -> None:
     """Verify stand agitation increases 5-15 cy/mm Mackie MTF overshoot with invariant mid-gray."""
-    pipe = E6Pipeline.from_stock("provia_100f")
+    pipe = FilmPipeline.from_stock("provia_100f")
     hd_rot = measure_hd_curve(
         pipe.stock,
         pipe.spectral_tables,
-        pipe.lightbox_tables,
+        pipe.readout_tables,
         pipe.calibrated_crystals,
         patch_px=32,
         samples_per_pixel=4,
@@ -727,7 +727,7 @@ def test_stand_agitation_boosts_mackie_mtf_without_shifting_midgray() -> None:
     hd_inter = measure_hd_curve(
         pipe.stock,
         pipe.spectral_tables,
-        pipe.lightbox_tables,
+        pipe.readout_tables,
         pipe.calibrated_crystals,
         patch_px=32,
         samples_per_pixel=4,
@@ -737,7 +737,7 @@ def test_stand_agitation_boosts_mackie_mtf_without_shifting_midgray() -> None:
     hd_stand = measure_hd_curve(
         pipe.stock,
         pipe.spectral_tables,
-        pipe.lightbox_tables,
+        pipe.readout_tables,
         pipe.calibrated_crystals,
         patch_px=32,
         samples_per_pixel=4,
@@ -752,7 +752,7 @@ def test_stand_agitation_boosts_mackie_mtf_without_shifting_midgray() -> None:
     mtf_rot = measure_slanted_edge_mtf(
         pipe.stock,
         pipe.spectral_tables,
-        pipe.lightbox_tables,
+        pipe.readout_tables,
         pipe.calibrated_crystals,
         hd=hd_rot,
         height_px=256,
@@ -764,7 +764,7 @@ def test_stand_agitation_boosts_mackie_mtf_without_shifting_midgray() -> None:
     mtf_inter = measure_slanted_edge_mtf(
         pipe.stock,
         pipe.spectral_tables,
-        pipe.lightbox_tables,
+        pipe.readout_tables,
         pipe.calibrated_crystals,
         hd=hd_inter,
         height_px=256,
@@ -776,7 +776,7 @@ def test_stand_agitation_boosts_mackie_mtf_without_shifting_midgray() -> None:
     mtf_stand = measure_slanted_edge_mtf(
         pipe.stock,
         pipe.spectral_tables,
-        pipe.lightbox_tables,
+        pipe.readout_tables,
         pipe.calibrated_crystals,
         hd=hd_stand,
         height_px=256,
@@ -798,11 +798,11 @@ def test_stand_agitation_boosts_mackie_mtf_without_shifting_midgray() -> None:
 
 def test_nps_texture_and_multi_density_granularity() -> None:
     """Verify radial NPS bands capture dye-cloud roll-off and multi-density RMS spans tones."""
-    pipe = E6Pipeline.from_stock("provia_100f")
+    pipe = FilmPipeline.from_stock("provia_100f")
     hd = measure_hd_curve(
         pipe.stock,
         pipe.spectral_tables,
-        pipe.lightbox_tables,
+        pipe.readout_tables,
         pipe.calibrated_crystals,
         patch_px=32,
         samples_per_pixel=4,
@@ -810,7 +810,7 @@ def test_nps_texture_and_multi_density_granularity() -> None:
     )
     gran = measure_iso10508_granularity(
         pipe.stock,
-        pipe.lightbox_tables,
+        pipe.readout_tables,
         pipe.calibrated_crystals,
         exposure_at_net_d1=hd.exposure_at_net_d1,
         patch_size_px=768,
@@ -836,11 +836,11 @@ def test_nps_texture_and_multi_density_granularity() -> None:
 
 def test_hdr_halation_profile_and_red_dominance() -> None:
     """Verify HDR specular disc produces clean core shoulder and red-dominant slide halo lift."""
-    pipe = E6Pipeline.from_stock("provia_100f")
+    pipe = FilmPipeline.from_stock("provia_100f")
     hal = measure_halation_profile(
         pipe.stock,
         pipe.spectral_tables,
-        pipe.lightbox_tables,
+        pipe.readout_tables,
         pipe.calibrated_crystals,
         samples_per_pixel=8,
         seed=707,
@@ -860,11 +860,11 @@ def test_hdr_halation_profile_and_red_dominance() -> None:
 
 def test_spatial_chemistry_boundary_mackie_and_iie() -> None:
     """Verify isolated Stage 3 2D chemistry produces border contrast boost and IIE edge shifts."""
-    pipe = E6Pipeline.from_stock("provia_100f")
+    pipe = FilmPipeline.from_stock("provia_100f")
     sc_rot = measure_spatial_chemistry_boundary(
         pipe.stock,
         pipe.spectral_tables,
-        pipe.lightbox_tables,
+        pipe.readout_tables,
         pipe.calibrated_crystals,
         samples_per_pixel=8,
         seed=808,
@@ -873,7 +873,7 @@ def test_spatial_chemistry_boundary_mackie_and_iie() -> None:
     sc_stand = measure_spatial_chemistry_boundary(
         pipe.stock,
         pipe.spectral_tables,
-        pipe.lightbox_tables,
+        pipe.readout_tables,
         pipe.calibrated_crystals,
         samples_per_pixel=8,
         seed=808,
@@ -1018,9 +1018,9 @@ def test_report_metadata_and_dynamic_hd_svg_bounds() -> None:
 
 def test_scanner_vs_lightbox_sensitometry_invariance_and_colorimetry_lift() -> None:
     """Verify ISO 5-3 sensitometry is readout-invariant while scanner lifts CC24 chroma."""
-    p_pipe = E6Pipeline.from_stock("provia_100f")
-    p_scan = p_pipe.get_lightbox_tables("scanner")
-    p_lb = p_pipe.get_lightbox_tables("lightbox")
+    p_pipe = FilmPipeline.from_stock("provia_100f")
+    p_scan = p_pipe.get_readout_tables("scanner")
+    p_lb = p_pipe.get_readout_tables("lightbox")
 
     # H&D, ISO 10508 RMS granularity, and slanted-edge MTF must be bit-identical across modes
     hd_scan = measure_hd_curve(
@@ -1091,11 +1091,11 @@ def test_scanner_vs_lightbox_sensitometry_invariance_and_colorimetry_lift() -> N
 
     # Narrowband LED scanner lifts CC24 chroma ratio over broadband lightbox on all stocks
     for stock_key in ("provia_100f", "velvia_100", "velvia_50"):
-        pipe = E6Pipeline.from_stock(stock_key)
+        pipe = FilmPipeline.from_stock(stock_key)
         col_scan = measure_colorimetry_audit(
             pipe.stock,
             pipe.spectral_tables,
-            pipe.get_lightbox_tables("scanner"),
+            pipe.get_readout_tables("scanner"),
             pipe.calibrated_crystals,
             patch_px=32,
             samples_per_pixel=4,
@@ -1104,7 +1104,7 @@ def test_scanner_vs_lightbox_sensitometry_invariance_and_colorimetry_lift() -> N
         col_lb = measure_colorimetry_audit(
             pipe.stock,
             pipe.spectral_tables,
-            pipe.get_lightbox_tables("lightbox"),
+            pipe.get_readout_tables("lightbox"),
             pipe.calibrated_crystals,
             patch_px=32,
             samples_per_pixel=4,
@@ -1312,12 +1312,12 @@ def test_batched_uniform_chemistry_matches_2d_patches() -> None:
     )
 
     for stock_key in ("provia_100f", "velvia_100", "velvia_50"):
-        pipe = E6Pipeline.from_stock(stock_key)
+        pipe = FilmPipeline.from_stock(stock_key)
         sens = pipe.calibrated_crystals.base_sensitivities_rgb
         row = mx.array(probes[None, :, :])
 
         for push_stops, agitation in regimes:
-            dev_batch, inh_batch = solve_e6_first_developer_chemistry(
+            dev_batch, inh_batch = solve_developer_chemistry(
                 row,
                 pipe.stock,
                 sens,
@@ -1328,7 +1328,7 @@ def test_batched_uniform_chemistry_matches_2d_patches() -> None:
             )
             for idx, rgb in enumerate(probes):
                 patch = mx.array(np.broadcast_to(rgb, (8, 8, 3)).copy())
-                dev_2d, inh_2d = solve_e6_first_developer_chemistry(
+                dev_2d, inh_2d = solve_developer_chemistry(
                     patch, pipe.stock, sens, 6.0, push_stops=push_stops, agitation=agitation
                 )
                 mx.eval(dev_2d, inh_2d)
@@ -1342,14 +1342,14 @@ def test_batched_uniform_chemistry_matches_2d_patches() -> None:
 
 def test_velvia_100_sensitometry_granularity_mtf_and_character() -> None:
     """Verify Velvia 100 (AF3-202E) tracks Status A H&D, RMS 8, MTF50 ~45, and vivid chroma."""
-    p_pipe = E6Pipeline.from_stock("provia_100f")
-    v100_pipe = E6Pipeline.from_stock("velvia_100")
-    v50_pipe = E6Pipeline.from_stock("velvia_50")
+    p_pipe = FilmPipeline.from_stock("provia_100f")
+    v100_pipe = FilmPipeline.from_stock("velvia_100")
+    v50_pipe = FilmPipeline.from_stock("velvia_50")
 
     p_hd = measure_hd_curve(
         p_pipe.stock,
         p_pipe.spectral_tables,
-        p_pipe.lightbox_tables,
+        p_pipe.readout_tables,
         p_pipe.calibrated_crystals,
         patch_px=32,
         samples_per_pixel=4,
@@ -1358,7 +1358,7 @@ def test_velvia_100_sensitometry_granularity_mtf_and_character() -> None:
     v100_hd = measure_hd_curve(
         v100_pipe.stock,
         v100_pipe.spectral_tables,
-        v100_pipe.lightbox_tables,
+        v100_pipe.readout_tables,
         v100_pipe.calibrated_crystals,
         patch_px=32,
         samples_per_pixel=4,
@@ -1367,7 +1367,7 @@ def test_velvia_100_sensitometry_granularity_mtf_and_character() -> None:
     v50_hd = measure_hd_curve(
         v50_pipe.stock,
         v50_pipe.spectral_tables,
-        v50_pipe.lightbox_tables,
+        v50_pipe.readout_tables,
         v50_pipe.calibrated_crystals,
         patch_px=32,
         samples_per_pixel=4,
@@ -1395,7 +1395,7 @@ def test_velvia_100_sensitometry_granularity_mtf_and_character() -> None:
     # ISO 10508 RMS granularity: fine (target 8), strictly finer than Velvia 50, Selwyn scaling
     v100_gran = measure_iso10508_granularity(
         v100_pipe.stock,
-        v100_pipe.lightbox_tables,
+        v100_pipe.readout_tables,
         v100_pipe.calibrated_crystals,
         exposure_at_net_d1=v100_hd.exposure_at_net_d1,
         patch_size_px=1536,
@@ -1405,7 +1405,7 @@ def test_velvia_100_sensitometry_granularity_mtf_and_character() -> None:
     )
     v50_gran = measure_iso10508_granularity(
         v50_pipe.stock,
-        v50_pipe.lightbox_tables,
+        v50_pipe.readout_tables,
         v50_pipe.calibrated_crystals,
         exposure_at_net_d1=v50_hd.exposure_at_net_d1,
         patch_size_px=1536,
@@ -1422,7 +1422,7 @@ def test_velvia_100_sensitometry_granularity_mtf_and_character() -> None:
     v100_mtf = measure_slanted_edge_mtf(
         v100_pipe.stock,
         v100_pipe.spectral_tables,
-        v100_pipe.lightbox_tables,
+        v100_pipe.readout_tables,
         v100_pipe.calibrated_crystals,
         hd=v100_hd,
         height_px=256,
@@ -1440,7 +1440,7 @@ def test_velvia_100_sensitometry_granularity_mtf_and_character() -> None:
     p_col = measure_colorimetry_audit(
         p_pipe.stock,
         p_pipe.spectral_tables,
-        p_pipe.lightbox_tables,
+        p_pipe.readout_tables,
         p_pipe.calibrated_crystals,
         patch_px=32,
         samples_per_pixel=8,
@@ -1449,7 +1449,7 @@ def test_velvia_100_sensitometry_granularity_mtf_and_character() -> None:
     v100_col = measure_colorimetry_audit(
         v100_pipe.stock,
         v100_pipe.spectral_tables,
-        v100_pipe.lightbox_tables,
+        v100_pipe.readout_tables,
         v100_pipe.calibrated_crystals,
         patch_px=32,
         samples_per_pixel=8,

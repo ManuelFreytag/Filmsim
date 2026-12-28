@@ -9,7 +9,7 @@ from typing import Literal
 import yaml
 
 from src.physics.chemistry import AgitationMode
-from src.physics.lightbox import DEFAULT_READOUT_MODE, ReadoutMode
+from src.physics.readout import DEFAULT_READOUT_MODE, ReadoutMode
 from src.utils.stocks import DensitometryMode
 
 GateStatus = Literal["PASS", "FAIL", "SKIP"]

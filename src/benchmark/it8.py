@@ -16,7 +16,7 @@ with warnings.catch_warnings():
     import colour
 
 from src.benchmark.specs import DyeSpaceIT8CheckResult
-from src.physics.lightbox import LightboxTables, build_spectral_densitometer
+from src.physics.readout import ReadoutTables, build_spectral_densitometer
 from src.physics.spectral_luts import filmsim_cache_dir
 from src.utils.colorimetry import (
     D65_WHITE_XYZ,
@@ -165,7 +165,7 @@ def _convex_hull_area_2d(points_ab: np.ndarray) -> float:
 
 def measure_dye_space_it8_check(
     stock: FilmStock,
-    lightbox_tables: LightboxTables,
+    lightbox_tables: ReadoutTables,
     *,
     target_path: str | Path | None = None,
 ) -> DyeSpaceIT8CheckResult | None:

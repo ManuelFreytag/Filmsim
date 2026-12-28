@@ -31,7 +31,7 @@ from src.physics.spectral_luts import (
     load_spectral_lut,
     xyz_to_tc_b,
 )
-from src.pipeline import E6Pipeline
+from src.pipeline import FilmPipeline
 from src.utils.colorimetry import REC2020_TO_XYZ_D65, XYZ_D65_TO_REC2020
 from src.utils.stocks import load_stock
 from tests.helpers import evaluate_actinic_lut_cpu, upsample_xyz_to_spectra
@@ -171,8 +171,8 @@ def test_dropin_local_toml_supports_reflectance_non_d65_and_irradiance(tmp_path:
     with pytest.raises(ValueError, match="Unknown spectral upsampler"):
         load_spectral_lut("nonexistent_upsampler")
 
-    pipe_d65 = E6Pipeline.from_stock("provia_100f", upsampler=refl_d65)
-    pipe_e = E6Pipeline.from_stock("provia_100f", upsampler=refl_e)
+    pipe_d65 = FilmPipeline.from_stock("provia_100f", upsampler=refl_d65)
+    pipe_e = FilmPipeline.from_stock("provia_100f", upsampler=refl_e)
     assert pipe_d65 is not pipe_e
     assert pipe_d65.spectral_tables.upsampler_id == "synth_d65"
     assert pipe_e.spectral_tables.upsampler_id == "synth_illum_e"
@@ -281,11 +281,11 @@ def test_stage1_ground_truth_arctic2026_accuracy_gates() -> None:
         "velvia_50": ((0.20, 3.05), (0.13, 2.8)),
     }
     for stock_key, ((cc_rms_max, cc_de_max), (sf_rms_max, sf_de_max)) in gates.items():
-        pipe = E6Pipeline.from_stock(stock_key, upsampler="arctic2026")
+        pipe = FilmPipeline.from_stock(stock_key, upsampler="arctic2026")
         audit = measure_spectral_upsampling_ground_truth(
             pipe.stock,
             pipe.spectral_tables,
-            pipe.lightbox_tables,
+            pipe.readout_tables,
             pipe.calibrated_crystals,
             patch_px=24,
             samples_per_pixel=4,
@@ -306,11 +306,11 @@ def test_stage1_ground_truth_athanor2027_accuracy_gates() -> None:
         "velvia_50": ((0.14, 2.55), (0.15, 4.1)),
     }
     for stock_key, ((cc_rms_max, cc_de_max), (sf_rms_max, sf_de_max)) in gates.items():
-        pipe = E6Pipeline.from_stock(stock_key, upsampler="athanor")
+        pipe = FilmPipeline.from_stock(stock_key, upsampler="athanor")
         audit = measure_spectral_upsampling_ground_truth(
             pipe.stock,
             pipe.spectral_tables,
-            pipe.lightbox_tables,
+            pipe.readout_tables,
             pipe.calibrated_crystals,
             patch_px=24,
             samples_per_pixel=4,

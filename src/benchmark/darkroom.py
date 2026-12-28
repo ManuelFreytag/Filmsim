@@ -23,9 +23,9 @@ from src.benchmark.specs import (
     load_reference_specs,
 )
 from src.physics.chemistry import AgitationMode
-from src.physics.lightbox import DEFAULT_READOUT_MODE, ReadoutMode
+from src.physics.readout import DEFAULT_READOUT_MODE, ReadoutMode
 from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
-from src.pipeline import E6Pipeline
+from src.pipeline import FilmPipeline
 
 DARKROOM_PUSH_STOPS: tuple[float, ...] = (-1.0, 0.0, 1.0, 2.0)
 DARKROOM_AGITATION_MODES: tuple[AgitationMode, ...] = ("rotary", "intermittent", "stand")
@@ -53,11 +53,11 @@ def measure_darkroom_matrix(
     t0 = time.perf_counter()
     ref_specs = specs if specs is not None else load_reference_specs()
     preset = ref_specs.presets["fast" if fast else "full"]
-    pipeline = E6Pipeline.from_stock(stock_name_or_path, upsampler=upsampler)
+    pipeline = FilmPipeline.from_stock(stock_name_or_path, upsampler=upsampler)
     stock = pipeline.stock
     tables = pipeline.spectral_tables
     calibrated = pipeline.calibrated_crystals
-    scanner_lb = pipeline.get_lightbox_tables("scanner")
+    scanner_lb = pipeline.get_readout_tables("scanner")
 
     def _measure_hd(push: float, agitation: AgitationMode) -> HDCharacteristicResult:
         """Run an H&D curve sweep for one push/agitation pair using the active preset."""
@@ -173,7 +173,7 @@ def measure_darkroom_matrix(
             col_mode = measure_colorimetry_audit(
                 stock,
                 tables,
-                pipeline.get_lightbox_tables(rmode),
+                pipeline.get_readout_tables(rmode),
                 calibrated,
                 specs=ref_specs,
                 patch_px=preset.color_patch_px,

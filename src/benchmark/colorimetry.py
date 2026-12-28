@@ -29,8 +29,8 @@ from src.benchmark.specs import (
 from src.benchmark.synthetic_target import COLORCHECKER_24_LINEAR_SRGB
 from src.physics.chemistry import AgitationMode
 from src.physics.crystals import CalibratedCrystalParams
-from src.physics.lightbox import (
-    LightboxTables,
+from src.physics.readout import (
+    ReadoutTables,
     apply_cmy_spectral_lut,
     gamut_map_linear_rgb,
 )
@@ -114,7 +114,7 @@ def _signed_hue_diff_deg(lab_ref: np.ndarray, lab_test: np.ndarray) -> float:
 def _develop_actinic_patches(
     actinic_patches: np.ndarray,
     stock: FilmStock,
-    lightbox_tables: LightboxTables,
+    lightbox_tables: ReadoutTables,
     calibrated: CalibratedCrystalParams,
     *,
     patch_px: int,
@@ -196,7 +196,7 @@ def _audit_reflectance_dataset(
     reflectances: np.ndarray,
     stock: FilmStock,
     tables: SpectralTables,
-    lightbox_tables: LightboxTables,
+    lightbox_tables: ReadoutTables,
     calibrated: CalibratedCrystalParams,
     obs_d65: np.ndarray,
     sens_taking_norm: np.ndarray,
@@ -288,7 +288,7 @@ def _audit_reflectance_dataset(
 def measure_spectral_upsampling_ground_truth(
     stock: FilmStock,
     tables: SpectralTables,
-    lightbox_tables: LightboxTables,
+    lightbox_tables: ReadoutTables,
     calibrated: CalibratedCrystalParams,
     *,
     specs: ReferenceSpecs | None = None,
@@ -435,7 +435,7 @@ def _max_polyline_bend_deg(
 def measure_planckian_sweep(
     stock: FilmStock,
     tables: SpectralTables,
-    lightbox_tables: LightboxTables,
+    lightbox_tables: ReadoutTables,
     calibrated: CalibratedCrystalParams,
     *,
     temperatures_k: tuple[float, ...] = _PLANCKIAN_TEMPERATURES_K,
@@ -600,7 +600,7 @@ def _compute_sector_audits(
 def measure_colorimetry_audit(
     stock: FilmStock,
     tables: SpectralTables,
-    lightbox_tables: LightboxTables,
+    lightbox_tables: ReadoutTables,
     calibrated: CalibratedCrystalParams,
     specs: ReferenceSpecs | None = None,
     patch_px: int = 48,

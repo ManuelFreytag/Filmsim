@@ -17,10 +17,10 @@ from src.benchmark.specs import (
     HDDatasheetFitResult,
     HDRegionError,
 )
-from src.physics.chemistry import AgitationMode, solve_e6_first_developer_chemistry
+from src.physics.chemistry import AgitationMode, solve_developer_chemistry
 from src.physics.crystals import CalibratedCrystalParams, simulate_crystals_and_dye_clouds
-from src.physics.lightbox import (
-    LightboxTables,
+from src.physics.readout import (
+    ReadoutTables,
     build_spectral_densitometer,
     default_densitometry_for_process,
 )
@@ -42,7 +42,7 @@ def solve_uniform_chemistry(
 ) -> tuple[float, np.ndarray]:
     """Evaluate Stage 3 uniform-field chemistry through the real solver without diffusion."""
     patch = mx.array(np.asarray(actinic_rgb, dtype=np.float32).reshape(1, 1, 3))
-    dev_map, inh_map = solve_e6_first_developer_chemistry(
+    dev_map, inh_map = solve_developer_chemistry(
         patch,
         stock=stock,
         base_sensitivities_rgb=base_sensitivities_rgb,
@@ -71,7 +71,7 @@ def develop_uniform_patch_strip(
     patches_f32 = np.asarray(actinic_patches, dtype=np.float32)
     strip_w = patches_f32.shape[0] * patch_px
     exp_row = mx.array(patches_f32[None, :, :])
-    dev_row, inh_row = solve_e6_first_developer_chemistry(
+    dev_row, inh_row = solve_developer_chemistry(
         exp_row,
         stock=stock,
         base_sensitivities_rgb=calibrated.base_sensitivities_rgb,
@@ -188,7 +188,7 @@ def _evaluate_hd_datasheet_fit(
 def measure_hd_curve(
     stock: FilmStock,
     tables: SpectralTables,
-    lightbox_tables: LightboxTables,
+    lightbox_tables: ReadoutTables,
     calibrated: CalibratedCrystalParams,
     n_steps: int = 41,
     log10_h_min: float = -3.0,
@@ -503,7 +503,7 @@ def _sample_aperture_rms_at_net_density(
 
 def measure_iso10508_granularity(
     stock: FilmStock,
-    lightbox_tables: LightboxTables,
+    lightbox_tables: ReadoutTables,
     calibrated: CalibratedCrystalParams,
     exposure_at_net_d1: float,
     sample_pitch_um: float = 0.25,

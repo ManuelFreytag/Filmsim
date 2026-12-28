@@ -1,4 +1,4 @@
-"""Stage 3 E-6 First-Developer 2D reaction-diffusion and iodide inter-image inhibition on MLX."""
+"""Stage 3 2D developer reaction-diffusion and iodide/DIR inter-image inhibition on MLX."""
 
 from __future__ import annotations
 
@@ -70,39 +70,39 @@ def _poisson_tail(expected_photons: mx.array, threshold: int) -> mx.array:
     return mx.where(nonnegative_photons >= saturation_cutoff, 1.0, developed_probability)
 
 
-def _expected_first_dev_fraction(
+def _expected_silver_demand(
     actinic_exposure: mx.array,
     stock: FilmStock,
     base_sensitivities_rgb: tuple[float, float, float],
 ) -> mx.array:
-    """Compute smooth analytical expected crystal reduction fraction in E-6 First Developer.
+    """Compute smooth analytical expected crystal reduction fraction across 3 or 4 layers.
 
-    Evaluates the T-photon Poisson latent-image threshold `P(N >= photon_threshold)` across the
-    3 speed sub-layers (Slow, Medium, Fast) using each sub-layer's median crystal area.
+    Evaluates the T-photon Poisson latent-image threshold `P(N >= photon_threshold)` across
+    per-channel speed sub-layers (Slow, Medium, Fast). When a 4th cyan-sensitive layer is present,
+    channel 3 uses Green's crystal area/sublayers/sensitivity (anchored at 18% mid-gray).
     """
-    sensitivity_vector = mx.array(np.array(base_sensitivities_rgb, dtype=np.float32))[None, None, :]
-    mean_areas = np.array(
-        [np.pi * (layer.mean_radius_um**2) for layer in stock.crystals.layers_rgb],
-        dtype=np.float32,
-    )
-    crystal_area_vector = mx.array(mean_areas)[None, None, :]
+    n_channels = int(actinic_exposure.shape[-1])
     threshold = stock.crystals.photon_threshold
+    channel_fractions: list[mx.array] = []
 
-    total_fraction = mx.zeros_like(actinic_exposure)
-    for sublayer in stock.crystals.sublayers:
-        sublayer_area = crystal_area_vector * float(sublayer.radius_factor**2)
-        expected_photons = mx.maximum(
-            actinic_exposure
-            * sensitivity_vector
-            * sublayer_area
-            * float(sublayer.sensitivity_factor),
-            0.0,
-        )
-        total_fraction = total_fraction + float(sublayer.weight) * _poisson_tail(
-            expected_photons, threshold
-        )
+    for ch in range(n_channels):
+        ref_ch = ch if ch < 3 else 1
+        layer = stock.crystals.layers_rgb[ref_ch]
+        mean_area = float(math.pi * (layer.mean_radius_um**2))
+        base_s = float(base_sensitivities_rgb[ref_ch])
+        ch_exp = actinic_exposure[:, :, ch]
+        ch_total = mx.zeros_like(ch_exp)
+        for sublayer in stock.crystals.sublayers_rgb[ref_ch]:
+            sub_scale = base_s * mean_area * float(sublayer.radius_factor**2) * float(
+                sublayer.sensitivity_factor
+            )
+            expected_photons = mx.maximum(ch_exp * sub_scale, 0.0)
+            ch_total = ch_total + float(sublayer.weight) * _poisson_tail(
+                expected_photons, threshold
+            )
+        channel_fractions.append(ch_total)
 
-    return total_fraction
+    return mx.stack(channel_fractions, axis=-1)
 
 
 def _downsample_for_diffusion(
@@ -246,7 +246,7 @@ def _compile_pde_step(
         agitation_rate: mx.array,
     ) -> tuple[mx.array, mx.array]:
         active_rate = silver_demand_rgb * developer_activity[:, :, None]
-        mean_rate = mx.mean(active_rate, axis=-1)
+        mean_rate = mx.mean(active_rate[:, :, :3], axis=-1)
 
         next_developer = mx.clip(
             developer_activity
@@ -273,6 +273,17 @@ def _compile_pde_step(
     return _step
 
 
+def _build_inter_image_matrix_t(stock: FilmStock, n_channels: int) -> np.ndarray:
+    """Build `(C_src, 3_dst)` transpose of the inter-image / DIR inhibition matrix."""
+    iie_3x3_t = np.array(stock.chemistry.inter_image_matrix, dtype=np.float64).T
+    if n_channels <= 3:
+        return iie_3x3_t
+    row_4 = np.array(stock.chemistry.cyan_4th_dir_weights or (0.0, 0.0, 0.0), dtype=np.float64)[
+        None, :
+    ]
+    return np.concatenate([iie_3x3_t, row_4], axis=0)
+
+
 def _solve_uniform_ode(
     exposures: np.ndarray,
     stock: FilmStock,
@@ -281,17 +292,20 @@ def _solve_uniform_ode(
     dev_time_factor: float = 1.0,
     exhaustion_scale: float = 1.0,
     agitation_scale: float = 1.0,
+    n_channels: int = 3,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Integrate the 0D uniform-field E-6 First-Developer ODE over 1D neutral exposures."""
+    """Integrate the 0D uniform-field developer ODE over 1D neutral exposures."""
     exp_arr = np.asarray(exposures, dtype=np.float64).reshape(-1)
     threshold = max(1, stock.crystals.photon_threshold)
-    demand_rgb = np.zeros((exp_arr.size, 3), dtype=np.float64)
-    for ch, layer in enumerate(stock.crystals.layers_rgb):
+    demand = np.zeros((exp_arr.size, n_channels), dtype=np.float64)
+    for ch in range(n_channels):
+        ref_ch = ch if ch < 3 else 1
+        layer = stock.crystals.layers_rgb[ref_ch]
         mean_area = math.pi * (layer.mean_radius_um**2)
-        base_s = float(base_sensitivities_rgb[ch])
-        for sub in stock.crystals.sublayers:
+        base_s = float(base_sensitivities_rgb[ref_ch])
+        for sub in stock.crystals.sublayers_rgb[ref_ch]:
             mu = exp_arr * base_s * mean_area * (sub.radius_factor**2) * sub.sensitivity_factor
-            demand_rgb[:, ch] += sub.weight * np.clip(
+            demand[:, ch] += sub.weight * np.clip(
                 1.0 - pdtr(threshold - 1, np.maximum(mu, 0.0)), 0.0, 1.0
             )
 
@@ -300,26 +314,26 @@ def _solve_uniform_ode(
         return (
             np.ones(exp_arr.size, dtype=np.float64),
             np.zeros((exp_arr.size, 3), dtype=np.float64),
-            demand_rgb,
+            demand,
         )
 
     dt = float(dev_time_factor) / float(steps)
     exhaustion = float(stock.chemistry.exhaustion_strength) * float(exhaustion_scale)
     agitation = float(stock.chemistry.agitation_rate) * float(agitation_scale)
-    iie_t = np.array(stock.chemistry.inter_image_matrix, dtype=np.float64).T
+    iie_t = _build_inter_image_matrix_t(stock, n_channels)
 
     dev = np.ones(exp_arr.size, dtype=np.float64)
     inh = np.zeros((exp_arr.size, 3), dtype=np.float64)
     for _ in range(steps):
-        active_rate = demand_rgb * dev[:, None]
-        mean_rate = np.mean(active_rate, axis=-1)
+        active_rate = demand * dev[:, None]
+        mean_rate = np.mean(active_rate[:, :3], axis=-1)
         dev = np.clip(
             dev + dt * (-exhaustion * mean_rate + agitation * (1.0 - dev)),
             _DEV_ACTIVITY_MIN,
             _DEV_ACTIVITY_MAX,
         )
         inh = np.maximum(inh + dt * (active_rate @ iie_t - _INHIBITOR_DECAY_RATE * inh), 0.0)
-    return dev, inh, demand_rgb
+    return dev, inh, demand
 
 
 def uniform_first_developer_activity(
@@ -327,17 +341,18 @@ def uniform_first_developer_activity(
     stock: FilmStock,
     base_sensitivities_rgb: tuple[float, float, float],
 ) -> np.ndarray:
-    """Evaluate normalized 0D uniform-field E-6 First-Developer activity for neutral exposures."""
+    """Evaluate normalized 0D uniform-field developer activity for neutral exposures."""
     exp_arr = np.asarray(exposures, dtype=np.float64)
     if stock.chemistry.diffusion_steps <= 0:
         return np.ones(exp_arr.shape, dtype=np.float64)
     exp_all = np.concatenate([exp_arr.reshape(-1), np.array([0.18], dtype=np.float64)])
-    dev, _, _ = _solve_uniform_ode(exp_all, stock, base_sensitivities_rgb)
+    n_ch = 4 if stock.has_fourth_layer else 3
+    dev, _, _ = _solve_uniform_ode(exp_all, stock, base_sensitivities_rgb, n_channels=n_ch)
     d_eq = max(float(dev[-1]), _DEV_ACTIVITY_MIN)
     return np.clip(dev[:-1] / d_eq, _DEV_NORM_MIN, _DEV_NORM_MAX).reshape(exp_arr.shape)
 
 
-def solve_e6_first_developer_chemistry(
+def solve_developer_chemistry(
     actinic_exposure: mx.array,
     stock: FilmStock,
     base_sensitivities_rgb: tuple[float, float, float],
@@ -347,18 +362,11 @@ def solve_e6_first_developer_chemistry(
     *,
     spatial_diffusion: bool = True,
 ) -> tuple[mx.array, mx.array]:
-    """Solve 2D E-6 First-Developer exhaustion and inter-layer iodide inhibition fields.
+    """Solve 2D developer exhaustion and cross-layer iodide/DIR inhibition fields (E-6 & C-41).
 
-    Supports physical E-6 darkroom controls:
-    - `push_stops` in `[-1.0, +2.0]`: modulates First-Developer immersion time, effective speed
-      (`2**push_stops`), exhaustion horizon, and induction-period contrast steepening.
-    - `agitation` in `{"rotary", "intermittent", "stand"}`: modulates bulk developer replenishment
-      and boundary-layer exhaustion for subtle vs. pronounced Mackie-line border acutance while
-      keeping uniform 18% neutral gray anchored at unity.
-    - `spatial_diffusion`: when `False`, disables lateral diffusion so a batch of isolated uniform
-      patches can be solved identically in a single `(1, N, 3)` dispatch.
-
-    Returns `(dev_activity, iodide_inhibition)` at full `(H, W)` resolution.
+    Accepts 3-channel `(H, W, 3)` or 4-channel `(H, W, 4)` (Fujifilm 4th cyan layer) actinic
+    exposure and always returns `(dev_activity: (H, W), inhibition: (H, W, 3))` targeting the
+    three dye-forming layers.
     """
     push = validate_push_stops(push_stops)
     agitation_mode = validate_agitation_mode(agitation)
@@ -367,7 +375,7 @@ def solve_e6_first_developer_chemistry(
     speed_mult = float(2.0**push)
     dev_time_factor = 1.0 + 0.38 * push
 
-    height, width, _ = actinic_exposure.shape
+    height, width, n_channels = actinic_exposure.shape
     chemistry = stock.chemistry
     if chemistry.diffusion_steps <= 0:
         return (
@@ -388,7 +396,7 @@ def solve_e6_first_developer_chemistry(
     coarse_height, coarse_width, _ = coarse_exposure.shape
 
     effective_exposure = coarse_exposure * speed_mult if push != 0.0 else coarse_exposure
-    silver_demand_rgb = _expected_first_dev_fraction(
+    silver_demand_rgb = _expected_silver_demand(
         effective_exposure, stock, base_sensitivities_rgb
     )
     mx.eval(silver_demand_rgb)
@@ -418,8 +426,8 @@ def solve_e6_first_developer_chemistry(
     developer_activity = mx.ones((coarse_height, coarse_width), dtype=mx.float32)
     iodide_inhibition = mx.zeros((coarse_height, coarse_width, 3), dtype=mx.float32)
     inter_image_matrix = mx.array(
-        np.array(chemistry.inter_image_matrix, dtype=np.float32).T
-    )  # (3_src, 3_dst)
+        _build_inter_image_matrix_t(stock, n_channels).astype(np.float32)
+    )  # (C_src, 3_dst)
 
     for step in range(chemistry.diffusion_steps):
         developer_activity, iodide_inhibition = step_fn(
@@ -446,19 +454,25 @@ def solve_e6_first_developer_chemistry(
         dev_time_factor=dev_time_factor,
         exhaustion_scale=exhaustion_scale,
         agitation_scale=agitation_scale,
+        n_channels=n_channels,
     )
     midgray_dev_equilibrium = max(float(dev_eq_arr[0]), _DEV_ACTIVITY_MIN)
     midgray_inh_equilibrium = inh_eq_arr[0]
-    mean_demand_midgray = float(np.mean(demand_eq_arr[0]))
+    mean_demand_midgray = float(np.mean(demand_eq_arr[0, :3]))
     developer_normalized = mx.clip(
         developer_activity / midgray_dev_equilibrium, _DEV_NORM_MIN, _DEV_NORM_MAX
     )
 
-    # Push/pull First-Developer speed and induction-period contrast steepening (anchored at unity
-    # at pushed 18% mid-gray so neutral gray speed tracks exact push_stops with zero color cast).
+    # Push/pull speed and induction-period contrast steepening (anchored at unity at pushed
+    # 18% mid-gray so neutral gray speed tracks exact push_stops with zero color cast).
     if push != 0.0:
-        mean_demand = mx.mean(silver_demand_rgb, axis=-1)
-        kinetics_gain = mx.exp((0.45 * push) * (mean_demand - mean_demand_midgray))
+        push_slope = (
+            float(chemistry.push_contrast_slope)
+            if chemistry.push_contrast_slope is not None
+            else stock.process_profile.push_contrast_slope
+        )
+        mean_demand = mx.mean(silver_demand_rgb[:, :, :3], axis=-1)
+        kinetics_gain = mx.exp((push_slope * push) * (mean_demand - mean_demand_midgray))
         developer_output = developer_normalized * speed_mult * kinetics_gain
     else:
         developer_output = developer_normalized

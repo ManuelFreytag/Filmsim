@@ -15,10 +15,10 @@ from src.benchmark.specs import (
     SlantedEdgeMTFResult,
     SpatialChemistryBoundaryResult,
 )
-from src.physics.chemistry import AgitationMode, solve_e6_first_developer_chemistry
+from src.physics.chemistry import AgitationMode, solve_developer_chemistry
 from src.physics.crystals import CalibratedCrystalParams, simulate_crystals_and_dye_clouds
-from src.physics.lightbox import LightboxTables, build_spectral_densitometer
 from src.physics.optics import apply_emulsion_optics
+from src.physics.readout import ReadoutTables, build_spectral_densitometer
 from src.physics.spectral import SpectralTables, apply_actinic_spectral_lut
 from src.utils.stocks import FilmStock
 
@@ -128,7 +128,7 @@ def _analytical_optics_mtf(stock: FilmStock, freqs_cymm: np.ndarray) -> np.ndarr
 def measure_slanted_edge_mtf(
     stock: FilmStock,
     tables: SpectralTables,
-    lightbox_tables: LightboxTables,
+    lightbox_tables: ReadoutTables,
     calibrated: CalibratedCrystalParams,
     hd: HDCharacteristicResult,
     pixel_pitch_um: float = 3.0,
@@ -171,7 +171,7 @@ def measure_slanted_edge_mtf(
 
     actinic_0 = apply_actinic_spectral_lut(edge_rgb, tables)
     actinic_opt = apply_emulsion_optics(actinic_0, stock.optics, pixel_pitch_um=pixel_pitch_um)
-    dev_act, iodide_inh = solve_e6_first_developer_chemistry(
+    dev_act, iodide_inh = solve_developer_chemistry(
         actinic_opt,
         stock=stock,
         base_sensitivities_rgb=calibrated.base_sensitivities_rgb,
@@ -262,7 +262,7 @@ def measure_slanted_edge_mtf(
 def measure_halation_profile(
     stock: FilmStock,
     tables: SpectralTables,
-    lightbox_tables: LightboxTables,
+    lightbox_tables: ReadoutTables,
     calibrated: CalibratedCrystalParams,
     *,
     size_px: int = 384,
@@ -303,7 +303,7 @@ def measure_halation_profile(
 
     actinic_0 = apply_actinic_spectral_lut(scene, tables)
     actinic_opt = apply_emulsion_optics(actinic_0, stock.optics, pixel_pitch_um=pixel_pitch_um)
-    dev_act, iodide_inh = solve_e6_first_developer_chemistry(
+    dev_act, iodide_inh = solve_developer_chemistry(
         actinic_opt,
         stock=stock,
         base_sensitivities_rgb=calibrated.base_sensitivities_rgb,
@@ -395,7 +395,7 @@ def measure_halation_profile(
 def measure_spatial_chemistry_boundary(
     stock: FilmStock,
     tables: SpectralTables,
-    lightbox_tables: LightboxTables,
+    lightbox_tables: ReadoutTables,
     calibrated: CalibratedCrystalParams,
     *,
     width_px: int = 512,
@@ -437,7 +437,7 @@ def measure_spatial_chemistry_boundary(
         scene[:, mid_x:, :] = np.array(right_rgb, dtype=np.float32) * exp_scale
 
         actinic = apply_actinic_spectral_lut(scene, tables)
-        dev_act, iodide_inh = solve_e6_first_developer_chemistry(
+        dev_act, iodide_inh = solve_developer_chemistry(
             actinic,
             stock=stock,
             base_sensitivities_rgb=calibrated.base_sensitivities_rgb,

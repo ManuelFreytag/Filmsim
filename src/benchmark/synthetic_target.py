@@ -11,13 +11,13 @@ import numpy as np
 import tifffile
 from PIL import Image
 
-from src.physics.lightbox import (
+from src.physics.readout import (
     DEFAULT_READOUT_MODE,
     ReadoutMode,
     validate_readout_mode,
 )
 from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
-from src.pipeline import DevelopConfig, E6Pipeline
+from src.pipeline import DevelopConfig, FilmPipeline
 from src.utils.export import (
     DEFAULT_EXPORT_FORMAT,
     ExportFormat,
@@ -258,7 +258,7 @@ def run_synthetic_target_benchmark(
 
     results: list[SyntheticTargetStockResult] = []
     for stock_key in stock_names:
-        pipeline = E6Pipeline.from_stock(stock_key, upsampler=upsampler)
+        pipeline = FilmPipeline.from_stock(stock_key, upsampler=upsampler)
         result = pipeline.develop(scene.linear_rec2020, config=cfg, input_color_space="rec2020")
         written = save_developed_outputs(
             result,

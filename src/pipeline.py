@@ -1,7 +1,8 @@
-"""Modular 5-stage E-6 silver-halide emulsion simulation pipeline."""
+"""Modular 5-stage multi-process (E-6 & C-41) silver-halide emulsion simulation pipeline."""
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,7 +12,7 @@ import numpy as np
 
 from src.physics.chemistry import (
     AgitationMode,
-    solve_e6_first_developer_chemistry,
+    solve_developer_chemistry,
     validate_agitation_mode,
     validate_push_stops,
 )
@@ -20,16 +21,15 @@ from src.physics.crystals import (
     calibrate_stock_crystals,
     simulate_crystals_and_dye_clouds,
 )
-from src.physics.lightbox import (
+from src.physics.optics import apply_emulsion_optics
+from src.physics.readout import (
     DEFAULT_READOUT_MODE,
-    LightboxTables,
     ReadoutMode,
-    apply_cmy_spectral_lut,
-    build_lightbox_tables,
-    gamut_map_linear_rgb,
+    ReadoutTables,
+    build_readout_tables,
+    evaluate_readout,
     validate_readout_mode,
 )
-from src.physics.optics import apply_emulsion_optics
 from src.physics.spectral import (
     InputColorSpace,
     SpectralTables,
@@ -39,10 +39,24 @@ from src.physics.spectral import (
 from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 from src.utils.colorimetry import OutputColorSpace, validate_output_color_space
 from src.utils.export import linear_to_srgb
+from src.utils.raw_loader import WhiteBalanceMode, validate_wb_mode
 from src.utils.stocks import FILM_FORMATS_MM, FilmStock, default_stocks_dir, load_stock
 
+MIN_SCAN_EV = -4.0
+MAX_SCAN_EV = 4.0
+
 _CacheToken = str | tuple[str, int, int]
-_PIPELINE_CACHE: dict[tuple[_CacheToken, _CacheToken], dict[ReadoutMode, E6Pipeline]] = {}
+_PIPELINE_CACHE: dict[tuple[_CacheToken, _CacheToken], dict[ReadoutMode, FilmPipeline]] = {}
+
+
+def validate_scan_ev(scan_ev: float) -> float:
+    """Validate C-41 virtual scanner density offset `--scan-ev` within [-4.0, +4.0] stops."""
+    value = float(scan_ev)
+    if not math.isfinite(value) or value < MIN_SCAN_EV or value > MAX_SCAN_EV:
+        raise ValueError(
+            f"scan_ev must lie in [{MIN_SCAN_EV:+.1f}, {MAX_SCAN_EV:+.1f}], got {value}"
+        )
+    return value
 
 
 def _file_cache_token(path: Path) -> tuple[str, int, int]:
@@ -77,7 +91,7 @@ def _upsampler_cache_token(upsampler: str | Path) -> _CacheToken:
 
 @dataclass(frozen=True)
 class DevelopConfig:
-    """User-configurable physical development and rendering settings for an `E6Pipeline` run.
+    """User-configurable physical development and rendering settings for a `FilmPipeline` run.
 
     When `readout_mode` is `None`, `develop()` inherits the pipeline's bound readout mode
     (which defaults to `'scanner'`).
@@ -94,11 +108,13 @@ class DevelopConfig:
     push_stops: float = 0.0
     agitation: AgitationMode = "rotary"
     readout_mode: ReadoutMode | None = None
+    scan_ev: float = 0.0
+    wb_mode: WhiteBalanceMode = "as-shot"
 
 
 @dataclass(frozen=True)
 class DevelopStageTimings:
-    """Wall-clock breakdown (seconds) across Stages 1-5 of `E6Pipeline.develop()`."""
+    """Wall-clock breakdown (seconds) across Stages 1-5 of `FilmPipeline.develop()`."""
 
     stage1_spectral_s: float
     stage2_optics_s: float
@@ -173,15 +189,15 @@ def _sample_patch_nearest_bilinear(
     return ((1.0 - weight_y) * top + weight_y * bot).astype(np.float32)
 
 
-class E6Pipeline:
-    """Reusable 5-stage physical E-6 reversal emulsion pipeline bound to a prepared film stock.
+class FilmPipeline:
+    """Reusable 5-stage physical emulsion pipeline (E-6 & C-41) bound to a prepared film stock.
 
     Executes stages in strict physical order:
     1. Spectral sensitization (`sensitize`): wide-gamut Rec.2020 2D chromaticity spectral LUT.
     2. Intra-emulsion optics (`apply_optics`): Mie turbidity MTF and film-base halation.
-    3. First-Developer chemistry (`solve_chemistry`): 2D reaction-diffusion & iodide inhibition.
-    4. Crystals & dye clouds (`develop_crystals`): cellular Poisson AgBrI + CMY reversal dyes.
-    5. Lightbox readout (`view_on_lightbox`): Beer-Lambert D55 LUT + hue-preserving gamut map.
+    3. Developer chemistry (`solve_chemistry`): 2D reaction-diffusion & iodide/DIR inhibition.
+    4. Crystals & dye clouds (`develop_crystals`): cellular Poisson AgBrI + CMY dye clouds.
+    5. Film readout (`readout`): Beer-Lambert scanner/lightbox LUT + gamut compression.
 
     Input frames are projected directly onto the target physical film gate (`FILM_FORMATS_MM`)
     by computing `pixel_pitch_um` without resampling sensor pixels across formats.
@@ -191,29 +207,29 @@ class E6Pipeline:
         self,
         stock: FilmStock,
         spectral_tables: SpectralTables,
-        lightbox_tables: LightboxTables,
+        readout_tables_default: ReadoutTables,
         calibrated_crystals: CalibratedCrystalParams,
         *,
-        readout_tables: dict[ReadoutMode, LightboxTables] | None = None,
+        readout_tables: dict[ReadoutMode, ReadoutTables] | None = None,
     ) -> None:
         """Bind pre-integrated spectral/readout tables and calibrated crystals for one stock."""
         self.stock = stock
         self.spectral_tables = spectral_tables
-        self.lightbox_tables = lightbox_tables
+        self.readout_tables = readout_tables_default
         self.calibrated_crystals = calibrated_crystals
-        self._readout_tables: dict[ReadoutMode, LightboxTables] = (
+        self._readout_tables: dict[ReadoutMode, ReadoutTables] = (
             readout_tables if readout_tables is not None else {}
         )
-        self._readout_tables.setdefault(lightbox_tables.readout_mode, lightbox_tables)
+        self._readout_tables.setdefault(readout_tables_default.readout_mode, readout_tables_default)
 
-    def get_lightbox_tables(self, readout_mode: ReadoutMode | None = None) -> LightboxTables:
+    def get_readout_tables(self, readout_mode: ReadoutMode | None = None) -> ReadoutTables:
         """Return cached Stage 5 readout tables for `readout_mode`, building lazily if needed."""
         if readout_mode is None:
-            return self.lightbox_tables
+            return self.readout_tables
         mode = validate_readout_mode(readout_mode)
         if mode not in self._readout_tables:
-            lut_size = int(self.lightbox_tables.cmy_density_lut.shape[0])
-            self._readout_tables[mode] = build_lightbox_tables(
+            lut_size = int(self.readout_tables.cmy_density_lut.shape[0])
+            self._readout_tables[mode] = build_readout_tables(
                 self.stock, lut_size=lut_size, readout_mode=mode
             )
         return self._readout_tables[mode]
@@ -225,8 +241,8 @@ class E6Pipeline:
         *,
         upsampler: str | Path = DEFAULT_SPECTRAL_UPSAMPLER,
         readout_mode: ReadoutMode = DEFAULT_READOUT_MODE,
-    ) -> E6Pipeline:
-        """Load, pre-integrate, and calibrate a film stock into a cached `E6Pipeline`."""
+    ) -> FilmPipeline:
+        """Load, pre-integrate, and calibrate a film stock into a cached `FilmPipeline`."""
         mode = validate_readout_mode(readout_mode)
         core_key = (_stock_cache_token(stock_name_or_path), _upsampler_cache_token(upsampler))
         by_mode = _PIPELINE_CACHE.setdefault(core_key, {})
@@ -243,11 +259,11 @@ class E6Pipeline:
                 calibrated_crystals = calibrate_stock_crystals(stock)
                 readout_tables = {}
             if mode not in readout_tables:
-                readout_tables[mode] = build_lightbox_tables(stock, readout_mode=mode)
+                readout_tables[mode] = build_readout_tables(stock, readout_mode=mode)
             by_mode[mode] = cls(
                 stock=stock,
                 spectral_tables=spectral_tables,
-                lightbox_tables=readout_tables[mode],
+                readout_tables_default=readout_tables[mode],
                 calibrated_crystals=calibrated_crystals,
                 readout_tables=readout_tables,
             )
@@ -268,12 +284,14 @@ class E6Pipeline:
         linear_rgb: np.ndarray | mx.array,
         *,
         input_color_space: InputColorSpace = "srgb",
+        apply_daylight_mismatch: bool = False,
     ) -> mx.array:
-        """Stage 1: Upsample linear RGB to 3-layer actinic exposure via 2D chromaticity LUT."""
+        """Stage 1: Upsample linear RGB to 3- or 4-layer actinic exposure via 2D `tc` LUT."""
         return apply_actinic_spectral_lut(
             linear_rgb,
             self.spectral_tables,
             input_color_space=input_color_space,
+            apply_daylight_mismatch=apply_daylight_mismatch,
         )
 
     def apply_optics(self, actinic_exposure: mx.array, *, pixel_pitch_um: float) -> mx.array:
@@ -293,7 +311,7 @@ class E6Pipeline:
         agitation: AgitationMode = "rotary",
     ) -> tuple[mx.array, mx.array]:
         """Stage 3: Solve 2D E-6 First-Developer exhaustion and iodide inter-image inhibition."""
-        return solve_e6_first_developer_chemistry(
+        return solve_developer_chemistry(
             actinic_opt,
             stock=self.stock,
             base_sensitivities_rgb=self.calibrated_crystals.base_sensitivities_rgb,
@@ -314,9 +332,10 @@ class E6Pipeline:
         origin_x_um: float = 0.0,
         origin_y_um: float = 0.0,
     ) -> mx.array:
-        """Stage 4: Simulate cellular Poisson AgBrI crystals and reversal CMY dye clouds."""
+        """Stage 4: Simulate cellular Poisson AgBrI crystals and CMY dye clouds (3 dye layers)."""
+        actinic_rgb = actinic_opt[:, :, :3] if actinic_opt.shape[-1] > 3 else actinic_opt
         return simulate_crystals_and_dye_clouds(
-            actinic_exposure=actinic_opt,
+            actinic_exposure=actinic_rgb,
             dev_activity=dev_activity,
             iodide_inhibition=iodide_inhibition,
             stock=self.stock,
@@ -328,17 +347,19 @@ class E6Pipeline:
             seed=seed,
         )
 
-    def view_on_lightbox(
+    def readout(
         self,
         cmy_density: mx.array,
         *,
         color_space: OutputColorSpace = "srgb",
         readout_mode: ReadoutMode | None = None,
+        scan_ev: float = 0.0,
     ) -> mx.array:
-        """Stage 5: Apply Beer-Lambert scanner/lightbox LUT and CIE Lab gamut compression."""
-        tables = self.get_lightbox_tables(readout_mode)
-        unclipped_rgb = apply_cmy_spectral_lut(cmy_density, tables)
-        return gamut_map_linear_rgb(unclipped_rgb, color_space=color_space)
+        """Stage 5: Apply Beer-Lambert scanner/lightbox LUT, C-41 transfer, and gamut map."""
+        tables = self.get_readout_tables(readout_mode)
+        return evaluate_readout(
+            cmy_density, tables, color_space=color_space, scan_ev=scan_ev
+        )
 
     def render_microscope_patch(
         self,
@@ -352,15 +373,17 @@ class E6Pipeline:
         seed: int = 20261215,
         color_space: OutputColorSpace = "srgb",
         readout_mode: ReadoutMode | None = None,
+        scan_ev: float = 0.0,
     ) -> np.ndarray:
         """Render a sub-micron optical Grain Microscope crop resolving individual CMY dye clouds."""
-        height, width, _ = actinic_opt.shape
+        actinic_rgb = actinic_opt[:, :, :3] if actinic_opt.shape[-1] > 3 else actinic_opt
+        height, width, _ = actinic_rgb.shape
         patch_width_um = size_px * microscope_pitch_um
         span_image_px = patch_width_um / max(image_pixel_pitch_um, 1e-3)
 
         exp_sub = mx.array(
             _sample_patch_nearest_bilinear(
-                actinic_opt, center_xy[0], center_xy[1], size_px, span_image_px
+                actinic_rgb, center_xy[0], center_xy[1], size_px, span_image_px
             )
         )
         dev_sub = mx.array(
@@ -387,8 +410,8 @@ class E6Pipeline:
             origin_x_um=origin_x_um,
             origin_y_um=origin_y_um,
         )
-        lin_rgb = self.view_on_lightbox(
-            cmy_micro, color_space=color_space, readout_mode=readout_mode
+        lin_rgb = self.readout(
+            cmy_micro, color_space=color_space, readout_mode=readout_mode, scan_ev=scan_ev
         )
         lin_rgb_np = np.array(lin_rgb, dtype=np.float32, copy=True)
         del exp_sub, dev_sub, inh_sub, cmy_micro, lin_rgb
@@ -402,15 +425,17 @@ class E6Pipeline:
         *,
         input_color_space: InputColorSpace = "srgb",
     ) -> DevelopResult:
-        """Run all 5 physical E-6 emulsion stages on a linear scene RGB image."""
+        """Run all 5 physical emulsion stages (E-6 or C-41) on a linear scene RGB image."""
         start_time = time.perf_counter()
         output_space = validate_output_color_space(config.color_space)
         push_stops = validate_push_stops(config.push_stops)
         agitation = validate_agitation_mode(config.agitation)
+        scan_ev = validate_scan_ev(config.scan_ev)
+        wb_mode = validate_wb_mode(config.wb_mode)
         resolved_readout = (
             validate_readout_mode(config.readout_mode)
             if config.readout_mode is not None
-            else self.lightbox_tables.readout_mode
+            else self.readout_tables.readout_mode
         )
 
         height, width, _ = linear_rgb.shape
@@ -419,7 +444,11 @@ class E6Pipeline:
 
         # Stage 1: Spectral sensitization (wide-gamut Rec.2020 2D chromaticity spectral LUT)
         t_s1 = time.perf_counter()
-        actinic_0 = self.sensitize(linear_rgb, input_color_space=input_color_space)
+        actinic_0 = self.sensitize(
+            linear_rgb,
+            input_color_space=input_color_space,
+            apply_daylight_mismatch=(wb_mode == "daylight"),
+        )
         stage1_s = time.perf_counter() - t_s1
 
         # Stage 2: Intra-emulsion Mie turbidity MTF & film-base halation via tiled 2D GPU FFT
@@ -429,7 +458,7 @@ class E6Pipeline:
         mx.clear_cache()
         stage2_s = time.perf_counter() - t_s2
 
-        # Stage 3: E-6 First-Developer 2D reaction-diffusion & cross-layer iodide inhibition
+        # Stage 3: 2D developer reaction-diffusion & cross-layer iodide/DIR inhibition
         t_s3 = time.perf_counter()
         dev_activity, iodide_inhibition = self.solve_chemistry(
             actinic_opt,
@@ -456,10 +485,11 @@ class E6Pipeline:
                 seed=config.seed,
                 color_space=output_space,
                 readout_mode=resolved_readout,
+                scan_ev=scan_ev,
             )
             microscope_s = time.perf_counter() - t_micro
 
-        # Stage 4: Procedural cellular Poisson AgBrI crystals + E-6 Gaussian CMY dye clouds
+        # Stage 4: Procedural cellular Poisson AgBrI crystals + CMY dye clouds
         t_s4 = time.perf_counter()
         cmy_density = self.develop_crystals(
             actinic_opt=actinic_opt,
@@ -475,8 +505,11 @@ class E6Pipeline:
 
         # Stage 5: Unclipped 36-band Beer-Lambert readout + smooth hue-preserving gamut map
         t_s5 = time.perf_counter()
-        lin_display = self.view_on_lightbox(
-            cmy_density, color_space=output_space, readout_mode=resolved_readout
+        lin_display = self.readout(
+            cmy_density,
+            color_space=output_space,
+            readout_mode=resolved_readout,
+            scan_ev=scan_ev,
         )
         lin_np = np.array(lin_display, dtype=np.float32, copy=True)
         del lin_display

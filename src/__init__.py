@@ -1,9 +1,15 @@
-"""Physics-based silver-halide crystal and E-6 reversal film simulation package."""
+"""Physics-based silver-halide crystal and multi-process (E-6/C-41) film simulation package."""
 
 from importlib.metadata import PackageNotFoundError, version
 
-from src.pipeline import DevelopConfig, DevelopResult, E6Pipeline
-from src.utils.stocks import FilmStock, list_stock_names, load_stock
+from src.pipeline import DevelopConfig, DevelopResult, FilmPipeline
+from src.utils.stocks import (
+    FilmStock,
+    ProcessProfile,
+    get_process_profile,
+    list_stock_names,
+    load_stock,
+)
 
 try:
     __version__ = version("filmsim")
@@ -14,8 +20,10 @@ __all__ = [
     "__version__",
     "DevelopConfig",
     "DevelopResult",
-    "E6Pipeline",
+    "FilmPipeline",
     "FilmStock",
+    "ProcessProfile",
+    "get_process_profile",
     "list_stock_names",
     "load_stock",
 ]
