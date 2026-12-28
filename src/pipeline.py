@@ -17,9 +17,12 @@ from src.physics.chemistry import (
     validate_push_stops,
 )
 from src.physics.crystals import (
+    DEFAULT_GRAIN_ENGINE,
     CalibratedCrystalParams,
+    GrainEngine,
     calibrate_stock_crystals,
     simulate_crystals_and_dye_clouds,
+    validate_grain_engine,
 )
 from src.physics.optics import apply_emulsion_optics
 from src.physics.readout import (
@@ -110,6 +113,7 @@ class DevelopConfig:
     readout_mode: ReadoutMode | None = None
     scan_ev: float = 0.0
     wb_mode: WhiteBalanceMode = "as-shot"
+    grain_engine: GrainEngine = DEFAULT_GRAIN_ENGINE
 
 
 @dataclass(frozen=True)
@@ -332,6 +336,7 @@ class FilmPipeline:
         seed: int = 20261215,
         origin_x_um: float = 0.0,
         origin_y_um: float = 0.0,
+        grain_engine: GrainEngine = DEFAULT_GRAIN_ENGINE,
     ) -> mx.array:
         """Stage 4: Simulate cellular Poisson AgBrI crystals and CMY dye clouds (3 dye layers)."""
         actinic_rgb = actinic_opt[:, :, :3] if actinic_opt.shape[-1] > 3 else actinic_opt
@@ -346,6 +351,7 @@ class FilmPipeline:
             pixel_pitch_um=pixel_pitch_um,
             samples_per_pixel=samples_per_pixel,
             seed=seed,
+            grain_engine=grain_engine,
         )
 
     def readout(
@@ -421,6 +427,7 @@ class FilmPipeline:
             seed=seed,
             origin_x_um=origin_x_um,
             origin_y_um=origin_y_um,
+            grain_engine="exact",
         )
         lin_rgb = self.readout(
             cmy_micro, color_space=color_space, readout_mode=readout_mode, scan_ev=scan_ev
@@ -444,6 +451,7 @@ class FilmPipeline:
         agitation = validate_agitation_mode(config.agitation)
         scan_ev = validate_scan_ev(config.scan_ev)
         wb_mode = validate_wb_mode(config.wb_mode)
+        grain_engine = validate_grain_engine(config.grain_engine)
         resolved_readout = (
             validate_readout_mode(config.readout_mode)
             if config.readout_mode is not None
@@ -503,7 +511,7 @@ class FilmPipeline:
             )
             microscope_s = time.perf_counter() - microscope_start
 
-        # Stage 4: Procedural cellular Poisson AgBrI crystals + CMY dye clouds
+        # Stage 4: Procedural cellular Poisson AgBrI crystals + CMY dye clouds (or O(1) Campbell)
         stage4_start = time.perf_counter()
         cmy_density = self.develop_crystals(
             actinic_opt=actinic_opt,
@@ -512,6 +520,7 @@ class FilmPipeline:
             pixel_pitch_um=pixel_pitch_um,
             samples_per_pixel=config.samples_per_pixel,
             seed=config.seed,
+            grain_engine=grain_engine,
         )
         del actinic_opt, dev_activity, iodide_inhibition
         mx.clear_cache()

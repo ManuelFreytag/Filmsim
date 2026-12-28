@@ -6,9 +6,15 @@ from dataclasses import replace
 
 import mlx.core as mx
 import numpy as np
+import pytest
 
-from src.physics.crystals import calibrate_stock_crystals, simulate_crystals_and_dye_clouds
-from src.utils.stocks import CrystalSublayer, FilmStock, load_stock
+from src.physics.crystals import (
+    _plan_dispatch,
+    calibrate_stock_crystals,
+    simulate_crystals_and_dye_clouds,
+    validate_grain_engine,
+)
+from src.utils.stocks import CrystalSublayer, FilmStock, LayerCrystalSpec, load_stock
 
 
 def _make_c41_crystal_stock(
@@ -137,3 +143,98 @@ def test_c41_per_channel_sublayers_diverge_in_shadows_and_converge_at_midgray() 
     assert float(np.max(np.abs(d_mid - 0.65))) < 0.03
     # Distinct slow/fast sublayer weights produce clear R vs B divergence in shadows
     assert abs(float(d_shadow[0] - d_shadow[2])) > 0.005
+
+
+def test_plan_dispatch_scales_tiles_for_high_density_fine_grain_stocks() -> None:
+    """High-density crystal packing shrinks splat/gather tiles to stay Metal watchdog-safe."""
+    provia = load_stock("provia_100f")
+    provia_cal = calibrate_stock_crystals(provia)
+
+    dense_layers = tuple(
+        LayerCrystalSpec(
+            crystals_per_cell=layer.crystals_per_cell * 4.0,
+            mean_radius_um=layer.mean_radius_um,
+            lognormal_sigma=layer.lognormal_sigma,
+        )
+        for layer in provia.crystals.layers_rgb
+    )
+    dense_stock = replace(
+        provia,
+        crystals=replace(provia.crystals, layers_rgb=dense_layers),  # type: ignore[arg-type]
+    )
+    dense_cal = calibrate_stock_crystals(dense_stock)
+
+    # Splat mode (full-res 35mm pitch): dense stock gets smaller tile_px
+    p_splat = _plan_dispatch(
+        provia, provia_cal, pixel_pitch_um=5.76, samples_per_pixel=12, tile_size=1280
+    )
+    d_splat = _plan_dispatch(
+        dense_stock, dense_cal, pixel_pitch_um=5.76, samples_per_pixel=12, tile_size=1280
+    )
+    assert p_splat.use_splat and d_splat.use_splat
+    assert d_splat.tile_px < p_splat.tile_px
+
+    # Gather mode (coarse preview pitch 20 um/px): dense stock shrinks gather tile_px
+    p_gather = _plan_dispatch(
+        provia, provia_cal, pixel_pitch_um=20.0, samples_per_pixel=12, tile_size=1280
+    )
+    d_gather = _plan_dispatch(
+        dense_stock, dense_cal, pixel_pitch_um=20.0, samples_per_pixel=12, tile_size=1280
+    )
+    assert not p_gather.use_splat and not d_gather.use_splat
+    assert d_gather.tile_px < p_gather.tile_px
+
+
+def test_campbell_macro_field_matches_exact_crystals_and_validates_engine() -> None:
+    """Explicit grain_engine='campbell' matches exact crystal mean/variance and rejects invalid."""
+    pro400 = load_stock("pro_400h")
+    pro400_cal = calibrate_stock_crystals(pro400)
+
+    assert validate_grain_engine("exact") == "exact"
+    assert validate_grain_engine("Campbell") == "campbell"
+    with pytest.raises(ValueError, match="Unknown grain engine"):
+        validate_grain_engine("auto")
+
+    size_px = 96
+    dev_arr = mx.ones((size_px, size_px), dtype=mx.float32)
+    inh_arr = mx.zeros((size_px, size_px, 3), dtype=mx.float32)
+    for exp_val in (0.04, 0.18, 1.44):
+        exp_arr = mx.full((size_px, size_px, 3), exp_val, dtype=mx.float32)
+        cmy_camp = np.asarray(
+            simulate_crystals_and_dye_clouds(
+                actinic_exposure=exp_arr,
+                dev_activity=dev_arr,
+                iodide_inhibition=inh_arr,
+                stock=pro400,
+                calibrated=pro400_cal,
+                origin_x_um=1000.0,
+                origin_y_um=1000.0,
+                pixel_pitch_um=5.76,
+                samples_per_pixel=12,
+                seed=20261215,
+                grain_engine="campbell",
+            ),
+            dtype=np.float64,
+        )
+        cmy_exact = np.asarray(
+            simulate_crystals_and_dye_clouds(
+                actinic_exposure=exp_arr,
+                dev_activity=dev_arr,
+                iodide_inhibition=inh_arr,
+                stock=pro400,
+                calibrated=pro400_cal,
+                origin_x_um=1000.0,
+                origin_y_um=1000.0,
+                pixel_pitch_um=5.76,
+                samples_per_pixel=12,
+                seed=20261215,
+                grain_engine="exact",
+            ),
+            dtype=np.float64,
+        )
+        assert np.all(np.isfinite(cmy_camp))
+        assert np.all(cmy_camp >= 0.0)
+        mean_diff = np.max(np.abs(np.mean(cmy_camp, axis=(0, 1)) - np.mean(cmy_exact, axis=(0, 1))))
+        assert mean_diff < 0.015
+        std_ratio = np.std(cmy_camp, axis=(0, 1)) / np.maximum(np.std(cmy_exact, axis=(0, 1)), 1e-6)
+        assert np.all((std_ratio > 0.80) & (std_ratio < 1.25))

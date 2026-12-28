@@ -22,6 +22,7 @@ from src.physics.chemistry import (
     VALID_AGITATION_MODES,
     validate_push_stops,
 )
+from src.physics.crystals import DEFAULT_GRAIN_ENGINE, VALID_GRAIN_ENGINES
 from src.physics.readout import DEFAULT_READOUT_MODE, VALID_READOUT_MODES
 from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 from src.pipeline import (
@@ -185,6 +186,7 @@ def _cmd_develop(args: argparse.Namespace) -> int:
                 readout_mode=args.readout,
                 scan_ev=args.scan_ev,
                 wb_mode=wb_mode,
+                grain_engine=args.grain_engine,
             )
             details = [args.format, args.color_space, f"wb={wb_mode}"]
             if dr_label:
@@ -199,7 +201,10 @@ def _cmd_develop(args: argparse.Namespace) -> int:
                 details.append(f"scan_ev={args.scan_ev:+.1f}EV")
             if args.upsampler != DEFAULT_SPECTRAL_UPSAMPLER:
                 details.append(f"upsampler={args.upsampler}")
-            details.append(f"{args.samples} spp")
+            if args.grain_engine != DEFAULT_GRAIN_ENGINE:
+                details.append(f"grain={args.grain_engine}")
+            else:
+                details.append(f"{args.samples} spp")
             print(f"Developing {file_path.name} -> [{stock_key}] ({', '.join(details)})...")
             pipeline = FilmPipeline.from_stock(stock_key, upsampler=args.upsampler)
             result = pipeline.develop(scene.linear_rec2020, config=cfg, input_color_space="rec2020")
@@ -450,7 +455,7 @@ def build_parser() -> argparse.ArgumentParser:
     """Create the top-level `filmsim` CLI argument parser."""
     parser = argparse.ArgumentParser(
         prog="filmsim",
-        description="Physics-based Fujichrome E-6 silver-halide & dye-cloud darkroom (MLX/Metal)",
+        description="Physics-based E-6 & C-41 silver-halide & dye-cloud darkroom (MLX/Metal)",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -463,7 +468,8 @@ def build_parser() -> argparse.ArgumentParser:
         dev,
         stock_default="provia_100f",
         stock_help=(
-            "Stock key ('provia_100f', 'velvia_50', 'velvia_100', comma-separated, or 'all')"
+            "Stock key ('provia_100f', 'velvia_50', 'velvia_100', 'pro_400h', "
+            "comma-separated, or 'all')"
         ),
         include_samples=True,
         include_chemistry=True,
@@ -500,6 +506,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=_parse_positive_int,
         default=None,
         help="Optional max long-edge resolution in pixels for rapid previews (e.g. 2400)",
+    )
+    dev.add_argument(
+        "--grain-engine",
+        choices=VALID_GRAIN_ENGINES,
+        default=DEFAULT_GRAIN_ENGINE,
+        help=(
+            "Stage 4 grain synthesis engine: 'exact' (default, per-crystal AgBrI simulation) "
+            "or 'campbell' (O(1) per-pixel shot noise; ~1000x faster on fine-grain stocks like "
+            "pro_400h at full-frame resolution; see docs/04-grain-engines.md)"
+        ),
     )
     dev.add_argument(
         "--microscope",

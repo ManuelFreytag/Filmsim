@@ -30,6 +30,23 @@ _MAX_SPLAT_SUBSAMPLES = 1600
 _MAX_SRAM_E_PIXELS = 484
 _MAX_SPLAT_AREA_UM2 = 9_000_000.0
 _MAX_GATHER_CELL_OPS = 55_000_000.0
+_CAMPBELL_LUT_BINS = 256
+_CAMPBELL_LOG10_E_MIN = -6.0
+_CAMPBELL_LOG10_E_MAX = 4.0
+
+GrainEngine = Literal["exact", "campbell"]
+VALID_GRAIN_ENGINES: tuple[GrainEngine, ...] = ("exact", "campbell")
+DEFAULT_GRAIN_ENGINE: GrainEngine = "exact"
+
+
+def validate_grain_engine(engine: GrainEngine | str) -> GrainEngine:
+    """Validate and normalize a Stage 4 grain engine (`'exact'` or `'campbell'`)."""
+    normalized = str(engine).strip().lower()
+    if normalized not in VALID_GRAIN_ENGINES:
+        valid = ", ".join(VALID_GRAIN_ENGINES)
+        raise ValueError(f"Unknown grain engine '{engine}'. Choose from: {valid}")
+    return normalized  # type: ignore[return-value]
+
 
 _SHADERS_DIR = Path(__file__).resolve().parent / "shaders"
 _KERNEL_INPUT_NAMES: tuple[str, ...] = (
@@ -63,6 +80,29 @@ def _get_crystal_kernel(mode: Literal["splat", "gather"], *, is_negative: bool =
     )
 
 
+@lru_cache(maxsize=1)
+def _get_campbell_kernel():
+    """Load, compile, and cache the O(1) Campbell macro-pitch shot-noise Metal kernel."""
+    header = (_SHADERS_DIR / "crystals_campbell_common.metal").read_text(encoding="utf-8")
+    source = (_SHADERS_DIR / "crystals_campbell.metal").read_text(encoding="utf-8")
+    return mx.fast.metal_kernel(
+        name="agx_crystal_campbell_macro_kernel",
+        input_names=[
+            "exposure",
+            "dev_map",
+            "inh_map",
+            "mean_od_lut",
+            "var_area_lut",
+            "float_params",
+            "int_params",
+        ],
+        output_names=["out_cmy"],
+        header=header,
+        source=source,
+        compile_options={"math_mode": "fast"},
+    )
+
+
 @dataclass(frozen=True)
 class CalibratedCrystalParams:
     """Factory-calibrated per-layer dye coupler weights, quantum sensitivities, and GPU tables."""
@@ -76,6 +116,8 @@ class CalibratedCrystalParams:
     ein_inv_lut_mx: mx.array
     ein_inv_y_max: float
     estimated_crystals_35mm: int
+    campbell_mean_od_lut_mx: mx.array | None = None
+    campbell_var_area_lut_mx: mx.array | None = None
 
 
 @dataclass(frozen=True)
@@ -331,6 +373,49 @@ def _solve_channel_calibration(
     return dye_weight, math.exp(log_eta)
 
 
+def _build_campbell_macro_luts(
+    stock: FilmStock,
+    dye_weights: tuple[float, float, float],
+    base_sens: tuple[float, float, float],
+) -> tuple[mx.array, mx.array]:
+    """Precompute `(3, N)` exact Campbell mean OD and variance-area (`OD^2 * um^2`) lookup LUTs."""
+    cryst = stock.crystals
+    threshold = max(1, cryst.photon_threshold)
+    is_neg = stock.is_negative
+    exposures = np.power(
+        10.0, np.linspace(_CAMPBELL_LOG10_E_MIN, _CAMPBELL_LOG10_E_MAX, _CAMPBELL_LUT_BINS)
+    )[:, None]
+    mean_luts = np.zeros((3, _CAMPBELL_LUT_BINS), dtype=np.float32)
+    var_luts = np.zeros((3, _CAMPBELL_LUT_BINS), dtype=np.float32)
+
+    for ch in range(3):
+        rho_c, base_crystal_area, base_cloud_area = _layer_campbell_areas(
+            cryst.layers_rgb[ch], cryst
+        )
+        mean_acc = np.zeros(_CAMPBELL_LUT_BINS, dtype=np.float64)
+        var_acc = np.zeros(_CAMPBELL_LUT_BINS, dtype=np.float64)
+        for sub in cryst.sublayers_rgb[ch]:
+            rf2 = sub.radius_factor**2
+            tier_ein = _ein_cut(_LN10 * dye_weights[ch] * sub.radius_factor)
+            cloud_mass_z = (rf2 * base_cloud_area * tier_ein) / _LN10  # OD * um^2
+            mu = (
+                exposures
+                * (base_sens[ch] * sub.sensitivity_factor * rf2)
+                * base_crystal_area[None, :]
+            )
+            surv = pdtr(threshold - 1, np.maximum(mu, 0.0))
+            prob = (1.0 - surv) if is_neg else surv
+            mean_acc += sub.weight * np.mean(prob * cloud_mass_z[None, :], axis=1)
+            var_acc += sub.weight * np.mean(prob * (cloud_mass_z[None, :] ** 2), axis=1)
+        mean_luts[ch] = (rho_c * mean_acc).astype(np.float32)
+        var_luts[ch] = (rho_c * var_acc).astype(np.float32)
+
+    mean_mx = mx.array(mean_luts.reshape(-1))
+    var_mx = mx.array(var_luts.reshape(-1))
+    mx.eval(mean_mx, var_mx)
+    return mean_mx, var_mx
+
+
 def calibrate_stock_crystals(stock: FilmStock) -> CalibratedCrystalParams:
     """Analytically calibrate per-crystal dye yield and quantum sensitivity via Campbell's theorem.
 
@@ -364,6 +449,7 @@ def calibrate_stock_crystals(stock: FilmStock) -> CalibratedCrystalParams:
         ein_inv_lut_mx,
         y_max,
     ) = _pack_kernel_tables(stock, final_dye_w, final_sens)
+    campbell_mean_mx, campbell_var_mx = _build_campbell_macro_luts(stock, final_dye_w, final_sens)
 
     area_35mm_um2 = 36_000.0 * 24_000.0
     crystals_per_cell_sum = sum(layer.crystals_per_cell for layer in cryst.layers_rgb)
@@ -379,6 +465,8 @@ def calibrate_stock_crystals(stock: FilmStock) -> CalibratedCrystalParams:
         ein_inv_lut_mx=ein_inv_lut_mx,
         ein_inv_y_max=y_max,
         estimated_crystals_35mm=total_crystals,
+        campbell_mean_od_lut_mx=campbell_mean_mx,
+        campbell_var_area_lut_mx=campbell_var_mx,
     )
 
 
@@ -509,11 +597,14 @@ def _plan_dispatch(
         and sub_pitch_um <= 0.85 * max_r_cut_um
     )
 
+    crystals_per_cell_sum = sum(layer.crystals_per_cell for layer in cryst.layers_rgb)
+    total_rho_c = crystals_per_cell_sum / max(cryst.cell_size_um**2, 1e-6)
     if use_splat:
         tg_x, tg_y = cand_tg_x, cand_tg_y
         halo_px = splat_halo_px
         tg_align = max(tg_x, tg_y)
-        area_tile = int(math.sqrt(_MAX_SPLAT_AREA_UM2) / max(pixel_pitch_um, 1e-3))
+        splat_area_budget = _MAX_SPLAT_AREA_UM2 * min(1.0, 25.0 / max(total_rho_c, 1e-6))
+        area_tile = int(math.sqrt(splat_area_budget) / max(pixel_pitch_um, 1e-3))
         area_tile = max(tg_align, (area_tile // tg_align) * tg_align)
         tile_px = max(64, min(tile_size, area_tile))
     else:
@@ -522,7 +613,12 @@ def _plan_dispatch(
         batch_max = 4 if pixel_pitch_um <= 2.0 else 1
         eff_batches = (effective_samples + batch_max - 1) // batch_max
         cells_per_batch = (2.0 * max_r_cut_um / cryst.cell_size_um + 1.0) ** 2
-        gather_tile = int(math.sqrt(_MAX_GATHER_CELL_OPS / max(eff_batches * cells_per_batch, 1.0)))
+        crystal_work_factor = max(1.0, crystals_per_cell_sum / 45.0)
+        gather_tile = int(
+            math.sqrt(
+                _MAX_GATHER_CELL_OPS / max(eff_batches * cells_per_batch * crystal_work_factor, 1.0)
+            )
+        )
         gather_tile = max(16, (gather_tile // 16) * 16)
         tile_px = max(64, min(tile_size, gather_tile))
 
@@ -622,6 +718,76 @@ def _dispatch_tile(
     return tile_3d
 
 
+def _simulate_campbell_macro_field(
+    actinic_exposure: mx.array,
+    dev_activity: mx.array,
+    iodide_inhibition: mx.array,
+    *,
+    calibrated: CalibratedCrystalParams,
+    pixel_pitch_um: float,
+    seed: int,
+    strip_rows: int = 2048,
+) -> mx.array:
+    """Synthesize O(1) macro-pitch CMY optical density via exact Campbell cumulant shot noise."""
+    assert calibrated.campbell_mean_od_lut_mx is not None
+    assert calibrated.campbell_var_area_lut_mx is not None
+    kernel = _get_campbell_kernel()
+    height, width, _ = actinic_exposure.shape
+    inv_log_step = float(_CAMPBELL_LUT_BINS - 1) / (_CAMPBELL_LOG10_E_MAX - _CAMPBELL_LOG10_E_MIN)
+    inv_pixel_area = 1.0 / max(float(pixel_pitch_um) ** 2, 1e-6)
+    float_params = mx.array(
+        np.array([_CAMPBELL_LOG10_E_MIN, inv_log_step, inv_pixel_area], dtype=np.float32)
+    )
+
+    strips: list[mx.array] = []
+    for row_start in range(0, height, strip_rows):
+        row_end = min(row_start + strip_rows, height)
+        strip_h = row_end - row_start
+        n_pixels = strip_h * width
+        exp_chunk = (
+            actinic_exposure
+            if (row_start == 0 and row_end == height)
+            else actinic_exposure[row_start:row_end]
+        )
+        dev_chunk = (
+            dev_activity
+            if (row_start == 0 and row_end == height)
+            else dev_activity[row_start:row_end]
+        )
+        inh_chunk = (
+            iodide_inhibition
+            if (row_start == 0 and row_end == height)
+            else iodide_inhibition[row_start:row_end]
+        )
+        int_params = mx.array(
+            np.array([n_pixels, width, seed, _CAMPBELL_LUT_BINS, row_start], dtype=np.int32)
+        )
+        (flat_out,) = kernel(
+            inputs=[
+                mx.contiguous(exp_chunk).reshape(-1),
+                mx.contiguous(dev_chunk).reshape(-1),
+                mx.contiguous(inh_chunk).reshape(-1),
+                calibrated.campbell_mean_od_lut_mx,
+                calibrated.campbell_var_area_lut_mx,
+                float_params,
+                int_params,
+            ],
+            grid=(n_pixels, 1, 1),
+            threadgroup=(256, 1, 1),
+            output_shapes=[(n_pixels * 3,)],
+            output_dtypes=[mx.float32],
+        )
+        strip_3d = flat_out.reshape((strip_h, width, 3))
+        mx.eval(strip_3d)
+        strips.append(strip_3d)
+
+    if len(strips) == 1:
+        return strips[0]
+    result = mx.concatenate(strips, axis=0)
+    mx.eval(result)
+    return result
+
+
 def simulate_crystals_and_dye_clouds(
     actinic_exposure: mx.array,
     dev_activity: mx.array,
@@ -635,14 +801,27 @@ def simulate_crystals_and_dye_clouds(
     samples_per_pixel: int = 12,
     seed: int = 20261215,
     tile_size: int = 1280,
+    grain_engine: GrainEngine = DEFAULT_GRAIN_ENGINE,
 ) -> mx.array:
-    """Run tiled procedural AgBrI crystal exposure and E-6 CMY dye-cloud synthesis on Metal GPU.
+    """Run procedural AgBrI crystal exposure and CMY dye-cloud synthesis on Metal GPU.
 
-    Uses cooperative threadgroup SRAM fixed-point atomic splatting for full-resolution film
-    formats (`apsc`, `35mm`, `645`), and exact batched gather for sub-micron microscopy, coarse
-    previews, sparse pitches, or non-factorable sample counts. Both paths share identical
-    Campbell `Ein_cut` Beer-Lambert physics from `src/physics/shaders/crystals_common.metal`.
+    Dispatches strictly according to `grain_engine`:
+    - `'exact'` (default): per-crystal simulation using cooperative threadgroup SRAM splatting
+      for standard film pitches or batched gather for microscopy, previews, and prime spp.
+    - `'campbell'`: O(1) per-pixel log-normal shot noise drawn from exact precomputed Campbell
+      mean OD and variance-area tables (independent of crystal count and `samples_per_pixel`).
     """
+    engine = validate_grain_engine(grain_engine)
+    if engine == "campbell":
+        return _simulate_campbell_macro_field(
+            actinic_exposure,
+            dev_activity,
+            iodide_inhibition,
+            calibrated=calibrated,
+            pixel_pitch_um=pixel_pitch_um,
+            seed=seed,
+        )
+
     height, width, _ = actinic_exposure.shape
     plan = _plan_dispatch(
         stock,
