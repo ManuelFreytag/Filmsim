@@ -94,16 +94,17 @@ optics:
 
 # E-6 First-Developer 2D reaction-diffusion & Color-Extension Layer (CEL) iodide inhibition.
 # Strong border acutance matches AF3-202E Section 23 (~108-109% Mackie peak around 5-8 cy/mm);
-# modest positive IIE complements the ultra-pure X/V/S dye couplers without neon oversaturation.
+# asymmetric R->G inhibition (1.00, matching Provia 0.70 / Velvia 50 0.95) counteracts
+# orange-red/skin shift while keeping remaining cross-layer couplings modest for X/V/S dyes.
 chemistry:
   diffusion_steps: 40
   developer_diffusion_um: 95.0
   exhaustion_strength: 0.42
   agitation_rate: 0.24
   inter_image_matrix:
-    - [0.00, 0.25, 0.08]
-    - [0.17, 0.00, 0.21]
-    - [0.08, 0.30, 0.00]
+    - [0.00, 0.15, 0.05]
+    - [1.00, 0.00, 0.25]
+    - [0.00, 0.30, 0.00]
 
 # Multi-Structured Sigma Crystal (MSSC) packing calibrated to ISO 10508 RMS = 8 (AF3-202E Sec. 19)
 # and full-curve Status A H&D fit (AF3-202E Sec. 21).

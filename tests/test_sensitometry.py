@@ -1459,3 +1459,8 @@ def test_velvia_100_sensitometry_granularity_mtf_and_character() -> None:
     assert v100_col.neutral_srgb_max_spread < 0.04
     assert v100_col.primary_max_clipping_hue_twist_deg < 0.5
     assert v100_col.colorchecker_mean_chroma_ratio > p_col.colorchecker_mean_chroma_ratio + 0.08
+    # Asymmetric R->G IIE prevents warm-orange drift on reds and skin while trimming hue error
+    assert v100_col.colorchecker_mean_abs_hue_shift_deg < 7.8
+    sectors = {s.sector: s for s in v100_col.sector_audits}
+    assert -3.0 <= sectors["skin_tones"].mean_hue_shift_deg <= 1.5
+    assert sectors["warm_reds_oranges"].mean_hue_shift_deg < 8.2
