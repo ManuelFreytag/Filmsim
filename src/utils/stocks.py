@@ -1,4 +1,4 @@
-"""Film stock datasheet models and YAML loader for E-6 reversal emulsions."""
+"""Film stock datasheet models, process profiles, and YAML loader for E-6 and C-41 emulsions."""
 
 from __future__ import annotations
 
@@ -11,10 +11,62 @@ from typing import Any, Literal
 import yaml
 
 DEFAULT_SPECTRAL_WAVELENGTHS_NM: tuple[float, ...] = tuple(float(wl) for wl in range(380, 740, 10))
-_D_MIN_ANCHOR_WAVELENGTHS_NM: tuple[float, float, float] = (630.0, 530.0, 440.0)
+_D_MIN_ANCHOR_WAVELENGTHS_E6_NM: tuple[float, float, float] = (630.0, 530.0, 440.0)
+_D_MIN_ANCHOR_WAVELENGTHS_C41_NM: tuple[float, float, float] = (640.0, 540.0, 450.0)
 
 DensitometryMode = Literal["status_a", "status_m", "visual"]
 VALID_DENSITOMETRY_MODES: tuple[DensitometryMode, ...] = ("status_a", "status_m", "visual")
+
+ProcessId = Literal["E-6", "C-41"]
+NeutralAxisMode = Literal["full_ramp", "midgray_anchored"]
+VALID_NEUTRAL_AXIS_MODES: tuple[NeutralAxisMode, ...] = ("full_ramp", "midgray_anchored")
+
+
+@dataclass(frozen=True)
+class ProcessProfile:
+    """Declarative photochemical polarity and sensitometric defaults for one film process."""
+
+    process_id: ProcessId
+    is_negative: bool
+    default_densitometry: DensitometryMode
+    push_contrast_slope: float
+    default_hd_log10_h_bounds: tuple[float, float]
+
+
+_PROCESS_PROFILES: dict[str, ProcessProfile] = {
+    "E6": ProcessProfile(
+        process_id="E-6",
+        is_negative=False,
+        default_densitometry="status_a",
+        push_contrast_slope=0.45,
+        default_hd_log10_h_bounds=(-3.0, 1.5),
+    ),
+    "C41": ProcessProfile(
+        process_id="C-41",
+        is_negative=True,
+        default_densitometry="status_m",
+        push_contrast_slope=0.22,
+        default_hd_log10_h_bounds=(-3.0, 2.5),
+    ),
+}
+
+
+def get_process_profile(process: str) -> ProcessProfile:
+    """Return the canonical `ProcessProfile` for `'E-6'` or `'C-41'`."""
+    key = process.strip().upper().replace("-", "")
+    if key not in _PROCESS_PROFILES:
+        valid = ", ".join(p.process_id for p in _PROCESS_PROFILES.values())
+        raise ValueError(f"Unknown film process '{process}'. Choose from: {valid}")
+    return _PROCESS_PROFILES[key]
+
+
+def validate_neutral_axis_mode(mode: NeutralAxisMode | str) -> NeutralAxisMode:
+    """Validate a neutral-axis benchmark rail mode."""
+    normalized = str(mode).strip().lower()
+    if normalized not in VALID_NEUTRAL_AXIS_MODES:
+        valid = ", ".join(VALID_NEUTRAL_AXIS_MODES)
+        raise ValueError(f"Unknown neutral_axis_mode '{mode}'. Choose from: {valid}")
+    return normalized  # type: ignore[return-value]
 
 
 def validate_densitometry_mode(mode: DensitometryMode | str) -> DensitometryMode:
@@ -68,23 +120,53 @@ class LayerCrystalSpec:
 
 
 @dataclass(frozen=True)
+class CouplerMaskBand:
+    """Unreacted C-41 colored coupler profile consumed proportionally on dye formation."""
+
+    peak_density: float
+    profile: DyeProfile
+
+
+@dataclass(frozen=True)
+class ColoredCouplerMaskSpec:
+    """C-41 orange/yellow colored-coupler mask profiles for Cyan and Magenta layers."""
+
+    cyan_coupler: CouplerMaskBand | None = None
+    magenta_coupler: CouplerMaskBand | None = None
+
+
+@dataclass(frozen=True)
+class ScannerSpec:
+    """Calibrated positive scanner transfer parameters for C-41 color negative readout."""
+
+    gamma_expansion: float = 2.25
+    highlight_shoulder_od: float = 0.03
+    shadow_toe_dmax: float = 2.65
+
+
+@dataclass(frozen=True)
 class OpticsSpec:
     """Intra-emulsion Mie turbidity scattering (MTF) and base halation parameters."""
 
     mtf_sigma_um: tuple[float, float, float]
     halation_radius_um: tuple[float, float, float]
     halation_strength: tuple[float, float, float]
+    mtf_sigma_cyan_4th_um: float | None = None
+    halation_radius_cyan_4th_um: float | None = None
+    halation_strength_cyan_4th: float | None = None
 
 
 @dataclass(frozen=True)
 class ChemistrySpec:
-    """E-6 First-Developer reaction-diffusion and inter-layer iodide inhibition parameters."""
+    """2D developer reaction-diffusion and inter-layer iodide/DIR inhibition parameters."""
 
     diffusion_steps: int
     developer_diffusion_um: float
     exhaustion_strength: float
     agitation_rate: float
     inter_image_matrix: tuple[tuple[float, float, float], ...]
+    cyan_4th_dir_weights: tuple[float, float, float] | None = None
+    push_contrast_slope: float | None = None
 
 
 @dataclass(frozen=True)
@@ -97,6 +179,21 @@ class CrystalSpec:
     midgray_density_target: float
     sublayers: tuple[CrystalSublayer, ...]
     layers_rgb: tuple[LayerCrystalSpec, LayerCrystalSpec, LayerCrystalSpec]
+    sublayers_rgb: tuple[
+        tuple[CrystalSublayer, ...],
+        tuple[CrystalSublayer, ...],
+        tuple[CrystalSublayer, ...],
+    ] = ()  # type: ignore[assignment]
+    midgray_density_target_rgb: tuple[float, float, float] = ()  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if not self.sublayers_rgb:
+            object.__setattr__(
+                self, "sublayers_rgb", (self.sublayers, self.sublayers, self.sublayers)
+            )
+        if not self.midgray_density_target_rgb:
+            t = float(self.midgray_density_target)
+            object.__setattr__(self, "midgray_density_target_rgb", (t, t, t))
 
 
 @dataclass(frozen=True)
@@ -156,22 +253,80 @@ class FilmStock:
     viewing_flare: float
     characteristic_curves: CharacteristicCurvesSpec | None = None
     dye_space_reference: DyeSpaceReferenceSpec | None = None
+    taking_illuminant: str = ""
+    neutral_axis_mode: NeutralAxisMode = "full_ramp"
+    sensitivity_cyan_4th: SensitivityBand | None = None
+    colored_coupler_mask: ColoredCouplerMaskSpec | None = None
+    d_max_rgb: tuple[float, float, float] = ()  # type: ignore[assignment]
+    scanner: ScannerSpec | None = None
+
+    def __post_init__(self) -> None:
+        if not self.taking_illuminant:
+            object.__setattr__(self, "taking_illuminant", self.illuminant)
+        if not self.d_max_rgb:
+            d = float(self.d_max_target)
+            object.__setattr__(self, "d_max_rgb", (d, d, d))
+
+    @property
+    def process_profile(self) -> ProcessProfile:
+        """Return the declarative `ProcessProfile` for this stock's process."""
+        return get_process_profile(self.process)
+
+    @property
+    def is_negative(self) -> bool:
+        """Return True for negative processes (e.g. C-41), False for reversal (E-6)."""
+        return self.process_profile.is_negative
+
+    @property
+    def has_fourth_layer(self) -> bool:
+        """Return True when the stock defines a 4th cyan-sensitive color layer."""
+        return self.sensitivity_cyan_4th is not None
+
+    @property
+    def d_min_rgb(self) -> tuple[float, float, float]:
+        """Return per-channel base+fog optical density at process-appropriate R/G/B filter peaks."""
+        anchors = (
+            _D_MIN_ANCHOR_WAVELENGTHS_C41_NM
+            if self.is_negative
+            else _D_MIN_ANCHOR_WAVELENGTHS_E6_NM
+        )
+        return (
+            _interp_1d(anchors[0], self.d_min_wavelengths_nm, self.d_min_spectrum),
+            _interp_1d(anchors[1], self.d_min_wavelengths_nm, self.d_min_spectrum),
+            _interp_1d(anchors[2], self.d_min_wavelengths_nm, self.d_min_spectrum),
+        )
 
     @property
     def mean_d_min(self) -> float:
-        """Return mean base+fog optical density at R/G/B filter peaks (630, 530, 440 nm)."""
-        return (
-            sum(
-                _interp_1d(wl, self.d_min_wavelengths_nm, self.d_min_spectrum)
-                for wl in _D_MIN_ANCHOR_WAVELENGTHS_NM
+        """Return mean base+fog optical density across R/G/B filter peaks."""
+        return sum(self.d_min_rgb) / 3.0
+
+    @property
+    def net_dmax_rgb(self) -> tuple[float, float, float]:
+        """Return per-channel net peak dye density (`d_max_rgb - d_min`), safely floored.
+
+        For C-41 negatives (non-flat orange mask), subtracts per-channel `d_min_rgb`. For E-6
+        slides with scalar `d_max_target`, subtracts uniform `mean_d_min` to preserve exact
+        neutral `E=0` channel symmetry.
+        """
+        if self.is_negative:
+            d_min = self.d_min_rgb
+            return (
+                max(self.d_max_rgb[0] - d_min[0], 0.5),
+                max(self.d_max_rgb[1] - d_min[1], 0.5),
+                max(self.d_max_rgb[2] - d_min[2], 0.5),
             )
-            / 3.0
+        mean_dmin = self.mean_d_min
+        return (
+            max(self.d_max_rgb[0] - mean_dmin, 1.5),
+            max(self.d_max_rgb[1] - mean_dmin, 1.5),
+            max(self.d_max_rgb[2] - mean_dmin, 1.5),
         )
 
     @property
     def net_dmax(self) -> float:
-        """Return net peak dye density (`d_max_target - mean_d_min`), floored at 1.5 OD."""
-        return max(self.d_max_target - self.mean_d_min, 1.5)
+        """Return mean net peak dye density across R/G/B channels."""
+        return sum(self.net_dmax_rgb) / 3.0
 
 
 def default_stocks_dir() -> Path:
@@ -315,6 +470,64 @@ def _parse_dye_space_reference(raw: dict[str, Any]) -> DyeSpaceReferenceSpec:
     )
 
 
+def _parse_sublayer_list(raw_subs: list[dict[str, Any]]) -> tuple[CrystalSublayer, ...]:
+    """Parse a 3-tier list of crystal speed sublayers from stock YAML."""
+    return tuple(
+        CrystalSublayer(
+            name=str(sub["name"]),
+            weight=float(sub["weight"]),
+            radius_factor=float(sub["radius_factor"]),
+            sensitivity_factor=float(sub["sensitivity_factor"]),
+        )
+        for sub in raw_subs
+    )
+
+
+def _parse_colored_coupler_mask(
+    raw: dict[str, Any],
+    *,
+    default_wavelengths: list[Any] | None = None,
+) -> ColoredCouplerMaskSpec:
+    """Parse optional C-41 unreacted colored-coupler mask profiles."""
+
+    def _parse_band(key: str) -> CouplerMaskBand | None:
+        band_raw = raw.get(key)
+        if band_raw is None:
+            return None
+        peak = float(band_raw["peak_density"])
+        if not math.isfinite(peak) or peak < 0.0:
+            raise ValueError(f"colored_coupler_mask.{key}.peak_density must be >= 0, got {peak}")
+        profile = _parse_dye(
+            band_raw,
+            label=f"colored_coupler_mask.{key}",
+            default_wavelengths=default_wavelengths,
+        )
+        return CouplerMaskBand(peak_density=peak, profile=profile)
+
+    return ColoredCouplerMaskSpec(
+        cyan_coupler=_parse_band("cyan_coupler"),
+        magenta_coupler=_parse_band("magenta_coupler"),
+    )
+
+
+def _parse_scanner_spec(raw: dict[str, Any]) -> ScannerSpec:
+    """Parse optional calibrated C-41 scanner transfer parameters."""
+    gamma_exp = float(raw.get("gamma_expansion", 2.25))
+    hi_od = float(raw.get("highlight_shoulder_od", 0.03))
+    lo_od = float(raw.get("shadow_toe_dmax", 2.65))
+    if not (math.isfinite(gamma_exp) and gamma_exp > 0.0):
+        raise ValueError(f"scanner.gamma_expansion must be positive, got {gamma_exp}")
+    if not (math.isfinite(hi_od) and math.isfinite(lo_od) and 0.0 <= hi_od < 0.70 < lo_od):
+        raise ValueError(
+            f"scanner shoulder/toe densities must satisfy 0 <= hi < 0.70 < lo, got {hi_od}, {lo_od}"
+        )
+    return ScannerSpec(
+        gamma_expansion=gamma_exp,
+        highlight_shoulder_od=hi_od,
+        shadow_toe_dmax=lo_od,
+    )
+
+
 def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> FilmStock:
     """Load a FilmStock specification from a stock key (e.g. 'provia_100f') or YAML file path."""
     candidate = Path(name_or_path)
@@ -332,6 +545,9 @@ def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> Film
     with yaml_path.open("r", encoding="utf-8") as handle:
         data = yaml.safe_load(handle)
 
+    process_str = str(data["process"])
+    get_process_profile(process_str)  # validate process early
+
     sens = data["spectral_sensitivity"]
     dyes = data["spectral_dyes"]
     opt = data["optics"]
@@ -339,15 +555,38 @@ def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> Film
     cryst = data["crystals"]
     light = data["lightbox"]
 
-    sublayers = tuple(
-        CrystalSublayer(
-            name=str(sub["name"]),
-            weight=float(sub["weight"]),
-            radius_factor=float(sub["radius_factor"]),
-            sensitivity_factor=float(sub["sensitivity_factor"]),
+    if cryst.get("sublayers_rgb") is not None:
+        raw_srgb = cryst["sublayers_rgb"]
+        sublayers_rgb = (
+            _parse_sublayer_list(raw_srgb["red"]),
+            _parse_sublayer_list(raw_srgb["green"]),
+            _parse_sublayer_list(raw_srgb["blue"]),
         )
-        for sub in cryst["sublayers"]
-    )
+        sublayers = (
+            _parse_sublayer_list(cryst["sublayers"])
+            if cryst.get("sublayers") is not None
+            else sublayers_rgb[1]
+        )
+    else:
+        sublayers = _parse_sublayer_list(cryst["sublayers"])
+        sublayers_rgb = (sublayers, sublayers, sublayers)
+
+    if cryst.get("midgray_density_target_rgb") is not None:
+        raw_mid_rgb = cryst["midgray_density_target_rgb"]
+        if isinstance(raw_mid_rgb, dict):
+            midgray_rgb = (
+                float(raw_mid_rgb["red"]),
+                float(raw_mid_rgb["green"]),
+                float(raw_mid_rgb["blue"]),
+            )
+        else:
+            if len(raw_mid_rgb) != 3:
+                raise ValueError("crystals.midgray_density_target_rgb must have 3 values")
+            midgray_rgb = (float(raw_mid_rgb[0]), float(raw_mid_rgb[1]), float(raw_mid_rgb[2]))
+        midgray_target = float(cryst.get("midgray_density_target", sum(midgray_rgb) / 3.0))
+    else:
+        midgray_target = float(cryst["midgray_density_target"])
+        midgray_rgb = (midgray_target, midgray_target, midgray_target)
 
     layers_rgb = tuple(
         LayerCrystalSpec(
@@ -376,6 +615,61 @@ def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> Film
         non_negative=True,
     )
 
+    if dyes.get("d_max_rgb") is not None:
+        raw_dmax = dyes["d_max_rgb"]
+        if isinstance(raw_dmax, dict):
+            d_max_rgb = (
+                float(raw_dmax["red"]),
+                float(raw_dmax["green"]),
+                float(raw_dmax["blue"]),
+            )
+        else:
+            if len(raw_dmax) != 3:
+                raise ValueError("spectral_dyes.d_max_rgb must have 3 values")
+            d_max_rgb = (float(raw_dmax[0]), float(raw_dmax[1]), float(raw_dmax[2]))
+        d_max_target = float(dyes.get("d_max_target", sum(d_max_rgb) / 3.0))
+    else:
+        d_max_target = float(dyes["d_max_target"])
+        d_max_rgb = (d_max_target, d_max_target, d_max_target)
+
+    sens_cyan_4th = (
+        _parse_sensitivity(sens["cyan_4th"], label="cyan_4th", default_wavelengths=sens_wl)
+        if sens.get("cyan_4th") is not None
+        else None
+    )
+    colored_mask = (
+        _parse_colored_coupler_mask(dyes["colored_coupler_mask"], default_wavelengths=dyes_wl)
+        if dyes.get("colored_coupler_mask") is not None
+        else None
+    )
+
+    hal_radii = tuple(float(v) for v in opt["halation"]["radius_um"])
+    hal_strengths = tuple(float(v) for v in opt["halation"]["strength"])
+    if len(hal_radii) not in (3, 4) or len(hal_strengths) not in (3, 4):
+        raise ValueError("optics.halation radius_um and strength must have 3 or 4 entries")
+    mtf_4th = (
+        float(opt["mtf_sigma_um"]["cyan_4th"])
+        if opt["mtf_sigma_um"].get("cyan_4th") is not None
+        else None
+    )
+    hal_r_4th = hal_radii[3] if len(hal_radii) == 4 else None
+    hal_s_4th = hal_strengths[3] if len(hal_strengths) == 4 else None
+
+    raw_dir_4th = chem.get("cyan_4th_dir_weights")
+    if raw_dir_4th is not None:
+        if len(raw_dir_4th) != 3:
+            raise ValueError("chemistry.cyan_4th_dir_weights must have 3 entries [R, G, B]")
+        dir_4th: tuple[float, float, float] | None = (
+            float(raw_dir_4th[0]),
+            float(raw_dir_4th[1]),
+            float(raw_dir_4th[2]),
+        )
+    else:
+        dir_4th = None
+    push_slope = (
+        float(chem["push_contrast_slope"]) if chem.get("push_contrast_slope") is not None else None
+    )
+
     char_curves = (
         _parse_characteristic_curves(data["characteristic_curves"])
         if data.get("characteristic_curves") is not None
@@ -386,13 +680,17 @@ def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> Film
         if data.get("dye_space_reference") is not None
         else None
     )
+    scanner_spec = _parse_scanner_spec(data["scanner"]) if data.get("scanner") is not None else None
+    illuminant_str = str(light["illuminant"])
+    taking_illuminant = str(data.get("taking_illuminant", illuminant_str))
+    neutral_axis_mode = validate_neutral_axis_mode(data.get("neutral_axis_mode", "full_ramp"))
 
     return FilmStock(
         key=yaml_path.stem,
         name=str(data["name"]),
         code=str(data["code"]),
         datasheet_ref=str(data["datasheet_ref"]),
-        process=str(data["process"]),
+        process=process_str,
         iso=int(data["iso"]),
         rms_granularity=int(data["rms_granularity"]),
         description=str(data["description"]),
@@ -408,15 +706,18 @@ def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> Film
         ),
         d_min_wavelengths_nm=d_min_wl,
         d_min_spectrum=d_min_spec,
-        d_max_target=float(dyes["d_max_target"]),
+        d_max_target=d_max_target,
         optics=OpticsSpec(
             mtf_sigma_um=(
                 float(opt["mtf_sigma_um"]["red"]),
                 float(opt["mtf_sigma_um"]["green"]),
                 float(opt["mtf_sigma_um"]["blue"]),
             ),
-            halation_radius_um=tuple(float(v) for v in opt["halation"]["radius_um"]),  # type: ignore[arg-type]
-            halation_strength=tuple(float(v) for v in opt["halation"]["strength"]),  # type: ignore[arg-type]
+            halation_radius_um=(hal_radii[0], hal_radii[1], hal_radii[2]),
+            halation_strength=(hal_strengths[0], hal_strengths[1], hal_strengths[2]),
+            mtf_sigma_cyan_4th_um=mtf_4th,
+            halation_radius_cyan_4th_um=hal_r_4th,
+            halation_strength_cyan_4th=hal_s_4th,
         ),
         chemistry=ChemistrySpec(
             diffusion_steps=int(chem["diffusion_steps"]),
@@ -426,17 +727,27 @@ def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> Film
             inter_image_matrix=tuple(
                 tuple(float(x) for x in row) for row in chem["inter_image_matrix"]
             ),  # type: ignore[arg-type]
+            cyan_4th_dir_weights=dir_4th,
+            push_contrast_slope=push_slope,
         ),
         crystals=CrystalSpec(
             cell_size_um=float(cryst["cell_size_um"]),
             photon_threshold=photon_threshold,
             dye_cloud_sigma_multiplier=float(cryst["dye_cloud_sigma_multiplier"]),
-            midgray_density_target=float(cryst["midgray_density_target"]),
+            midgray_density_target=midgray_target,
             sublayers=sublayers,
             layers_rgb=layers_rgb,  # type: ignore[arg-type]
+            sublayers_rgb=sublayers_rgb,
+            midgray_density_target_rgb=midgray_rgb,
         ),
-        illuminant=str(light["illuminant"]),
+        illuminant=illuminant_str,
         viewing_flare=float(light["viewing_flare"]),
         characteristic_curves=char_curves,
         dye_space_reference=dye_space_ref,
+        taking_illuminant=taking_illuminant,
+        neutral_axis_mode=neutral_axis_mode,
+        sensitivity_cyan_4th=sens_cyan_4th,
+        colored_coupler_mask=colored_mask,
+        d_max_rgb=d_max_rgb,
+        scanner=scanner_spec,
     )
