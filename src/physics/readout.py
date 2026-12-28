@@ -259,9 +259,7 @@ def _calibrate_c41_dye_weights(
         if float(np.max(np.abs(err))) < 1e-10:
             break
         # d(density_status_m[i]) / d(w[j]) = (sum_l sm[i,l] * trans_spec[l] * eps[j,l]) / t_sm[i]
-        jac = (
-            sm_weights @ (trans_spec[:, None] * dye_extinction_cmy.T)
-        ) / trans_status_m[:, None]
+        jac = (sm_weights @ (trans_spec[:, None] * dye_extinction_cmy.T)) / trans_status_m[:, None]
         weights = np.maximum(weights - np.linalg.solve(jac, err), 1e-4)
 
     deltas = weights[:, None] * dye_extinction_cmy - mask_consumption_cmy
@@ -285,8 +283,10 @@ def _build_lightbox_projection(
     adapt_to_clear_base: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Compute D55-to-D65 Bradford lightbox XYZ and linear sRGB projection matrices."""
-    t_ref = np.power(10.0, -0.75 * d_min_spectrum) if adapt_to_clear_base else np.ones_like(
-        d_min_spectrum
+    t_ref = (
+        np.power(10.0, -0.75 * d_min_spectrum)
+        if adapt_to_clear_base
+        else np.ones_like(d_min_spectrum)
     )
     white_xyz = np.sum((illum_spd * t_ref)[:, None] * cmfs, axis=0)
     white_xyz = white_xyz / white_xyz[1]

@@ -37,8 +37,11 @@ def _make_synthetic_c41_stock_with_mask() -> FilmStock:
 
     # Realistic C-41 orange mask D_min (high blue ~0.85, mid green ~0.55, low red ~0.20)
     d_min = tuple(
-        float(0.18 + 0.35 * np.exp(-0.5 * ((w - 445.0) / 55.0) ** 2)
-              + 0.32 * np.exp(-0.5 * ((w - 505.0) / 55.0) ** 2))
+        float(
+            0.18
+            + 0.35 * np.exp(-0.5 * ((w - 445.0) / 55.0) ** 2)
+            + 0.32 * np.exp(-0.5 * ((w - 505.0) / 55.0) ** 2)
+        )
         for w in wl
     )
     cyan_mask = DyeProfile(
@@ -143,8 +146,11 @@ def test_c41_end_to_end_exposure_and_scan_ev_cancellation(tmp_path: Path) -> Non
     base_data = yaml.safe_load(Path("src/stocks/provia_100f.yaml").read_text(encoding="utf-8"))
     wl = [float(w) for w in range(380, 740, 10)]
     d_min = [
-        float(0.18 + 0.35 * np.exp(-0.5 * ((w - 445.0) / 55.0) ** 2)
-              + 0.32 * np.exp(-0.5 * ((w - 505.0) / 55.0) ** 2))
+        float(
+            0.18
+            + 0.35 * np.exp(-0.5 * ((w - 445.0) / 55.0) ** 2)
+            + 0.32 * np.exp(-0.5 * ((w - 505.0) / 55.0) ** 2)
+        )
         for w in wl
     ]
     base_data["name"] = "Synthetic C-41 E2E"
@@ -186,8 +192,10 @@ def test_c41_saturated_primary_zero_clipping_hue_twist() -> None:
     # Strong single-channel dye density -> saturated primary
     cmy_sat = mx.array(np.broadcast_to(np.array([1.7, 0.2, 0.2], dtype=np.float32), (8, 8, 3)))
     unclipped = np.asarray(apply_cmy_spectral_lut(cmy_sat, tables), dtype=np.float64)[0, 0]
-    mapped = np.asarray(gamut_map_linear_rgb(mx.array(unclipped[None, None, :].astype(np.float32))),
-                        dtype=np.float64)[0, 0]
+    mapped = np.asarray(
+        gamut_map_linear_rgb(mx.array(unclipped[None, None, :].astype(np.float32))),
+        dtype=np.float64,
+    )[0, 0]
 
     xyz_u = np.maximum(unclipped @ SRGB_TO_XYZ_D65.T, 0.0)
     xyz_m = np.maximum(mapped @ SRGB_TO_XYZ_D65.T, 0.0)

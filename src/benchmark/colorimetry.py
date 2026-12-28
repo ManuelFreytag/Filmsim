@@ -298,8 +298,7 @@ def measure_spectral_upsampling_ground_truth(
 
     pmc_sds = colour.SDS_COLOURCHECKERS["PMC"]
     pmc_sector_lookup = {
-        name.strip().lower(): sector
-        for name, sector in ref_specs.pmc_skin_foliage_sectors.items()
+        name.strip().lower(): sector for name, sector in ref_specs.pmc_skin_foliage_sectors.items()
     }
     sf_names = list(ref_specs.pmc_skin_foliage_sectors.keys())
     sf_refl = np.stack([pmc_sds[k].copy().align(shape_36).values for k in sf_names], axis=0)

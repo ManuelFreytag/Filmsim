@@ -395,9 +395,7 @@ def predict_analytic_hd_cmy(
 ) -> np.ndarray:
     """Predict infinite-emulsion net CMY densities across 1D neutral exposures with 0D chemistry."""
     exp_arr = np.asarray(exposures, dtype=np.float64).reshape(-1)
-    active_cryst = replace(
-        stock.crystals, sublayers=sublayers_rgb[1], sublayers_rgb=sublayers_rgb
-    )
+    active_cryst = replace(stock.crystals, sublayers=sublayers_rgb[1], sublayers_rgb=sublayers_rgb)
     active_stock = replace(stock, crystals=active_cryst)
     is_neg = stock.is_negative
 

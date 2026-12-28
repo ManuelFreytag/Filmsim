@@ -128,8 +128,11 @@ def _expected_silver_demand(
         ch_exp = actinic_exposure[:, :, ch]
         ch_total = mx.zeros_like(ch_exp)
         for sublayer in stock.crystals.sublayers_rgb[ref_ch]:
-            sub_scale = base_s * mean_area * float(sublayer.radius_factor**2) * float(
-                sublayer.sensitivity_factor
+            sub_scale = (
+                base_s
+                * mean_area
+                * float(sublayer.radius_factor**2)
+                * float(sublayer.sensitivity_factor)
             )
             expected_photons = mx.maximum(ch_exp * sub_scale, 0.0)
             ch_total = ch_total + float(sublayer.weight) * _poisson_tail(
@@ -558,9 +561,7 @@ def solve_developer_chemistry(
     mean_inhibition = mx.mean(iodide_inhibition, axis=-1, keepdims=True)
     delta_inhibition = iodide_inhibition - mean_inhibition * neutral_profile
     differential_inhibition = (
-        mx.exp(
-            mx.clip(delta_inhibition, -chem_cfg.max_abs_delta_inh, chem_cfg.max_abs_delta_inh)
-        )
+        mx.exp(mx.clip(delta_inhibition, -chem_cfg.max_abs_delta_inh, chem_cfg.max_abs_delta_inh))
         - 1.0
     )
     mx.eval(developer_output, differential_inhibition)

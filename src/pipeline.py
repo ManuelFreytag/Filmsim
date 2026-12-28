@@ -358,9 +358,7 @@ class FilmPipeline:
     ) -> mx.array:
         """Stage 5: Apply Beer-Lambert scanner/lightbox LUT, C-41 transfer, and gamut map."""
         tables = self.get_readout_tables(readout_mode)
-        return evaluate_readout(
-            cmy_density, tables, color_space=color_space, scan_ev=scan_ev
-        )
+        return evaluate_readout(cmy_density, tables, color_space=color_space, scan_ev=scan_ev)
 
     def render_microscope_patch(
         self,

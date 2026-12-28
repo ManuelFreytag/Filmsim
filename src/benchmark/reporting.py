@@ -156,9 +156,7 @@ def render_hd_curves_svg(suite: BenchmarkSuiteReport) -> str:
                 "width": width,
                 "dash": dash,
                 "opacity": "",
-                "points": _polyline_points(
-                    xs=report.hd.log10_h, ys=vals, map_x=map_x, map_y=map_y
-                ),
+                "points": _polyline_points(xs=report.hd.log10_h, ys=vals, map_x=map_x, map_y=map_y),
             }
             for vals, color, width, dash in (
                 (report.hd.density_c, "#dc2626", "1.6", ""),

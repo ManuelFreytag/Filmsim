@@ -29,9 +29,7 @@ from src.pipeline import FilmPipeline
 
 _DEFAULT_SPECS = load_reference_specs()
 DARKROOM_PUSH_STOPS: tuple[float, ...] = _DEFAULT_SPECS.darkroom_matrix.push_stops
-DARKROOM_AGITATION_MODES: tuple[AgitationMode, ...] = (
-    _DEFAULT_SPECS.darkroom_matrix.agitation_modes
-)
+DARKROOM_AGITATION_MODES: tuple[AgitationMode, ...] = _DEFAULT_SPECS.darkroom_matrix.agitation_modes
 DARKROOM_READOUT_MODES: tuple[ReadoutMode, ...] = _DEFAULT_SPECS.darkroom_matrix.readout_modes
 
 

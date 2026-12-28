@@ -119,9 +119,7 @@ def parse_cgats_it8_file(
     for row in rows:
         if len(row) < n_cols:
             continue
-        sample_id = (
-            row[id_col].strip('"') if id_col is not None else f"P{len(sample_ids)}"
-        )
+        sample_id = row[id_col].strip('"') if id_col is not None else f"P{len(sample_ids)}"
         sample_ids.append(sample_id)
         if has_xyz:
             values.append(

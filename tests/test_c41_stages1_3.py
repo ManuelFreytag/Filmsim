@@ -76,9 +76,7 @@ def test_fourth_cyan_layer_dir_inhibition_and_neutral_invariance() -> None:
     assert float(np.max(np.abs(np.asarray(dev_g) - 1.0))) < 1e-3
 
     # Pure cyan patch excites the 500 nm 4th layer strongly and inhibits Red & Green
-    cyan_rgb = np.broadcast_to(
-        np.array([0.02, 0.45, 0.55], dtype=np.float32), (16, 16, 3)
-    ).copy()
+    cyan_rgb = np.broadcast_to(np.array([0.02, 0.45, 0.55], dtype=np.float32), (16, 16, 3)).copy()
     act_cyan = apply_actinic_spectral_lut(cyan_rgb, tables, input_color_space="srgb")
     _, inh_on = solve_developer_chemistry(
         act_cyan,
