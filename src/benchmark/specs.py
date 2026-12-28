@@ -511,8 +511,8 @@ class BenchmarkSuiteReport:
 
 
 def default_benchmarks_dir() -> Path:
-    """Locate the bundled benchmarks directory containing reference YAML files."""
-    return Path(__file__).resolve().parents[1] / "benchmarks"
+    """Locate the bundled benchmark directory containing reference YAML files."""
+    return Path(__file__).resolve().parent
 
 
 def load_reference_specs(path: str | Path | None = None) -> ReferenceSpecs:

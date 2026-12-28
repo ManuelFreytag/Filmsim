@@ -1052,7 +1052,7 @@ def test_bundled_resources_resolve_outside_repo_cwd(
     assert (stocks_dir / "velvia_50.yaml").is_file()
     assert (bench_dir / "reference_specs.yaml").is_file()
     assert stocks_dir != tmp_path / "stocks"
-    assert bench_dir != tmp_path / "benchmarks"
+    assert bench_dir != tmp_path / "benchmark"
 
 
 def test_cli_export_microscope_xy_and_test_target_out_dir(
