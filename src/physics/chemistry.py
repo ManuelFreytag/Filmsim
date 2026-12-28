@@ -347,9 +347,11 @@ def _solve_uniform_ode(
         mean_area = math.pi * (layer.mean_radius_um**2)
         base_s = float(base_sensitivities_rgb[ref_ch])
         for sub in stock.crystals.sublayers_rgb[ref_ch]:
-            mu = exp_arr * base_s * mean_area * (sub.radius_factor**2) * sub.sensitivity_factor
+            expected_photons = (
+                exp_arr * base_s * mean_area * (sub.radius_factor**2) * sub.sensitivity_factor
+            )
             demand[:, ch] += sub.weight * np.clip(
-                1.0 - pdtr(threshold - 1, np.maximum(mu, 0.0)), 0.0, 1.0
+                1.0 - pdtr(threshold - 1, np.maximum(expected_photons, 0.0)), 0.0, 1.0
             )
 
     steps = stock.chemistry.diffusion_steps
@@ -361,7 +363,7 @@ def _solve_uniform_ode(
         )
 
     chem_cfg = load_chemistry_config()
-    dt = float(dev_time_factor) / float(steps)
+    time_step = float(dev_time_factor) / float(steps)
     exhaustion = float(stock.chemistry.exhaustion_strength) * float(exhaustion_scale)
     agitation = float(stock.chemistry.agitation_rate) * float(agitation_scale)
     iie_t = _build_inter_image_matrix_t(stock, n_channels)
@@ -372,12 +374,12 @@ def _solve_uniform_ode(
         active_rate = demand * dev[:, None]
         mean_rate = np.mean(active_rate[:, :3], axis=-1)
         dev = np.clip(
-            dev + dt * (-exhaustion * mean_rate + agitation * (1.0 - dev)),
+            dev + time_step * (-exhaustion * mean_rate + agitation * (1.0 - dev)),
             chem_cfg.dev_activity_min,
             chem_cfg.dev_activity_max,
         )
         inh = np.maximum(
-            inh + dt * (active_rate @ iie_t - chem_cfg.inhibitor_decay_rate * inh), 0.0
+            inh + time_step * (active_rate @ iie_t - chem_cfg.inhibitor_decay_rate * inh), 0.0
         )
     return dev, inh, demand
 

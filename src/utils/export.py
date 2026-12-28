@@ -132,9 +132,11 @@ def get_icc_profile_bytes(color_space: OutputColorSpace | str = "srgb") -> bytes
 def linear_to_srgb(linear_rgb: np.ndarray) -> np.ndarray:
     """Encode linear D65 sRGB or Display-P3 light using the IEC 61966-2-1 transfer curve [0, 1]."""
     out = np.clip(linear_rgb, 0.0, 1.0).astype(np.float32, copy=True)
-    hi = out > np.float32(0.0031308)
-    out[~hi] *= np.float32(12.92)
-    out[hi] = np.float32(1.055) * np.power(out[hi], np.float32(1.0 / 2.4)) - np.float32(0.055)
+    above_linear_threshold = out > np.float32(0.0031308)
+    out[~above_linear_threshold] *= np.float32(12.92)
+    out[above_linear_threshold] = np.float32(1.055) * np.power(
+        out[above_linear_threshold], np.float32(1.0 / 2.4)
+    ) - np.float32(0.055)
     return out
 
 

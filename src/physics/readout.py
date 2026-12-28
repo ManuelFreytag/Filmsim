@@ -251,26 +251,28 @@ def _calibrate_c41_dye_weights(
 
     weights = np.asarray(net_dmax_rgb, dtype=np.float64).copy()
     for _ in range(20):
-        d_spec = d_min_spectrum + weights @ dye_extinction_cmy - total_mask
-        t_spec = np.power(10.0, -np.maximum(d_spec, 0.0))
-        t_sm = np.maximum(t_spec @ sm_weights.T, 1e-12)
-        d_sm = -np.log10(t_sm)
-        err = d_sm - target_sm
+        density_spec = d_min_spectrum + weights @ dye_extinction_cmy - total_mask
+        trans_spec = np.power(10.0, -np.maximum(density_spec, 0.0))
+        trans_status_m = np.maximum(trans_spec @ sm_weights.T, 1e-12)
+        density_status_m = -np.log10(trans_status_m)
+        err = density_status_m - target_sm
         if float(np.max(np.abs(err))) < 1e-10:
             break
-        # d(d_sm[i]) / d(w[j]) = (sum_l sm[i,l] * t_spec[l] * eps[j,l]) / t_sm[i]
-        jac = (sm_weights @ (t_spec[:, None] * dye_extinction_cmy.T)) / t_sm[:, None]
+        # d(density_status_m[i]) / d(w[j]) = (sum_l sm[i,l] * trans_spec[l] * eps[j,l]) / t_sm[i]
+        jac = (
+            sm_weights @ (trans_spec[:, None] * dye_extinction_cmy.T)
+        ) / trans_status_m[:, None]
         weights = np.maximum(weights - np.linalg.solve(jac, err), 1e-4)
 
     deltas = weights[:, None] * dye_extinction_cmy - mask_consumption_cmy
-    for uc in (0.0, 1.0):
-        for um in (0.0, 1.0):
-            for uy in (0.0, 1.0):
-                d_corner = d_min_spectrum + np.array([uc, um, uy]) @ deltas
+    for u_cyan in (0.0, 1.0):
+        for u_magenta in (0.0, 1.0):
+            for u_yellow in (0.0, 1.0):
+                d_corner = d_min_spectrum + np.array([u_cyan, u_magenta, u_yellow]) @ deltas
                 if float(np.min(d_corner)) < -1e-4:
                     raise ValueError(
                         f"C-41 colored-coupler calibration produced negative optical density "
-                        f"({float(np.min(d_corner)):.4f}) at corner {(uc, um, uy)}"
+                        f"({float(np.min(d_corner)):.4f}) at corner {(u_cyan, u_magenta, u_yellow)}"
                     )
     return weights
 
@@ -593,8 +595,8 @@ def build_readout_tables(
 
     u_max = 1.25
     grid = np.linspace(0.0, u_max, lut_size, dtype=np.float64)
-    uc, um, uy = np.meshgrid(grid, grid, grid, indexing="ij")
-    flat_u = np.stack([uc.ravel(), um.ravel(), uy.ravel()], axis=1)
+    u_cyan, u_magenta, u_yellow = np.meshgrid(grid, grid, grid, indexing="ij")
+    flat_u = np.stack([u_cyan.ravel(), u_magenta.ravel(), u_yellow.ravel()], axis=1)
 
     c41_cal: C41ScannerCalibration | None = None
     if stock.is_negative and mode == "scanner":

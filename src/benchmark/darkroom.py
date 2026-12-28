@@ -53,7 +53,7 @@ def measure_darkroom_matrix(
     GPU work while still verifying push speed/contrast scaling, agitation mid-gray invariance
     and Mackie-line lift, and scanner vs. lightbox chroma separation.
     """
-    t0 = time.perf_counter()
+    start_time = time.perf_counter()
     ref_specs = specs if specs is not None else load_reference_specs()
     preset = ref_specs.presets["fast" if fast else "full"]
     pipeline = FilmPipeline.from_stock(stock_name_or_path, upsampler=upsampler)
@@ -124,8 +124,8 @@ def measure_darkroom_matrix(
         if reuse_base and base_report is not None:
             hd_mode = base_report.hd
             mtf_mode = base_report.mtf
-            sc_mode = base_report.spatial_chemistry
-            assert sc_mode is not None
+            boundary_mode = base_report.spatial_chemistry
+            assert boundary_mode is not None
         else:
             hd_mode = hd_by_push[0.0] if mode == "rotary" else _measure_hd(0.0, mode)
             mtf_mode = measure_slanted_edge_mtf(
@@ -144,7 +144,7 @@ def measure_darkroom_matrix(
                 push_stops=0.0,
                 agitation=mode,
             )
-            sc_mode = measure_spatial_chemistry_boundary(
+            boundary_mode = measure_spatial_chemistry_boundary(
                 stock,
                 tables,
                 scanner_lb,
@@ -162,25 +162,25 @@ def measure_darkroom_matrix(
                 mackie_peak_5_15_cymm=mtf_mode.mackie_peak_5_15_cymm,
                 mackie_boost_over_optics_5_15=mtf_mode.mackie_boost_over_optics_5_15,
                 mtf_50_freq_cymm=mtf_mode.mtf_50_freq_cymm,
-                border_contrast_boost_od=sc_mode.border_contrast_boost_od,
+                border_contrast_boost_od=boundary_mode.border_contrast_boost_od,
             )
         )
 
     # 3. Readout sweep at nominal push=0.0, rotary agitation
     readout_points: list[DarkroomReadoutPoint] = []
-    for rmode in readout_modes:
+    for readout_mode in readout_modes:
         if (
             base_report is not None
             and abs(base_push_stops) < 1e-6
             and base_agitation == "rotary"
-            and base_readout_mode == rmode
+            and base_readout_mode == readout_mode
         ):
-            col_mode = base_report.colorimetry
+            colorimetry_mode = base_report.colorimetry
         else:
-            col_mode = measure_colorimetry_audit(
+            colorimetry_mode = measure_colorimetry_audit(
                 stock,
                 tables,
-                pipeline.get_readout_tables(rmode),
+                pipeline.get_readout_tables(readout_mode),
                 calibrated,
                 specs=ref_specs,
                 patch_px=preset.color_patch_px,
@@ -191,11 +191,13 @@ def measure_darkroom_matrix(
             )
         readout_points.append(
             DarkroomReadoutPoint(
-                readout_mode=rmode,
-                colorchecker_mean_chroma_ratio=col_mode.colorchecker_mean_chroma_ratio,
-                neutral_srgb_max_spread=col_mode.neutral_srgb_max_spread,
-                primary_max_clipping_hue_twist_deg=col_mode.primary_max_clipping_hue_twist_deg,
-                midgray_srgb=col_mode.midgray_srgb,
+                readout_mode=readout_mode,
+                colorchecker_mean_chroma_ratio=colorimetry_mode.colorchecker_mean_chroma_ratio,
+                neutral_srgb_max_spread=colorimetry_mode.neutral_srgb_max_spread,
+                primary_max_clipping_hue_twist_deg=(
+                    colorimetry_mode.primary_max_clipping_hue_twist_deg
+                ),
+                midgray_srgb=colorimetry_mode.midgray_srgb,
             )
         )
 
@@ -205,5 +207,5 @@ def measure_darkroom_matrix(
         push_points=push_points,
         agitation_points=tuple(agitation_points),
         readout_points=tuple(readout_points),
-        elapsed_seconds=time.perf_counter() - t0,
+        elapsed_seconds=time.perf_counter() - start_time,
     )

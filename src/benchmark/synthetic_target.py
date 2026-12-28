@@ -74,35 +74,35 @@ def generate_synthetic_test_target(width: int = 1800, height: int = 1200) -> np.
     # Right third: Pitch-dark studio box (`E = 0.008`) with 5 razor-sharp specular point/slit
     # sources (`E = 5.5`) to reveal film-base halation and First-Developer Mackie-line borders!
     dark_box = np.full((y_top_end, width - sky_w, 3), 0.008, dtype=np.float32)
-    bh, bw, _ = dark_box.shape
-    by, bx = np.ogrid[:bh, :bw]
+    box_h, box_w, _ = dark_box.shape
+    box_y, box_x = np.ogrid[:box_h, :box_w]
     point_sources = (
         (0.20, 3.0, 6.0, (1.0, 0.95, 0.90)),
         (0.42, 6.0, 5.0, (1.0, 0.95, 0.90)),
         (0.66, 11.0, 4.0, (1.0, 0.55, 0.20)),
     )
     for fx, rad, intensity, rgb_tint in point_sources:
-        cx_p, cy_p = int(bw * fx), int(bh * 0.42)
-        dist2 = (bx - cx_p) ** 2 + (by - cy_p) ** 2
+        center_x, center_y = int(box_w * fx), int(box_h * 0.42)
+        dist2 = (box_x - center_x) ** 2 + (box_y - center_y) ** 2
         color = np.array(rgb_tint, dtype=np.float32)
         dark_box[dist2 <= rad * rad] = intensity * color
 
     # High-contrast specular white bar against deep black for Mackie-line MTF edge inspection
-    bar_y0, bar_y1 = int(bh * 0.72), int(bh * 0.88)
-    bar_x0, bar_x1 = int(bw * 0.15), int(bw * 0.85)
+    bar_y0, bar_y1 = int(box_h * 0.72), int(box_h * 0.88)
+    bar_x0, bar_x1 = int(box_w * 0.15), int(box_w * 0.85)
     dark_box[bar_y0:bar_y1, bar_x0:bar_x1] = 1.15
     canvas[:y_top_end, sky_w:, :] = dark_box
 
     # --- Band 2: 24-Patch ColorChecker (4 rows x 6 cols) ---
     y_cc_start = y_top_end + int(height * 0.02)
     y_cc_end = int(height * 0.76)
-    cc_h = y_cc_end - y_cc_start
+    chart_h = y_cc_end - y_cc_start
     margin_x = int(width * 0.04)
-    cc_w = width - 2 * margin_x
+    chart_w = width - 2 * margin_x
 
     rows, cols = 4, 6
-    cell_h = cc_h // rows
-    cell_w = cc_w // cols
+    cell_h = chart_h // rows
+    cell_w = chart_w // cols
     pad_y = max(3, int(cell_h * 0.08))
     pad_x = max(3, int(cell_w * 0.06))
 
@@ -140,14 +140,14 @@ def generate_synthetic_test_target(width: int = 1800, height: int = 1200) -> np.
     sr_x0 = x_w0 + wedge_w + int(width * 0.02)
     sr_x1 = width - margin_x
     if sr_x1 > sr_x0 + 10:
-        sh = y_w_end - y_w_start
-        sw = sr_x1 - sr_x0
+        slant_h = y_w_end - y_w_start
+        slant_w = sr_x1 - sr_x0
         sy_idx, sx_idx = np.meshgrid(
-            np.arange(sh, dtype=np.float32),
-            np.arange(sw, dtype=np.float32),
+            np.arange(slant_h, dtype=np.float32),
+            np.arange(slant_w, dtype=np.float32),
             indexing="ij",
         )
-        edge_pos = 0.5 * sw + 0.0875 * (sy_idx - 0.5 * sh)
+        edge_pos = 0.5 * slant_w + 0.0875 * (sy_idx - 0.5 * slant_h)
         slanted = np.where(sx_idx < edge_pos, 0.03, 0.90).astype(np.float32)
         canvas[y_w_start:y_w_end, sr_x0:sr_x1, :] = slanted[:, :, None]
 

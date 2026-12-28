@@ -151,13 +151,13 @@ def _region_error(*, pred: np.ndarray, ref: np.ndarray, mask: np.ndarray) -> HDR
 def _evaluate_hd_datasheet_fit(
     log10_h: np.ndarray,
     cmy_total: np.ndarray,
-    cc: CharacteristicCurvesSpec,
+    char_curves: CharacteristicCurvesSpec,
 ) -> HDDatasheetFitResult:
     """Evaluate measured R/G/B H&D curves against digitized datasheet points across tone regions."""
-    lh_rel = np.asarray(cc.log10_h, dtype=np.float64) - float(cc.midgray_log10_h)
+    lh_rel = np.asarray(char_curves.log10_h, dtype=np.float64) - float(char_curves.midgray_log10_h)
     in_span = (lh_rel >= float(log10_h[0]) - 1e-9) & (lh_rel <= float(log10_h[-1]) + 1e-9)
 
-    d_ref = np.column_stack([np.asarray(ch, dtype=np.float64) for ch in cc.density_rgb])
+    d_ref = np.column_stack([np.asarray(ch, dtype=np.float64) for ch in char_curves.density_rgb])
     d_meas = np.column_stack([np.interp(lh_rel, log10_h, cmy_total[:, ch]) for ch in range(3)])
     overall_mask = in_span[:, None] & (d_ref >= 0.30) & (d_ref <= 3.00)
     pooled = _region_error(pred=d_meas, ref=d_ref, mask=overall_mask)
@@ -188,13 +188,13 @@ def _evaluate_hd_datasheet_fit(
     )
 
     return HDDatasheetFitResult(
-        source=cc.source,
-        midgray_log10_h=float(cc.midgray_log10_h),
+        source=char_curves.source,
+        midgray_log10_h=float(char_curves.midgray_log10_h),
         channels=(audits[0], audits[1], audits[2]),
         overall_rms_od=pooled.rms_od,
         overall_max_abs_od=pooled.max_abs_od,
-        datasheet_log10_h=cc.log10_h,
-        datasheet_density_rgb=cc.density_rgb,
+        datasheet_log10_h=char_curves.log10_h,
+        datasheet_density_rgb=char_curves.density_rgb,
     )
 
 
@@ -714,16 +714,16 @@ def fit_stock_sublayers_to_datasheet(
     `net_dmax` against ISO 5-3 spectral densitometry over the active dynamic range while keeping
     `midgray_density_target` and `radius_factor` anchored to preserve ISO 10508 granularity.
     """
-    cc = stock.characteristic_curves
-    if cc is None:
+    char_curves = stock.characteristic_curves
+    if char_curves is None:
         raise ValueError(f"Stock '{stock.key}' has no digitized characteristic_curves to fit")
     if len(stock.crystals.sublayers) != 3:
         n_subs = len(stock.crystals.sublayers)
         raise ValueError(f"fit_stock_sublayers_to_datasheet expects 3 sublayers, got {n_subs}")
 
     densitometer = build_spectral_densitometer(stock, readout_tables)
-    lh_ds = np.asarray(cc.log10_h, dtype=np.float64)
-    d_ds = np.column_stack([np.asarray(ch, dtype=np.float64) for ch in cc.density_rgb])
+    lh_ds = np.asarray(char_curves.log10_h, dtype=np.float64)
+    d_ds = np.column_stack([np.asarray(ch, dtype=np.float64) for ch in char_curves.density_rgb])
     dmax_ref = np.max(d_ds, axis=0)
     dmin_ref = np.min(d_ds, axis=0)
     if stock.is_negative:
@@ -740,7 +740,7 @@ def fit_stock_sublayers_to_datasheet(
             fast0.weight,
             math.log(max(slow0.sensitivity_factor, 0.05)),
             math.log(max(fast0.sensitivity_factor, 1.10)),
-            cc.midgray_log10_h,
+            char_curves.midgray_log10_h,
             stock.net_dmax,
         ],
         dtype=np.float64,
@@ -792,7 +792,7 @@ def fit_stock_sublayers_to_datasheet(
             sublayers_rgb=(subs, subs, subs),
             net_dmax_rgb=(cand_net_dmax, cand_net_dmax, cand_net_dmax),
         )
-        return densitometer.status_density(cmy_net, status=cc.densitometry)
+        return densitometer.status_density(cmy_net, status=char_curves.densitometry)
 
     def _objective(params: np.ndarray) -> float:
         unpacked = _unpack(params)
@@ -802,7 +802,7 @@ def fit_stock_sublayers_to_datasheet(
         d_pred = _predict_status_density(cand_subs, midgray_lh, cand_net_dmax)
         curve_mse = float(np.mean((d_pred[active_mask] - d_ds[active_mask]) ** 2))
         dmax_pred = densitometer.status_density(
-            np.full((1, 3), cand_net_dmax, dtype=np.float64), status=cc.densitometry
+            np.full((1, 3), cand_net_dmax, dtype=np.float64), status=char_curves.densitometry
         )[0]
         dmax_mse = float(np.mean((dmax_pred - dmax_ref) ** 2))
         return curve_mse + 0.1 * dmax_mse

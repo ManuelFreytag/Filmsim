@@ -392,13 +392,13 @@ def _max_polyline_bend_deg(
     max_angle = 0.0
     max_temp = temperatures_k[0]
     for idx in range(1, len(temperatures_k) - 1):
-        v1 = ab_points[idx] - ab_points[idx - 1]
-        v2 = ab_points[idx + 1] - ab_points[idx]
-        n1 = math.hypot(float(v1[0]), float(v1[1]))
-        n2 = math.hypot(float(v2[0]), float(v2[1]))
-        if n1 < 1e-6 or n2 < 1e-6:
+        seg_prev = ab_points[idx] - ab_points[idx - 1]
+        seg_next = ab_points[idx + 1] - ab_points[idx]
+        len_prev = math.hypot(float(seg_prev[0]), float(seg_prev[1]))
+        len_next = math.hypot(float(seg_next[0]), float(seg_next[1]))
+        if len_prev < 1e-6 or len_next < 1e-6:
             continue
-        cos_a = max(-1.0, min(1.0, float(np.dot(v1, v2)) / (n1 * n2)))
+        cos_a = max(-1.0, min(1.0, float(np.dot(seg_prev, seg_next)) / (len_prev * len_next)))
         angle = math.degrees(math.acos(cos_a))
         if angle > max_angle:
             max_angle = angle
@@ -560,8 +560,8 @@ def _compute_sector_audits(
         chroma_ratios = [p.chroma_out / max(p.chroma_in, 1e-6) for p in matched]
         hue_shifts = [p.hue_shift_deg for p in matched]
         l_pairs = [patch_l_stars[p.name.strip().lower()] for p in matched]
-        l_out = [lo for _, lo in l_pairs]
-        delta_l = [lo - li for li, lo in l_pairs]
+        l_out = [l_dst for _, l_dst in l_pairs]
+        delta_l = [l_dst - l_src for l_src, l_dst in l_pairs]
         audits.append(
             MemoryColorSectorAudit(
                 sector=sector,

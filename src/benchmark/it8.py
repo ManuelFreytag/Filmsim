@@ -269,19 +269,19 @@ def measure_dye_space_it8_check(
     n_grid = lightbox_tables.cmy_density_lut.shape[0]
     u_max = float(lightbox_tables.cmy_lut_max_density) / float(densitometer.net_dmax)
     axis_vals = np.linspace(0.0, u_max, n_grid, dtype=np.float64)
-    g0, g1 = np.meshgrid(axis_vals, axis_vals, indexing="ij")
-    f0 = g0.ravel()
-    f1 = g1.ravel()
-    zeros = np.zeros_like(f0)
-    maxes = np.full_like(f0, u_max)
+    grid_a, grid_b = np.meshgrid(axis_vals, axis_vals, indexing="ij")
+    flat_a = grid_a.ravel()
+    flat_b = grid_b.ravel()
+    zeros = np.zeros_like(flat_a)
+    maxes = np.full_like(flat_a, u_max)
     boundary_u = np.concatenate(
         [
-            np.stack([zeros, f0, f1], axis=1),
-            np.stack([maxes, f0, f1], axis=1),
-            np.stack([f0, zeros, f1], axis=1),
-            np.stack([f0, maxes, f1], axis=1),
-            np.stack([f0, f1, zeros], axis=1),
-            np.stack([f0, f1, maxes], axis=1),
+            np.stack([zeros, flat_a, flat_b], axis=1),
+            np.stack([maxes, flat_a, flat_b], axis=1),
+            np.stack([flat_a, zeros, flat_b], axis=1),
+            np.stack([flat_a, maxes, flat_b], axis=1),
+            np.stack([flat_a, flat_b, zeros], axis=1),
+            np.stack([flat_a, flat_b, maxes], axis=1),
         ],
         axis=0,
     )

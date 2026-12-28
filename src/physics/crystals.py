@@ -114,38 +114,38 @@ def _ein_cut(x: float) -> float:
 
 
 def _solve_monotone_root(
-    fn: Callable[[float], float],
+    func: Callable[[float], float],
     target: float,
     *,
-    lo: float,
-    hi: float,
+    low: float,
+    high: float,
     decreasing: bool = False,
 ) -> float:
-    """Solve `fn(x) == target` for a monotone scalar function via bracket expansion and `brentq`."""
+    """Solve `func(x) == target` for a monotone scalar via bracket expansion and `brentq`."""
     sign = -1.0 if decreasing else 1.0
 
     def _residual(x: float) -> float:
-        return sign * (fn(x) - target)
+        return sign * (func(x) - target)
 
-    span = max(hi - lo, 1.0)
+    span = max(high - low, 1.0)
     for _ in range(32):
-        if _residual(lo) > 0.0:
-            lo -= span
+        if _residual(low) > 0.0:
+            low -= span
             span *= 2.0
             continue
-        if _residual(hi) < 0.0:
-            hi += span
+        if _residual(high) < 0.0:
+            high += span
             span *= 2.0
             continue
         break
-    return float(brentq(_residual, lo, hi, xtol=1e-12, rtol=1e-12))
+    return float(brentq(_residual, low, high, xtol=1e-12, rtol=1e-12))
 
 
 def _ein_cut_inv(y: float) -> float:
     """Invert `_ein_cut(x) == y` on `y >= 0`."""
     if y <= 0.0:
         return 0.0
-    return _solve_monotone_root(_ein_cut, y, lo=0.0, hi=max(1.0, y / (1.0 - _U_MIN)))
+    return _solve_monotone_root(_ein_cut, y, low=0.0, high=max(1.0, y / (1.0 - _U_MIN)))
 
 
 def _build_ein_inv_lut(y_max: float) -> tuple[mx.array, float]:
@@ -225,13 +225,15 @@ def _pack_kernel_tables(
                 float(dye_weights[ch]),
             ]
         )
-        ch_eins = [_ein_cut(_LN10 * dye_weights[ch] * rf) for rf in r_factors]
+        ch_eins = [_ein_cut(_LN10 * dye_weights[ch] * radius_factor) for radius_factor in r_factors]
         ein_values.extend(ch_eins)
-        tier_list.extend([float(rf) for rf in r_factors])
-        tier_list.extend([float(math.pi * base_sens[ch] * sf) for sf in s_factors])
-        tier_list.extend([float(ev) for ev in ch_eins])
-        w0 = subs[0].weight
-        cdf_list.extend([float(w0), float(w0 + subs[1].weight)])
+        tier_list.extend([float(radius_factor) for radius_factor in r_factors])
+        tier_list.extend(
+            [float(math.pi * base_sens[ch] * sens_factor) for sens_factor in s_factors]
+        )
+        tier_list.extend([float(ein_val) for ein_val in ch_eins])
+        slow_weight = subs[0].weight
+        cdf_list.extend([float(slow_weight), float(slow_weight + subs[1].weight)])
 
     ein_inv_lut_mx, y_max = _build_ein_inv_lut(max(ein_values))
     cdf = mx.array(np.array(cdf_list, dtype=np.float32))
@@ -302,7 +304,7 @@ def _solve_channel_calibration(
         )
         return (rho_c / _LN10) * mean_base_cloud * total
 
-    dye_weight = _solve_monotone_root(_dmax_density, net_dmax, lo=1e-4, hi=10.0)
+    dye_weight = _solve_monotone_root(_dmax_density, net_dmax, low=1e-4, high=10.0)
     tier_eins = tuple(_ein_cut(_LN10 * dye_weight * sub.radius_factor) for sub in sublayers)
 
     def _midgray_density(log_eta: float) -> float:
@@ -322,8 +324,8 @@ def _solve_channel_calibration(
     log_eta = _solve_monotone_root(
         _midgray_density,
         midgray_target,
-        lo=log_guess - 3.0,
-        hi=log_guess + 3.0,
+        low=log_guess - 3.0,
+        high=log_guess + 3.0,
         decreasing=not is_negative,
     )
     return dye_weight, math.exp(log_eta)
@@ -354,7 +356,14 @@ def calibrate_stock_crystals(stock: FilmStock) -> CalibratedCrystalParams:
     ]
     final_dye_w = (float(solved[0][0]), float(solved[1][0]), float(solved[2][0]))
     final_sens = (float(solved[0][1]), float(solved[1][1]), float(solved[2][1]))
-    lp, tp, cdf, pcdf, ein_lut, y_max = _pack_kernel_tables(stock, final_dye_w, final_sens)
+    (
+        layer_params_mx,
+        tier_params_mx,
+        sublayer_cdf_mx,
+        poisson_cdf_mx,
+        ein_inv_lut_mx,
+        y_max,
+    ) = _pack_kernel_tables(stock, final_dye_w, final_sens)
 
     area_35mm_um2 = 36_000.0 * 24_000.0
     crystals_per_cell_sum = sum(layer.crystals_per_cell for layer in cryst.layers_rgb)
@@ -363,11 +372,11 @@ def calibrate_stock_crystals(stock: FilmStock) -> CalibratedCrystalParams:
     return CalibratedCrystalParams(
         dye_weights_rgb=final_dye_w,
         base_sensitivities_rgb=final_sens,
-        layer_params_mx=lp,
-        tier_params_mx=tp,
-        sublayer_cdf_mx=cdf,
-        poisson_cdf_mx=pcdf,
-        ein_inv_lut_mx=ein_lut,
+        layer_params_mx=layer_params_mx,
+        tier_params_mx=tier_params_mx,
+        sublayer_cdf_mx=sublayer_cdf_mx,
+        poisson_cdf_mx=poisson_cdf_mx,
+        ein_inv_lut_mx=ein_inv_lut_mx,
         ein_inv_y_max=y_max,
         estimated_crystals_35mm=total_crystals,
     )
@@ -427,11 +436,11 @@ def _factor_sample_grid(n_samples: int) -> tuple[int, int]:
     if n_samples < 1 or n_samples > 64:
         return 0, 0
     best: tuple[int, int] | None = None
-    for gy in range(1, int(math.isqrt(n_samples)) + 1):
-        if n_samples % gy == 0:
-            gx = n_samples // gy
-            if gx <= 2 * gy:
-                best = (gx, gy)
+    for grid_y in range(1, int(math.isqrt(n_samples)) + 1):
+        if n_samples % grid_y == 0:
+            grid_x = n_samples // grid_y
+            if grid_x <= 2 * grid_y:
+                best = (grid_x, grid_y)
     return best if best is not None else (0, 0)
 
 
@@ -569,7 +578,7 @@ def _dispatch_tile(
             dtype=np.float32,
         )
     )
-    ip = mx.array(
+    int_params = mx.array(
         np.array(
             [
                 tile_width,
@@ -603,7 +612,7 @@ def _dispatch_tile(
             calibrated.sublayer_cdf_mx,
             calibrated.poisson_cdf_mx,
             calibrated.ein_inv_lut_mx,
-            ip,
+            int_params,
         ],
         grid=(launch_w, launch_h, 1),
         threadgroup=(plan.tg_x, plan.tg_y, 1),

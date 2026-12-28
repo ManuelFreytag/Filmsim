@@ -459,23 +459,23 @@ class FilmPipeline:
         )
 
         # Stage 1: Spectral sensitization (wide-gamut Rec.2020 2D chromaticity spectral LUT)
-        t_s1 = time.perf_counter()
+        stage1_start = time.perf_counter()
         actinic_0 = self.sensitize(
             linear_rgb,
             input_color_space=input_color_space,
             apply_daylight_mismatch=(wb_mode == "daylight"),
         )
-        stage1_s = time.perf_counter() - t_s1
+        stage1_s = time.perf_counter() - stage1_start
 
         # Stage 2: Intra-emulsion Mie turbidity MTF & film-base halation via tiled 2D GPU FFT
-        t_s2 = time.perf_counter()
+        stage2_start = time.perf_counter()
         actinic_opt = self.apply_optics(actinic_0, pixel_pitch_um=pixel_pitch_um)
         del actinic_0
         mx.clear_cache()
-        stage2_s = time.perf_counter() - t_s2
+        stage2_s = time.perf_counter() - stage2_start
 
         # Stage 3: 2D developer reaction-diffusion & cross-layer iodide/DIR inhibition
-        t_s3 = time.perf_counter()
+        stage3_start = time.perf_counter()
         dev_activity, iodide_inhibition = self.solve_chemistry(
             actinic_opt,
             pixel_pitch_um=pixel_pitch_um,
@@ -484,12 +484,12 @@ class FilmPipeline:
         )
         mx.eval(dev_activity, iodide_inhibition)
         mx.clear_cache()
-        stage3_s = time.perf_counter() - t_s3
+        stage3_s = time.perf_counter() - stage3_start
 
         micro_np = None
         microscope_s = 0.0
         if config.render_microscope:
-            t_micro = time.perf_counter()
+            microscope_start = time.perf_counter()
             micro_np = self.render_microscope_patch(
                 actinic_opt=actinic_opt,
                 dev_activity=dev_activity,
@@ -503,10 +503,10 @@ class FilmPipeline:
                 readout_mode=resolved_readout,
                 scan_ev=scan_ev,
             )
-            microscope_s = time.perf_counter() - t_micro
+            microscope_s = time.perf_counter() - microscope_start
 
         # Stage 4: Procedural cellular Poisson AgBrI crystals + CMY dye clouds
-        t_s4 = time.perf_counter()
+        stage4_start = time.perf_counter()
         cmy_density = self.develop_crystals(
             actinic_opt=actinic_opt,
             dev_activity=dev_activity,
@@ -517,10 +517,10 @@ class FilmPipeline:
         )
         del actinic_opt, dev_activity, iodide_inhibition
         mx.clear_cache()
-        stage4_s = time.perf_counter() - t_s4
+        stage4_s = time.perf_counter() - stage4_start
 
         # Stage 5: Unclipped 36-band Beer-Lambert readout + smooth hue-preserving gamut map
-        t_s5 = time.perf_counter()
+        stage5_start = time.perf_counter()
         lin_display = self.readout(
             cmy_density,
             color_space=output_space,
@@ -533,7 +533,7 @@ class FilmPipeline:
         del cmy_density
         mx.clear_cache()
         srgb_np = linear_to_srgb(lin_np)
-        stage5_s = time.perf_counter() - t_s5
+        stage5_s = time.perf_counter() - stage5_start
 
         frame_area_um2 = (width * pixel_pitch_um) * (height * pixel_pitch_um)
         crystals_per_cell = sum(layer.crystals_per_cell for layer in self.stock.crystals.layers_rgb)

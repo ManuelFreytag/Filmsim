@@ -195,8 +195,8 @@ class CrystalSpec:
                 self, "sublayers_rgb", (self.sublayers, self.sublayers, self.sublayers)
             )
         if not self.midgray_density_target_rgb:
-            t = float(self.midgray_density_target)
-            object.__setattr__(self, "midgray_density_target_rgb", (t, t, t))
+            target = float(self.midgray_density_target)
+            object.__setattr__(self, "midgray_density_target_rgb", (target, target, target))
 
 
 @dataclass(frozen=True)
@@ -267,8 +267,8 @@ class FilmStock:
         if not self.taking_illuminant:
             object.__setattr__(self, "taking_illuminant", self.illuminant)
         if not self.d_max_rgb:
-            d = float(self.d_max_target)
-            object.__setattr__(self, "d_max_rgb", (d, d, d))
+            d_max = float(self.d_max_target)
+            object.__setattr__(self, "d_max_rgb", (d_max, d_max, d_max))
 
     @property
     def process_profile(self) -> ProcessProfile:

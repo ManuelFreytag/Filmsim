@@ -112,7 +112,7 @@ def benchmark_stock(
     readout_mode: ReadoutMode = DEFAULT_READOUT_MODE,
 ) -> StockBenchmarkReport:
     """Run the full quantitative datasheet benchmark suite for a single film stock."""
-    t0 = time.perf_counter()
+    start_time = time.perf_counter()
     resolved_readout = validate_readout_mode(readout_mode)
     ref_specs = specs if specs is not None else load_reference_specs()
     preset = ref_specs.presets["fast" if fast else "full"]
@@ -213,7 +213,7 @@ def benchmark_stock(
         granularity=granularity,
         mtf=mtf,
         colorimetry=colorimetry,
-        elapsed_seconds=time.perf_counter() - t0,
+        elapsed_seconds=time.perf_counter() - start_time,
         halation=halation,
         spatial_chemistry=spatial_chemistry,
     )

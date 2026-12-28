@@ -525,51 +525,51 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
-    tt = sub.add_parser(
+    target_parser = sub.add_parser(
         "test-target",
         help="Generate synthetic 14-stop HDR test target in --out and develop across stocks",
     )
     _add_shared_options(
-        tt,
+        target_parser,
         stock_default="all",
         stock_help="Stock key or 'all' (default: all)",
         include_samples=True,
         include_export=True,
     )
-    tt.add_argument(
+    target_parser.add_argument(
         "--width", type=_parse_positive_int, default=1800, help="Synthetic target width"
     )
-    tt.add_argument(
+    target_parser.add_argument(
         "--height", type=_parse_positive_int, default=1200, help="Synthetic target height"
     )
 
-    bm = sub.add_parser(
+    benchmark_parser = sub.add_parser(
         "benchmark",
         help="Run quantitative sensitometry (H&D, ISO 10508 RMS, MTF, ColorChecker) benchmarks",
     )
     _add_shared_options(
-        bm,
+        benchmark_parser,
         stock_default="all",
         stock_help="Stock key, comma-separated list, or 'all'",
         include_chemistry=True,
     )
-    bm.add_argument(
+    benchmark_parser.add_argument(
         "--seed",
         type=int,
         default=20261215,
         help="Deterministic PRNG seed for reproducible measurements (default: 20261215)",
     )
-    bm.add_argument(
+    benchmark_parser.add_argument(
         "--fast",
         action="store_true",
         help="Use smaller patches / fewer realizations for rapid iteration",
     )
-    bm.add_argument(
+    benchmark_parser.add_argument(
         "--with-target",
         action="store_true",
         help="Also render the 14-stop HDR synthetic test target and Grain Microscope triptych",
     )
-    bm.add_argument(
+    benchmark_parser.add_argument(
         "--darkroom-matrix",
         action="store_true",
         help=(

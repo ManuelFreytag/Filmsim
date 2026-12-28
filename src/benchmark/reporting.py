@@ -123,8 +123,8 @@ def render_hd_curves_svg(suite: BenchmarkSuiteReport) -> str:
 
     panels: list[dict[str, Any]] = []
     for idx, report in enumerate(suite.stocks):
-        ox = idx * (_SVG_PANEL_W + _SVG_GAP)
-        px0, py0 = ox + _SVG_PAD_L, _SVG_PAD_T
+        origin_x = idx * (_SVG_PANEL_W + _SVG_GAP)
+        px0, py0 = origin_x + _SVG_PAD_L, _SVG_PAD_T
 
         def map_x(val: float, base_x: int = px0) -> float:
             return base_x + ((val - x_min) / (x_max - x_min)) * _SVG_PLOT_W
@@ -206,7 +206,7 @@ def render_hd_curves_svg(suite: BenchmarkSuiteReport) -> str:
         y_25, y_03 = map_y(2.5), map_y(0.3)
         panels.append(
             {
-                "ox": ox,
+                "ox": origin_x,
                 "px0": px0,
                 "py0": py0,
                 "title": f"{report.stock_name} ({report.stock_code})",
@@ -249,12 +249,12 @@ def render_mtf_curves_svg(suite: BenchmarkSuiteReport) -> str:
 
     panels: list[dict[str, Any]] = []
     for idx, report in enumerate(suite.stocks):
-        ox = idx * (_SVG_PANEL_W + _SVG_GAP)
-        px0, py0 = ox + _SVG_PAD_L, _SVG_PAD_T
+        origin_x = idx * (_SVG_PANEL_W + _SVG_GAP)
+        px0, py0 = origin_x + _SVG_PAD_L, _SVG_PAD_T
 
         def map_x(freq: float, base_x: int = px0) -> float:
-            lf = math.log10(max(freq, 1.0))
-            return base_x + ((lf - log_f_min) / (log_f_max - log_f_min)) * _SVG_PLOT_W
+            log_freq = math.log10(max(freq, 1.0))
+            return base_x + ((log_freq - log_f_min) / (log_f_max - log_f_min)) * _SVG_PLOT_W
 
         def map_y(val: float, base_y: int = py0) -> float:
             clamped = max(y_min, min(y_max, val))
@@ -269,7 +269,7 @@ def render_mtf_curves_svg(suite: BenchmarkSuiteReport) -> str:
         x_5, x_15 = map_x(5.0), map_x(15.0)
         panels.append(
             {
-                "ox": ox,
+                "ox": origin_x,
                 "px0": px0,
                 "py0": py0,
                 "title": f"{report.stock_name} — Slanted-Edge MTF",
