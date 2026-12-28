@@ -1,0 +1,24 @@
+# Physical First-Developer agitation regime multipliers and reaction-diffusion bounds.
+# Loaded lazily and cached by src/physics/chemistry.py.
+
+agitation_profiles:
+  rotary:
+    agitation_rate_scale: 1.00
+    exhaustion_strength_scale: 1.00
+    diffusion_radius_scale: 1.00
+  intermittent:
+    agitation_rate_scale: 0.45
+    exhaustion_strength_scale: 1.35
+    diffusion_radius_scale: 1.10
+  stand:
+    agitation_rate_scale: 0.06
+    exhaustion_strength_scale: 2.15
+    diffusion_radius_scale: 1.25
+
+bounds:
+  dev_activity_min: 0.35
+  dev_activity_max: 1.15
+  dev_norm_min: 0.45
+  dev_norm_max: 1.35
+  inhibitor_decay_rate: 0.55
+  max_abs_delta_inh: 1.6

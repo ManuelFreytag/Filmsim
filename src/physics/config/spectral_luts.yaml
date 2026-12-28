@@ -1,0 +1,25 @@
+# Pinned CC BY-SA 4.0 remote spectral LUT bundles mirrored for runtime user-cache download.
+# Loaded by src/physics/spectral_luts.py.
+
+default_upsampler: arctic2026
+
+mirror_repo_base: "https://raw.githubusercontent.com/ManuelFreytag/filmsim-spectral-luts"
+mirror_commit: "87c2db56de7529396bba6f9ff225ab1cdcde3036"  # v1.0.0
+
+aliases:
+  arctic2026: arctic2026beta04
+  athanor: athanor2027
+
+remote_luts:
+  arctic2026beta04:
+    toml_filename: arctic2026beta04_reflectance_xy_tc.toml
+    files:
+      arctic2026beta04_reflectance_xy_tc.toml: "4bbc5183fb86a767d53c3851bffb02500a494f77bc9a8c1f447fbd2c05371d0e"
+      arctic2026beta04_reflectance_xy_tc.npy: "cf5b3dafad6470cdd3981038149374c967820654b94142332808681d364083a6"
+      SPEKTRAFILM_LICENSE.txt: "76d629501783ae52e8d63aee1e054c1e1a9713b9fe7d36fb306e25b1d14b24e9"
+  athanor2027:
+    toml_filename: athanor2027_reflectance_xy_tc.toml
+    files:
+      athanor2027_reflectance_xy_tc.toml: "45b7318f4efb645b03769b4557506d9e74d7e203525daddbc04d9045a709d0b0"
+      athanor2027_reflectance_xy_tc.npy: "cad1014ffcd85a538ec6ccfe9fb51deca47a7cec4aa7f02340238c67018b7723"
+      LICENSE-DATA.md: "76b261e0779820761a7cd4f644e087eee1c30ae368f832a75eee76bff6eeed82"

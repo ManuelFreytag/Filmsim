@@ -38,9 +38,9 @@ from src.benchmark import (
     measure_spectral_upsampling_ground_truth,
     render_hd_curves_svg,
 )
+from src.benchmark.sensitometry import fit_stock_sublayers_to_datasheet
 from src.cli import main as cli_main
 from src.physics.chemistry import AgitationMode, solve_developer_chemistry
-from src.physics.crystals import fit_stock_sublayers_to_datasheet
 from src.physics.readout import (
     build_readout_tables,
     build_spectral_densitometer,

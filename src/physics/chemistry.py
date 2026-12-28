@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 import mlx.core as mx
 import mlx.nn as nn
 import numpy as np
+import yaml
 from scipy.special import ive, pdtr
 
 from src.utils.stocks import FilmStock
@@ -19,25 +22,56 @@ VALID_AGITATION_MODES: tuple[AgitationMode, ...] = ("rotary", "intermittent", "s
 MIN_PUSH_STOPS = -1.0
 MAX_PUSH_STOPS = 2.0
 
-# Physical E-6 First-Developer agitation regime multipliers:
-# (agitation_rate_scale, exhaustion_strength_scale, diffusion_radius_scale)
-_AGITATION_PROFILES: dict[AgitationMode, tuple[float, float, float]] = {
-    "rotary": (1.00, 1.00, 1.00),
-    "intermittent": (0.45, 1.35, 1.10),
-    "stand": (0.06, 2.15, 1.25),
-}
+_DEFAULT_CHEMISTRY_CONFIG_PATH = (
+    Path(__file__).resolve().parent / "config" / "chemistry_config.yaml"
+)
 
-_DEV_ACTIVITY_MIN = 0.35
-_DEV_ACTIVITY_MAX = 1.15
-_DEV_NORM_MIN = 0.45
-_DEV_NORM_MAX = 1.35
-_INHIBITOR_DECAY_RATE = 0.55
-_MAX_ABS_DELTA_INH = 1.6
+
+@dataclass(frozen=True)
+class ChemistryConfig:
+    """Declarative First-Developer agitation multipliers and reaction-diffusion bounds."""
+
+    agitation_profiles: dict[AgitationMode, tuple[float, float, float]]
+    dev_activity_min: float
+    dev_activity_max: float
+    dev_norm_min: float
+    dev_norm_max: float
+    inhibitor_decay_rate: float
+    max_abs_delta_inh: float
+
+
+@lru_cache(maxsize=2)
+def load_chemistry_config(path: Path | None = None) -> ChemistryConfig:
+    """Load and cache First-Developer agitation profiles and numerical bounds from YAML."""
+    cfg_path = path if path is not None else _DEFAULT_CHEMISTRY_CONFIG_PATH
+    with cfg_path.open("r", encoding="utf-8") as handle:
+        raw = yaml.safe_load(handle)
+
+    agitation_profiles: dict[AgitationMode, tuple[float, float, float]] = {}
+    for mode_key, entry in raw["agitation_profiles"].items():
+        if mode_key not in VALID_AGITATION_MODES:
+            raise ValueError(f"Unknown agitation mode '{mode_key}' in chemistry config")
+        agitation_profiles[mode_key] = (
+            float(entry["agitation_rate_scale"]),
+            float(entry["exhaustion_strength_scale"]),
+            float(entry["diffusion_radius_scale"]),
+        )
+
+    bounds = raw["bounds"]
+    return ChemistryConfig(
+        agitation_profiles=agitation_profiles,
+        dev_activity_min=float(bounds["dev_activity_min"]),
+        dev_activity_max=float(bounds["dev_activity_max"]),
+        dev_norm_min=float(bounds["dev_norm_min"]),
+        dev_norm_max=float(bounds["dev_norm_max"]),
+        inhibitor_decay_rate=float(bounds["inhibitor_decay_rate"]),
+        max_abs_delta_inh=float(bounds["max_abs_delta_inh"]),
+    )
 
 
 def validate_agitation_mode(agitation: str) -> AgitationMode:
     """Validate and return a canonical E-6 First-Developer agitation mode."""
-    if agitation not in _AGITATION_PROFILES:
+    if agitation not in VALID_AGITATION_MODES:
         valid = ", ".join(VALID_AGITATION_MODES)
         raise ValueError(f"Unknown agitation mode '{agitation}'. Choose from: {valid}")
     return agitation  # type: ignore[return-value]
@@ -232,6 +266,10 @@ def _compile_pde_step(
     inh_collapse: bool,
 ) -> Callable[..., tuple[mx.array, mx.array]]:
     """Return a cached `@mx.compile` reaction-diffusion step for fixed diffusion pass counts."""
+    chem_cfg = load_chemistry_config()
+    dev_activity_min = chem_cfg.dev_activity_min
+    dev_activity_max = chem_cfg.dev_activity_max
+    inhibitor_decay_rate = chem_cfg.inhibitor_decay_rate
 
     @mx.compile
     def _step(
@@ -252,13 +290,13 @@ def _compile_pde_step(
             developer_activity
             + time_step
             * (-exhaustion_rate * mean_rate + agitation_rate * (1.0 - developer_activity)),
-            _DEV_ACTIVITY_MIN,
-            _DEV_ACTIVITY_MAX,
+            dev_activity_min,
+            dev_activity_max,
         )
         cross_release = active_rate @ inter_image_matrix
         next_inhibitor = mx.maximum(
             iodide_inhibition
-            + time_step * (cross_release - _INHIBITOR_DECAY_RATE * iodide_inhibition),
+            + time_step * (cross_release - inhibitor_decay_rate * iodide_inhibition),
             0.0,
         )
 
@@ -317,6 +355,7 @@ def _solve_uniform_ode(
             demand,
         )
 
+    chem_cfg = load_chemistry_config()
     dt = float(dev_time_factor) / float(steps)
     exhaustion = float(stock.chemistry.exhaustion_strength) * float(exhaustion_scale)
     agitation = float(stock.chemistry.agitation_rate) * float(agitation_scale)
@@ -329,10 +368,12 @@ def _solve_uniform_ode(
         mean_rate = np.mean(active_rate[:, :3], axis=-1)
         dev = np.clip(
             dev + dt * (-exhaustion * mean_rate + agitation * (1.0 - dev)),
-            _DEV_ACTIVITY_MIN,
-            _DEV_ACTIVITY_MAX,
+            chem_cfg.dev_activity_min,
+            chem_cfg.dev_activity_max,
         )
-        inh = np.maximum(inh + dt * (active_rate @ iie_t - _INHIBITOR_DECAY_RATE * inh), 0.0)
+        inh = np.maximum(
+            inh + dt * (active_rate @ iie_t - chem_cfg.inhibitor_decay_rate * inh), 0.0
+        )
     return dev, inh, demand
 
 
@@ -345,11 +386,14 @@ def uniform_first_developer_activity(
     exp_arr = np.asarray(exposures, dtype=np.float64)
     if stock.chemistry.diffusion_steps <= 0:
         return np.ones(exp_arr.shape, dtype=np.float64)
+    chem_cfg = load_chemistry_config()
     exp_all = np.concatenate([exp_arr.reshape(-1), np.array([0.18], dtype=np.float64)])
     n_ch = 4 if stock.has_fourth_layer else 3
     dev, _, _ = _solve_uniform_ode(exp_all, stock, base_sensitivities_rgb, n_channels=n_ch)
-    d_eq = max(float(dev[-1]), _DEV_ACTIVITY_MIN)
-    return np.clip(dev[:-1] / d_eq, _DEV_NORM_MIN, _DEV_NORM_MAX).reshape(exp_arr.shape)
+    d_eq = max(float(dev[-1]), chem_cfg.dev_activity_min)
+    return np.clip(dev[:-1] / d_eq, chem_cfg.dev_norm_min, chem_cfg.dev_norm_max).reshape(
+        exp_arr.shape
+    )
 
 
 def solve_developer_chemistry(
@@ -368,9 +412,10 @@ def solve_developer_chemistry(
     exposure and always returns `(dev_activity: (H, W), inhibition: (H, W, 3))` targeting the
     three dye-forming layers.
     """
+    chem_cfg = load_chemistry_config()
     push = validate_push_stops(push_stops)
     agitation_mode = validate_agitation_mode(agitation)
-    agitation_scale, exhaustion_scale, diffusion_scale = _AGITATION_PROFILES[agitation_mode]
+    agitation_scale, exhaustion_scale, diffusion_scale = chem_cfg.agitation_profiles[agitation_mode]
 
     speed_mult = float(2.0**push)
     dev_time_factor = 1.0 + 0.38 * push
@@ -456,11 +501,11 @@ def solve_developer_chemistry(
         agitation_scale=agitation_scale,
         n_channels=n_channels,
     )
-    midgray_dev_equilibrium = max(float(dev_eq_arr[0]), _DEV_ACTIVITY_MIN)
+    midgray_dev_equilibrium = max(float(dev_eq_arr[0]), chem_cfg.dev_activity_min)
     midgray_inh_equilibrium = inh_eq_arr[0]
     mean_demand_midgray = float(np.mean(demand_eq_arr[0, :3]))
     developer_normalized = mx.clip(
-        developer_activity / midgray_dev_equilibrium, _DEV_NORM_MIN, _DEV_NORM_MAX
+        developer_activity / midgray_dev_equilibrium, chem_cfg.dev_norm_min, chem_cfg.dev_norm_max
     )
 
     # Push/pull speed and induction-period contrast steepening (anchored at unity at pushed
@@ -492,7 +537,10 @@ def solve_developer_chemistry(
     mean_inhibition = mx.mean(iodide_inhibition, axis=-1, keepdims=True)
     delta_inhibition = iodide_inhibition - mean_inhibition * neutral_profile
     differential_inhibition = (
-        mx.exp(mx.clip(delta_inhibition, -_MAX_ABS_DELTA_INH, _MAX_ABS_DELTA_INH)) - 1.0
+        mx.exp(
+            mx.clip(delta_inhibition, -chem_cfg.max_abs_delta_inh, chem_cfg.max_abs_delta_inh)
+        )
+        - 1.0
     )
     mx.eval(developer_output, differential_inhibition)
     del silver_demand_rgb, developer_activity, iodide_inhibition, developer_normalized

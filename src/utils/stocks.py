@@ -144,6 +144,9 @@ class ScannerSpec:
     shadow_toe_dmax: float = 2.65
 
 
+DEFAULT_C41_SCANNER_SPEC = ScannerSpec()
+
+
 @dataclass(frozen=True)
 class OpticsSpec:
     """Intra-emulsion Mie turbidity scattering (MTF) and base halation parameters."""
@@ -512,9 +515,9 @@ def _parse_colored_coupler_mask(
 
 def _parse_scanner_spec(raw: dict[str, Any]) -> ScannerSpec:
     """Parse optional calibrated C-41 scanner transfer parameters."""
-    gamma_exp = float(raw.get("gamma_expansion", 2.25))
-    hi_od = float(raw.get("highlight_shoulder_od", 0.03))
-    lo_od = float(raw.get("shadow_toe_dmax", 2.65))
+    gamma_exp = float(raw.get("gamma_expansion", DEFAULT_C41_SCANNER_SPEC.gamma_expansion))
+    hi_od = float(raw.get("highlight_shoulder_od", DEFAULT_C41_SCANNER_SPEC.highlight_shoulder_od))
+    lo_od = float(raw.get("shadow_toe_dmax", DEFAULT_C41_SCANNER_SPEC.shadow_toe_dmax))
     if not (math.isfinite(gamma_exp) and gamma_exp > 0.0):
         raise ValueError(f"scanner.gamma_expansion must be positive, got {gamma_exp}")
     if not (math.isfinite(hi_od) and math.isfinite(lo_od) and 0.0 <= hi_od < 0.70 < lo_od):

@@ -13,6 +13,7 @@ import mlx.core as mx
 import numpy as np
 import yaml
 
+from src.physics.crystals import predict_analytic_hd_cmy
 from src.physics.spectral import WAVELENGTHS_NM, _cie_cmfs_and_illuminant
 from src.utils.colorimetry import (
     D65_WHITE_XYZ,
@@ -24,10 +25,10 @@ from src.utils.colorimetry import (
     validate_output_color_space,
 )
 from src.utils.stocks import (
+    DEFAULT_C41_SCANNER_SPEC,
     DensitometryMode,
     DyeProfile,
     FilmStock,
-    ScannerSpec,
     validate_densitometry_mode,
 )
 
@@ -133,9 +134,9 @@ class C41ScannerCalibration:
 
     midgray_bal_density: float
     gamma_neg_midgray: float
-    gamma_expansion: float = 2.25
-    highlight_shoulder_od: float = 0.03
-    shadow_toe_dmax: float = 2.65
+    gamma_expansion: float = DEFAULT_C41_SCANNER_SPEC.gamma_expansion
+    highlight_shoulder_od: float = DEFAULT_C41_SCANNER_SPEC.highlight_shoulder_od
+    shadow_toe_dmax: float = DEFAULT_C41_SCANNER_SPEC.shadow_toe_dmax
 
 
 @dataclass(frozen=True)
@@ -454,11 +455,9 @@ def _compute_c41_midgray_slope(
     flare: float,
 ) -> float:
     """Compute exact analytical negative slope `d(D_bal)/d(log10_H)` at `E = 0.18`."""
-    from src.physics.crystals import _predict_analytic_hd_cmy
-
     delta_lh = 0.05
     exps = np.array([0.18 * (10.0 ** (-delta_lh)), 0.18 * (10.0**delta_lh)], dtype=np.float64)
-    cmy_pair = _predict_analytic_hd_cmy(
+    cmy_pair = predict_analytic_hd_cmy(
         exps, stock, stock.crystals.sublayers_rgb, stock.net_dmax_rgb
     )
     net_dmax_arr = np.asarray(stock.net_dmax_rgb, dtype=np.float64)
@@ -495,7 +494,7 @@ def _build_c41_scanner_density_lut(
     gamma_neg_mid = _compute_c41_midgray_slope(
         stock, d_min_spectrum, effective_deltas, led_t, t_base, balance_scale, flare
     )
-    spec = stock.scanner if stock.scanner is not None else ScannerSpec()
+    spec = stock.scanner if stock.scanner is not None else DEFAULT_C41_SCANNER_SPEC
     calibration = C41ScannerCalibration(
         midgray_bal_density=midgray_bal_density,
         gamma_neg_midgray=gamma_neg_mid,

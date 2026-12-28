@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 import mlx.core as mx
 import numpy as np
+from scipy.optimize import minimize
 from scipy.signal import fftconvolve
 
 from src.benchmark.specs import (
@@ -18,14 +20,18 @@ from src.benchmark.specs import (
     HDRegionError,
 )
 from src.physics.chemistry import AgitationMode, solve_developer_chemistry
-from src.physics.crystals import CalibratedCrystalParams, simulate_crystals_and_dye_clouds
+from src.physics.crystals import (
+    CalibratedCrystalParams,
+    predict_analytic_hd_cmy,
+    simulate_crystals_and_dye_clouds,
+)
 from src.physics.readout import (
     ReadoutTables,
     build_spectral_densitometer,
     default_densitometry_for_process,
 )
 from src.physics.spectral import SpectralTables, apply_actinic_spectral_lut
-from src.utils.stocks import FILM_FORMATS_MM, CharacteristicCurvesSpec, FilmStock
+from src.utils.stocks import FILM_FORMATS_MM, CharacteristicCurvesSpec, CrystalSublayer, FilmStock
 
 # Reference 18% middle-gray linear scene exposure anchored to log10_h = 0.0 (0 EV)
 MIDGRAY_EXPOSURE = 0.18
@@ -667,4 +673,132 @@ def measure_iso10508_granularity(
         nps_high_100_250=nps_high,
         nps_coarse_to_fine_ratio=nps_ratio,
         multi_density_rms=tuple(multi_density_points),
+    )
+
+
+@dataclass(frozen=True)
+class CrystalSublayerFitResult:
+    """Result of fitting crystal speed sub-layers to digitized manufacturer H&D curves."""
+
+    sublayers: tuple[CrystalSublayer, ...]
+    d_max_target: float
+    midgray_log10_h: float
+    rms_od_rgb: tuple[float, float, float]
+    max_abs_od_rgb: tuple[float, float, float]
+
+
+def fit_stock_sublayers_to_datasheet(
+    stock: FilmStock,
+    readout_tables: ReadoutTables,
+    *,
+    maxiter: int = 800,
+) -> CrystalSublayerFitResult:
+    """Fit crystal speed sub-layer parameters to `stock.characteristic_curves` via Nelder-Mead.
+
+    Optimizes sub-layer weights, relative speed sensitivities, physical `midgray_log10_h`, and
+    `net_dmax` against ISO 5-3 spectral densitometry over the active dynamic range while keeping
+    `midgray_density_target` and `radius_factor` anchored to preserve ISO 10508 granularity.
+    """
+    cc = stock.characteristic_curves
+    if cc is None:
+        raise ValueError(f"Stock '{stock.key}' has no digitized characteristic_curves to fit")
+    if len(stock.crystals.sublayers) != 3:
+        n_subs = len(stock.crystals.sublayers)
+        raise ValueError(f"fit_stock_sublayers_to_datasheet expects 3 sublayers, got {n_subs}")
+
+    densitometer = build_spectral_densitometer(stock, readout_tables)
+    lh_ds = np.asarray(cc.log10_h, dtype=np.float64)
+    d_ds = np.column_stack([np.asarray(ch, dtype=np.float64) for ch in cc.density_rgb])
+    dmax_ref = np.max(d_ds, axis=0)
+    dmin_ref = np.min(d_ds, axis=0)
+    if stock.is_negative:
+        active_mask = (d_ds >= dmin_ref[None, :] + 0.10) & (d_ds <= dmax_ref[None, :] - 0.10)
+    else:
+        active_mask = (d_ds >= 0.30) & (d_ds <= 3.00)
+    mean_dmin = stock.mean_d_min
+    dmax_floor = 0.6 if stock.is_negative else 1.8
+
+    slow0, med0, fast0 = stock.crystals.sublayers
+    x0 = np.array(
+        [
+            slow0.weight,
+            fast0.weight,
+            math.log(max(slow0.sensitivity_factor, 0.05)),
+            math.log(max(fast0.sensitivity_factor, 1.10)),
+            cc.midgray_log10_h,
+            stock.net_dmax,
+        ],
+        dtype=np.float64,
+    )
+
+    def _unpack(
+        params: np.ndarray,
+    ) -> tuple[tuple[CrystalSublayer, ...], float, float] | None:
+        w_slow, w_fast = float(params[0]), float(params[1])
+        w_med = 1.0 - w_slow - w_fast
+        sf_slow, sf_fast = math.exp(float(params[2])), math.exp(float(params[3]))
+        midgray_lh, cand_net_dmax = float(params[4]), float(params[5])
+        if not (
+            w_slow >= 0.05
+            and w_fast >= 0.05
+            and w_med >= 0.05
+            and 0.02 <= sf_slow <= 0.90
+            and 1.10 <= sf_fast <= 25.0
+            and (lh_ds[0] + 0.1) <= midgray_lh <= (lh_ds[-1] - 0.1)
+            and dmax_floor <= cand_net_dmax <= 4.5
+        ):
+            return None
+        cand_subs = (
+            CrystalSublayer(slow0.name, w_slow, slow0.radius_factor, sf_slow),
+            CrystalSublayer(med0.name, w_med, 1.0, 1.0),
+            CrystalSublayer(fast0.name, w_fast, fast0.radius_factor, sf_fast),
+        )
+        return cand_subs, midgray_lh, cand_net_dmax
+
+    def _predict_status_density(
+        subs: tuple[CrystalSublayer, ...], midgray_lh: float, cand_net_dmax: float
+    ) -> np.ndarray:
+        exposures = 0.18 * np.power(10.0, lh_ds - midgray_lh)
+        cmy_net = predict_analytic_hd_cmy(
+            exposures,
+            stock,
+            (subs, subs, subs),
+            (cand_net_dmax, cand_net_dmax, cand_net_dmax),
+        )
+        return densitometer.status_density(cmy_net, status=cc.densitometry)
+
+    def _objective(params: np.ndarray) -> float:
+        unpacked = _unpack(params)
+        if unpacked is None:
+            return 1e6
+        cand_subs, midgray_lh, cand_net_dmax = unpacked
+        d_pred = _predict_status_density(cand_subs, midgray_lh, cand_net_dmax)
+        curve_mse = float(np.mean((d_pred[active_mask] - d_ds[active_mask]) ** 2))
+        dmax_pred = densitometer.status_density(
+            np.full((1, 3), cand_net_dmax, dtype=np.float64), status=cc.densitometry
+        )[0]
+        dmax_mse = float(np.mean((dmax_pred - dmax_ref) ** 2))
+        return curve_mse + 0.1 * dmax_mse
+
+    res = minimize(
+        _objective,
+        x0,
+        method="Nelder-Mead",
+        options={"maxiter": int(maxiter), "xatol": 1e-4, "fatol": 1e-6},
+    )
+    unpacked = _unpack(res.x) or _unpack(x0)
+    assert unpacked is not None
+    best_subs, best_midgray_lh, best_net_dmax = unpacked
+    d_pred = _predict_status_density(best_subs, best_midgray_lh, best_net_dmax)
+
+    ch_diffs = [d_pred[active_mask[:, ch], ch] - d_ds[active_mask[:, ch], ch] for ch in range(3)]
+    rms_rgb = tuple(float(np.sqrt(np.mean(d * d))) if d.size else 0.0 for d in ch_diffs)
+    max_rgb = tuple(float(np.max(np.abs(d))) if d.size else 0.0 for d in ch_diffs)
+
+    return CrystalSublayerFitResult(
+        sublayers=best_subs,
+        d_max_target=float(best_net_dmax + mean_dmin),
+        midgray_log10_h=float(best_midgray_lh),
+        rms_od_rgb=(rms_rgb[0], rms_rgb[1], rms_rgb[2]),
+        max_abs_od_rgb=(max_rgb[0], max_rgb[1], max_rgb[2]),
     )

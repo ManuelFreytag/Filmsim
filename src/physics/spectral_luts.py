@@ -13,19 +13,13 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
+import yaml
 from scipy.ndimage import distance_transform_edt, map_coordinates
 
 SpectralLUTKind = Literal["reflectance", "irradiance"]
 
-DEFAULT_SPECTRAL_UPSAMPLER = "arctic2026"
-SPECTRAL_LUT_ALIASES: dict[str, str] = {
-    "arctic2026": "arctic2026beta04",
-    "athanor": "athanor2027",
-}
-
-_LUT_MIRROR_COMMIT = "87c2db56de7529396bba6f9ff225ab1cdcde3036"  # v1.0.0
-_LUT_MIRROR_RAW_BASE = (
-    f"https://raw.githubusercontent.com/ManuelFreytag/filmsim-spectral-luts/{_LUT_MIRROR_COMMIT}"
+_DEFAULT_SPECTRAL_LUTS_CONFIG_PATH = (
+    Path(__file__).resolve().parent / "config" / "spectral_luts.yaml"
 )
 
 
@@ -42,36 +36,34 @@ class RemoteSpectralLUTSpec:
         return f"{_LUT_MIRROR_RAW_BASE}/{self.identifier}/{filename}"
 
 
-REMOTE_SPECTRAL_LUTS: dict[str, RemoteSpectralLUTSpec] = {
-    "arctic2026beta04": RemoteSpectralLUTSpec(
-        identifier="arctic2026beta04",
-        toml_filename="arctic2026beta04_reflectance_xy_tc.toml",
-        files={
-            "arctic2026beta04_reflectance_xy_tc.toml": (
-                "4bbc5183fb86a767d53c3851bffb02500a494f77bc9a8c1f447fbd2c05371d0e"
-            ),
-            "arctic2026beta04_reflectance_xy_tc.npy": (
-                "cf5b3dafad6470cdd3981038149374c967820654b94142332808681d364083a6"
-            ),
-            "SPEKTRAFILM_LICENSE.txt": (
-                "76d629501783ae52e8d63aee1e054c1e1a9713b9fe7d36fb306e25b1d14b24e9"
-            ),
-        },
-    ),
-    "athanor2027": RemoteSpectralLUTSpec(
-        identifier="athanor2027",
-        toml_filename="athanor2027_reflectance_xy_tc.toml",
-        files={
-            "athanor2027_reflectance_xy_tc.toml": (
-                "45b7318f4efb645b03769b4557506d9e74d7e203525daddbc04d9045a709d0b0"
-            ),
-            "athanor2027_reflectance_xy_tc.npy": (
-                "cad1014ffcd85a538ec6ccfe9fb51deca47a7cec4aa7f02340238c67018b7723"
-            ),
-            "LICENSE-DATA.md": "76b261e0779820761a7cd4f644e087eee1c30ae368f832a75eee76bff6eeed82",
-        },
-    ),
-}
+def _load_spectral_lut_manifest(
+    path: Path | None = None,
+) -> tuple[str, str, dict[str, str], dict[str, RemoteSpectralLUTSpec]]:
+    """Load mirror coordinates, aliases, and SHA-256-pinned remote LUT specs from YAML."""
+    cfg_path = path if path is not None else _DEFAULT_SPECTRAL_LUTS_CONFIG_PATH
+    with cfg_path.open("r", encoding="utf-8") as handle:
+        raw = yaml.safe_load(handle)
+
+    default_upsampler = str(raw["default_upsampler"])
+    mirror_raw_base = f"{raw['mirror_repo_base'].rstrip('/')}/{raw['mirror_commit']}"
+    aliases = {str(alias): str(target) for alias, target in raw["aliases"].items()}
+    remote_luts = {
+        str(identifier): RemoteSpectralLUTSpec(
+            identifier=str(identifier),
+            toml_filename=str(spec["toml_filename"]),
+            files={str(fname): str(sha) for fname, sha in spec["files"].items()},
+        )
+        for identifier, spec in raw["remote_luts"].items()
+    }
+    return default_upsampler, mirror_raw_base, aliases, remote_luts
+
+
+(
+    DEFAULT_SPECTRAL_UPSAMPLER,
+    _LUT_MIRROR_RAW_BASE,
+    SPECTRAL_LUT_ALIASES,
+    REMOTE_SPECTRAL_LUTS,
+) = _load_spectral_lut_manifest()
 
 
 @dataclass(frozen=True)
