@@ -23,10 +23,40 @@ def _reflect_indices(start: int, length: int, size: int) -> np.ndarray:
     return np.where(folded < size, folded, period - folded).astype(np.int32)
 
 
+def _channel_optics_params(optics: OpticsSpec, ch: int) -> tuple[float, float, float]:
+    """Return `(mtf_sigma_um, halation_radius_um, halation_strength)` for channel 0..3."""
+    if ch < 3:
+        return (
+            optics.mtf_sigma_um[ch],
+            optics.halation_radius_um[ch],
+            optics.halation_strength[ch],
+        )
+    sigma_4 = (
+        optics.mtf_sigma_cyan_4th_um
+        if optics.mtf_sigma_cyan_4th_um is not None
+        else 0.5 * (optics.mtf_sigma_um[0] + optics.mtf_sigma_um[1])
+    )
+    rad_4 = (
+        optics.halation_radius_cyan_4th_um
+        if optics.halation_radius_cyan_4th_um is not None
+        else 0.5 * (optics.halation_radius_um[0] + optics.halation_radius_um[1])
+    )
+    str_4 = (
+        optics.halation_strength_cyan_4th
+        if optics.halation_strength_cyan_4th is not None
+        else 0.5 * (optics.halation_strength[0] + optics.halation_strength[1])
+    )
+    return sigma_4, rad_4, str_4
+
+
 def _build_otf(
-    padded_height: int, padded_width: int, optics: OpticsSpec, pixel_pitch_um: float
+    padded_height: int,
+    padded_width: int,
+    optics: OpticsSpec,
+    pixel_pitch_um: float,
+    n_channels: int = 3,
 ) -> mx.array:
-    """Build the 3-channel 2D real-FFT optical transfer function (Mie MTF + base halation)."""
+    """Build the 3- or 4-channel 2D real-FFT optical transfer function (Mie MTF + base halation)."""
     fy = np.fft.fftfreq(padded_height, d=pixel_pitch_um).astype(np.float32)[:, None]
     fx = np.fft.rfftfreq(padded_width, d=pixel_pitch_um).astype(np.float32)[None, :]
     f2 = fx * fx + fy * fy
@@ -35,10 +65,8 @@ def _build_otf(
     four_pi_sq = 4.0 * (math.pi**2)
 
     otf_channels = []
-    for ch in range(3):
-        sigma_um = optics.mtf_sigma_um[ch]
-        r_hal_um = optics.halation_radius_um[ch]
-        alpha = optics.halation_strength[ch]
+    for ch in range(n_channels):
+        sigma_um, r_hal_um, alpha = _channel_optics_params(optics, ch)
 
         mtf_otf = np.exp(-two_pi_sq * (sigma_um**2) * f2)
         hal_otf = np.power(1.0 + four_pi_sq * (r_hal_um**2) * f2, -1.5)
@@ -54,7 +82,7 @@ def apply_emulsion_optics(
     optics: OpticsSpec,
     pixel_pitch_um: float,
 ) -> mx.array:
-    """Convolve 3-layer actinic exposure with MTF scatter and film-base halation via tiled 2D FFT.
+    """Convolve 3- or 4-layer actinic exposure with MTF scatter and halation via tiled 2D FFT.
 
     In Fourier space (cycles/um), narrow-angle Mie turbidity inside gelatin follows a Gaussian
     OTF `exp(-2 * pi^2 * sigma_um^2 * f^2)`, while wide-angle diffuse reflection from the film
@@ -65,10 +93,11 @@ def apply_emulsion_optics(
     native Metal Stockham FFTs rather than falling back to multi-gigabyte Bluestein chirp-Z
     buffers when frame dimensions exceed 4096.
     """
-    height, width, _ = actinic_exposure.shape
+    height, width, n_channels = actinic_exposure.shape
 
-    max_hal_px = max(optics.halation_radius_um) / max(pixel_pitch_um, 1e-3)
-    halo = int(min(256, max(32, round(max_hal_px * 4.5))))
+    active_radii = [_channel_optics_params(optics, ch)[1] for ch in range(n_channels)]
+    max_hal_px = max(active_radii) / max(pixel_pitch_um, 1e-3)
+    halo = int(min(384, max(32, round(max_hal_px * 4.5))))
     core_step = _MAX_FFT_TILE_DIM - 2 * halo
 
     otf_cache: dict[tuple[int, int], mx.array] = {}
@@ -103,7 +132,9 @@ def apply_emulsion_optics(
 
             otf_key = (padded_height, padded_width)
             if otf_key not in otf_cache:
-                otf_cache[otf_key] = _build_otf(padded_height, padded_width, optics, pixel_pitch_um)
+                otf_cache[otf_key] = _build_otf(
+                    padded_height, padded_width, optics, pixel_pitch_um, n_channels=n_channels
+                )
 
             spectrum = mx.fft.rfft2(padded_tile, axes=(0, 1))
             filtered = mx.fft.irfft2(
