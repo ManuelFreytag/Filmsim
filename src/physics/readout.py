@@ -749,21 +749,56 @@ def apply_cmy_spectral_lut(
     return lut_out
 
 
+def _c41_raw_transmittance(
+    x: mx.array | float,
+    *,
+    span_hi: float,
+    span_lo: float,
+    highlight_shoulder_od: float,
+    shadow_toe_dmax: float,
+) -> mx.array:
+    """Evaluate raw C^2-smooth C-41 scanner positive transmittance `10^(-D_pos(x))`."""
+    d_pos_hi = highlight_shoulder_od + span_hi * (1.0 - mx.tanh(x / span_hi))
+    d_pos_lo = shadow_toe_dmax - span_lo * (1.0 - mx.tanh((-x) / span_lo))
+    d_pos = mx.where(x >= 0.0, d_pos_hi, d_pos_lo)
+    return mx.power(10.0, -d_pos)
+
+
 def apply_c41_scanner_transfer(
     d_bal_mx: mx.array,
     cal: C41ScannerCalibration,
     *,
     scan_ev: float = 0.0,
 ) -> mx.array:
-    """Apply C^2-smooth C-41 positive density transfer and `--scan-ev` offset on MLX GPU."""
+    """Apply C^2-smooth, black-point-anchored C-41 positive transfer and `--scan-ev` offset."""
+    gamma_exp = float(cal.gamma_expansion)
+    mid_bal = float(cal.midgray_bal_density)
+    hi_od = float(cal.highlight_shoulder_od)
+    lo_od = float(cal.shadow_toe_dmax)
+    span_hi = float(_D_MID_POS - hi_od)
+    span_lo = float(lo_od - _D_MID_POS)
+
     ev_shift = float(scan_ev) * _LOG10_2 * cal.gamma_neg_midgray
-    x = float(cal.gamma_expansion) * ((d_bal_mx - float(cal.midgray_bal_density)) + ev_shift)
-    span_hi = float(_D_MID_POS - cal.highlight_shoulder_od)
-    span_lo = float(cal.shadow_toe_dmax - _D_MID_POS)
-    d_pos_hi = float(cal.highlight_shoulder_od) + span_hi * (1.0 - mx.tanh(x / span_hi))
-    d_pos_lo = float(cal.shadow_toe_dmax) - span_lo * (1.0 - mx.tanh((-x) / span_lo))
-    d_pos = mx.where(x >= 0.0, d_pos_hi, d_pos_lo)
-    t_p3 = mx.power(10.0, -d_pos)
+    x = gamma_exp * ((d_bal_mx - mid_bal) + ev_shift)
+    t_raw = _c41_raw_transmittance(
+        x,
+        span_hi=span_hi,
+        span_lo=span_lo,
+        highlight_shoulder_od=hi_od,
+        shadow_toe_dmax=lo_od,
+    )
+    # Subtract the unexposed film-base floor (d_bal = 0 -> T = 0) and re-anchor 18% mid-gray
+    # (x = 0 -> T = 0.18) so deep shadows reach true black instead of stalling at ~32/255 sRGB.
+    t_base = _c41_raw_transmittance(
+        mx.array(-gamma_exp * mid_bal, dtype=mx.float32),
+        span_hi=span_hi,
+        span_lo=span_lo,
+        highlight_shoulder_od=hi_od,
+        shadow_toe_dmax=lo_od,
+    )
+    t_mid = float(10.0 ** (-_D_MID_POS))
+    black_scale = t_mid / mx.maximum(t_mid - t_base, 1e-6)
+    t_p3 = mx.maximum((t_raw - t_base) * black_scale, 0.0)
     unclipped_srgb = t_p3 @ _get_p3_to_srgb_mx()
     mx.eval(unclipped_srgb)
     return unclipped_srgb

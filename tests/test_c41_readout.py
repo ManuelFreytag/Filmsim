@@ -106,10 +106,10 @@ def test_c41_scanner_black_midgray_and_highlight_rolloff() -> None:
     stock = _make_synthetic_c41_stock_with_mask()
     tables = build_readout_tables(stock, lut_size=32, readout_mode="scanner")
 
-    # Unexposed negative -> clean near-black positive
+    # Unexposed negative -> true deep black in both linear and sRGB (not a milky ~32/255 floor)
     cmy_zero = mx.zeros((4, 4, 3), dtype=mx.float32)
     lin_zero = np.asarray(evaluate_readout(cmy_zero, tables, color_space="srgb"))
-    assert float(np.max(lin_zero)) < 0.02
+    assert float(np.max(lin_zero)) < 0.002
 
     # Calibrated 18% mid-gray -> linear ~0.18 with neutral R == G == B
     mid_rgb = np.array(stock.crystals.midgray_density_target_rgb, dtype=np.float32)
@@ -127,7 +127,7 @@ def test_c41_scanner_black_midgray_and_highlight_rolloff() -> None:
     # Extreme highlights stay smoothly below 1.0 (no hard clipping)
     cmy_peak = mx.array(np.broadcast_to(np.array(stock.net_dmax_rgb, dtype=np.float32), (4, 4, 3)))
     lin_peak = np.asarray(evaluate_readout(cmy_peak, tables, color_space="srgb"))
-    assert 0.80 < float(np.mean(lin_peak)) < 0.96
+    assert 0.80 < float(np.mean(lin_peak)) < 0.99
 
 
 def test_c41_lightbox_shows_orange_negative() -> None:
