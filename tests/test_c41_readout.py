@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from src.physics.readout import (
+    apply_c41_scanner_transfer,
     apply_cmy_spectral_lut,
     build_readout_tables,
     build_spectral_densitometer,
@@ -19,6 +20,7 @@ from src.physics.readout import (
 )
 from src.pipeline import DevelopConfig, FilmPipeline
 from src.utils.colorimetry import SRGB_TO_XYZ_D65
+from src.utils.export import linear_to_srgb
 from src.utils.stocks import (
     ColoredCouplerMaskSpec,
     CouplerMaskBand,
@@ -81,12 +83,12 @@ def _make_synthetic_c41_stock_with_mask() -> FilmStock:
         d_max_rgb=d_max_rgb,
         colored_coupler_mask=mask_spec,
         crystals=cryst,
-        scanner=ScannerSpec(gamma_expansion=2.25, highlight_shoulder_od=0.03, shadow_toe_dmax=2.65),
+        scanner=ScannerSpec(gamma_expansion=2.25, highlight_shoulder_od=0.03, shadow_toe_dmax=2.90),
     )
 
 
 def test_c41_orange_mask_status_m_densitometry_and_calibration() -> None:
-    """Unexposed C-41 base has orange Status M density (B > G > R) and hits net_dmax_rgb."""
+    """Unexposed C-41 base has orange Status M density (B > G > R) and hits d_max_rgb."""
     stock = _make_synthetic_c41_stock_with_mask()
     tables = build_readout_tables(stock, lut_size=32, readout_mode="scanner")
     dens = build_spectral_densitometer(stock, tables)
@@ -97,19 +99,18 @@ def test_c41_orange_mask_status_m_densitometry_and_calibration() -> None:
     d_full = dens.status_density(
         np.array([stock.net_dmax_rgb], dtype=np.float32), status="status_m"
     )[0]
-    net_full = d_full - d_base
-    assert np.allclose(net_full, np.array(stock.net_dmax_rgb), atol=1e-3)
+    assert np.allclose(d_full, np.array(stock.d_max_rgb), atol=1e-3)
 
 
 def test_c41_scanner_black_midgray_and_highlight_rolloff() -> None:
-    """C-41 scanner maps unexposed base to black, mid-gray to 0.18, and rolls off highlights."""
+    """C-41 scanner maps base to smooth deep black, mid-gray to 0.18, and rolls off highlights."""
     stock = _make_synthetic_c41_stock_with_mask()
-    tables = build_readout_tables(stock, lut_size=32, readout_mode="scanner")
+    tables = build_readout_tables(stock, lut_size=64, readout_mode="scanner")
 
-    # Unexposed negative -> true deep black in both linear and sRGB (not a milky ~32/255 floor)
+    # Unexposed negative -> smooth deep non-zero scanner black (never hard-clipped to 0.0)
     cmy_zero = mx.zeros((4, 4, 3), dtype=mx.float32)
     lin_zero = np.asarray(evaluate_readout(cmy_zero, tables, color_space="srgb"))
-    assert float(np.max(lin_zero)) < 0.002
+    assert 0.0005 < float(np.max(lin_zero)) < 0.005
 
     # Calibrated 18% mid-gray -> linear ~0.18 with neutral R == G == B
     mid_rgb = np.array(stock.crystals.midgray_density_target_rgb, dtype=np.float32)
@@ -124,10 +125,14 @@ def test_c41_scanner_black_midgray_and_highlight_rolloff() -> None:
     lin_hi = np.asarray(evaluate_readout(cmy_hi, tables, color_space="srgb"))
     assert float(np.mean(lin_hi)) > float(np.mean(lin_mid)) + 0.15
 
-    # Extreme highlights stay smoothly below 1.0 (no hard clipping)
+    # Extreme highlights stay smoothly below 0.995 sRGB across scan_ev <= +2.0
     cmy_peak = mx.array(np.broadcast_to(np.array(stock.net_dmax_rgb, dtype=np.float32), (4, 4, 3)))
     lin_peak = np.asarray(evaluate_readout(cmy_peak, tables, color_space="srgb"))
-    assert 0.80 < float(np.mean(lin_peak)) < 0.99
+    assert 0.80 < float(np.mean(lin_peak)) < 0.96
+    srgb_peak_p2 = np.asarray(
+        evaluate_readout(cmy_peak, tables, color_space="srgb", scan_ev=2.0, encode_srgb=True)
+    )
+    assert float(np.max(srgb_peak_p2)) < 0.995
 
 
 def test_c41_lightbox_shows_orange_negative() -> None:
@@ -212,3 +217,59 @@ def test_c41_saturated_primary_zero_clipping_hue_twist() -> None:
 
     twist = abs(((_hue_deg(xyz_m) - _hue_deg(xyz_u) + 180.0) % 360.0) - 180.0)
     assert twist < 0.50
+
+
+def test_c41_smooth_toe_overexposure_pullback_never_crushes_shadows() -> None:
+    """Overexposing +2 EV with --scan-ev -2 preserves open shadows without zero-clipping."""
+    pipe = FilmPipeline.from_stock("pro_400h")
+    evs = np.linspace(-5.0, 4.0, 64, dtype=np.float32)
+    wedge_vals = (0.18 * np.power(2.0, evs))[None, :, None]
+    wedge_0ev = np.broadcast_to(wedge_vals, (16, 64, 3)).copy()
+    wedge_p2ev = wedge_0ev * 4.0
+
+    cfg_nom = DevelopConfig(samples_per_pixel=8, grain_engine="campbell", scan_ev=0.0)
+    cfg_pull = DevelopConfig(samples_per_pixel=8, grain_engine="campbell", scan_ev=-2.0)
+    res_0ev = pipe.develop(wedge_0ev, cfg_nom)
+    res_pull = pipe.develop(wedge_p2ev, cfg_pull)
+
+    crushed_0ev = float(np.mean(res_0ev.srgb_encoded <= 0.005))
+    crushed_pull = float(np.mean(res_pull.srgb_encoded <= 0.005))
+    assert crushed_0ev == 0.0
+    assert crushed_pull <= crushed_0ev
+
+
+def test_fused_readout_matches_unfused_and_64cube_transfer() -> None:
+    """Fused Stage 5 kernel + 64^3 baked LUT match direct transfer, gamut map, and CPU sRGB."""
+    stock = _make_synthetic_c41_stock_with_mask()
+    tables = build_readout_tables(stock, lut_size=64, readout_mode="scanner")
+    assert tables.c41_scanner is not None
+
+    grid = np.linspace(0.0, 1.8, 16, dtype=np.float32)
+    grid_c, grid_m = np.meshgrid(grid, grid, indexing="ij")
+    cmy = np.stack([grid_c, grid_m, np.full((16, 16), 0.7, dtype=np.float32)], axis=-1)
+    cmy_mx = mx.array(cmy.astype(np.float32))
+
+    unclipped = apply_cmy_spectral_lut(cmy_mx, tables, scan_ev=-0.75)
+    ref_lin = np.asarray(gamut_map_linear_rgb(unclipped, color_space="srgb"), dtype=np.float32)
+    ref_srgb = linear_to_srgb(ref_lin)
+
+    fused_lin = np.asarray(
+        evaluate_readout(cmy_mx, tables, color_space="srgb", scan_ev=-0.75, encode_srgb=False),
+        dtype=np.float32,
+    )
+    fused_srgb = np.asarray(
+        evaluate_readout(cmy_mx, tables, color_space="srgb", scan_ev=-0.75, encode_srgb=True),
+        dtype=np.float32,
+    )
+    assert float(np.max(np.abs(fused_lin - ref_lin))) < 1e-4
+    assert float(np.max(np.abs(fused_srgb - ref_srgb))) < 1e-4
+
+    # Direct transfer on a midtone d_bal agrees with 64^3 pre-baked LUT lookup
+    direct_mid = np.asarray(
+        apply_c41_scanner_transfer(
+            mx.array([[tables.c41_scanner.midgray_bal_density] * 3], dtype=mx.float32),
+            tables.c41_scanner,
+            scan_ev=0.0,
+        )
+    )[0]
+    assert np.allclose(direct_mid, 0.18, atol=1e-3)

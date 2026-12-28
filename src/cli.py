@@ -187,6 +187,7 @@ def _cmd_develop(args: argparse.Namespace) -> int:
                 scan_ev=args.scan_ev,
                 wb_mode=wb_mode,
                 grain_engine=args.grain_engine,
+                retain_intermediates=False,
             )
             details = [args.format, args.color_space, f"wb={wb_mode}"]
             if dr_label:

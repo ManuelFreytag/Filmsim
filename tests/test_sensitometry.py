@@ -1614,3 +1614,17 @@ def test_pro_400h_sensitometry_granularity_mtf_dir_and_latitude() -> None:
     ro_by_mode = {pt.readout_mode: pt for pt in dm.readout_points}
     lb_r, lb_g, lb_b = ro_by_mode["lightbox"].midgray_srgb
     assert lb_r > lb_g > lb_b + 0.08
+
+    # Verify evaluate_benchmark_gates passes with C-41 darkroom_matrix enabled
+    dm_suite = BenchmarkSuiteReport(
+        generated_utc="2026-01-01T00:00:00Z",
+        seed=12345,
+        fast_mode=True,
+        stocks=(),
+        darkroom_matrix=(dm,),
+    )
+    dm_gates = evaluate_benchmark_gates(dm_suite)
+    assert dm_gates
+    assert all(g.status == "PASS" for g in dm_gates), [
+        (g.name, g.measured, g.target) for g in dm_gates if g.status != "PASS"
+    ]

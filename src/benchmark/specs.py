@@ -41,6 +41,7 @@ class CrossStockGateRule:
     metric: str
     operator: Literal[">=", "<=", ">", "<", "abs_le"]
     threshold: float
+    fast_threshold: float | None = None
     secondary_metric: str | None = None
     secondary_operator: Literal[">=", "<=", ">", "<", "abs_le"] | None = None
     secondary_threshold: float | None = None
@@ -120,6 +121,7 @@ class GateThresholds:
     fourth_layer_neutral_inh_max: float = 1.0e-3
     fourth_layer_cyan_red_inh_delta_min: float = 0.015
     darkroom_scan_ev_cancel_tol_srgb: float = 0.06
+    darkroom_scan_ev_peak_srgb_max: float = 0.995
     c41_lightbox_orange_rb_delta_min: float = 0.08
 
 
@@ -711,6 +713,9 @@ def load_reference_specs(path: str | Path | None = None) -> ReferenceSpecs:
             metric=str(item["metric"]),
             operator=item["operator"],
             threshold=float(item["threshold"]),
+            fast_threshold=(
+                float(item["fast_threshold"]) if item.get("fast_threshold") is not None else None
+            ),
             secondary_metric=(
                 str(item["secondary_metric"]) if item.get("secondary_metric") else None
             ),

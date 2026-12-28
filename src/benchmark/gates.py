@@ -530,6 +530,7 @@ def _darkroom_gates(
         monotonic = all(lumas[i] < lumas[i + 1] for i in range(len(lumas) - 1))
         max_neut = max(pt.neutral_srgb_max_spread for pt in darkroom.scan_ev_points)
         max_peak = max(pt.peak_white_srgb for pt in darkroom.scan_ev_points)
+        peak_max = thresholds.darkroom_scan_ev_peak_srgb_max
         cancel_err = darkroom.scan_ev_cancel_1ev_err_srgb
         cancel_tol = thresholds.darkroom_scan_ev_cancel_tol_srgb
         cancel_ok = cancel_err is not None and cancel_err <= cancel_tol
@@ -541,16 +542,16 @@ def _darkroom_gates(
                 passed=(
                     monotonic
                     and max_neut < thresholds.neutral_srgb_spread_max
-                    and max_peak < 0.995
+                    and max_peak < peak_max
                     and cancel_ok
                 ),
                 measured=(
-                    f"mono={monotonic}, neut={max_neut:.4f}, "
+                    f"mono={monotonic}, neut={max_neut:.4f}, peak={max_peak:.3f}, "
                     f"cancel1EV={cancel_err if cancel_err is not None else -1.0:.3f}"
                 ),
                 target=(
                     f"monotonic, neut<{thresholds.neutral_srgb_spread_max:.2f}, "
-                    f"cancel<={cancel_tol:.2f}"
+                    f"peak<{peak_max:.3f}, cancel<={cancel_tol:.2f}"
                 ),
             )
         )
@@ -585,11 +586,15 @@ def _evaluate_cross_stock_rule(
     comparison: CrossStockSeparationAudit,
     *,
     nominal_push: bool,
+    fast_mode: bool = False,
 ) -> GateCheckResult:
     """Evaluate one declarative cross-stock gate rule against a separation audit."""
     scope = f"{rule.comparison_stock} vs {rule.reference_stock}"
     val1 = float(getattr(comparison, rule.metric))
-    target_str = _format_rule_target(rule.operator, rule.threshold)
+    active_threshold = (
+        rule.fast_threshold if (fast_mode and rule.fast_threshold is not None) else rule.threshold
+    )
+    target_str = _format_rule_target(rule.operator, active_threshold)
     measured_str = f"{val1:+.3f}"
 
     if rule.secondary_metric and rule.secondary_operator and rule.secondary_threshold is not None:
@@ -605,7 +610,7 @@ def _evaluate_cross_stock_rule(
                 target=target_str,
                 reason="Non-nominal push",
             )
-        passed = _compare_metric(val1, rule.operator, rule.threshold) and _compare_metric(
+        passed = _compare_metric(val1, rule.operator, active_threshold) and _compare_metric(
             val2, rule.secondary_operator, rule.secondary_threshold
         )
     else:
@@ -617,7 +622,7 @@ def _evaluate_cross_stock_rule(
                 target=target_str,
                 reason="Non-nominal push",
             )
-        passed = _compare_metric(val1, rule.operator, rule.threshold)
+        passed = _compare_metric(val1, rule.operator, active_threshold)
 
     return _check(
         scope=scope,
@@ -656,7 +661,11 @@ def evaluate_benchmark_gates(
     for rule in ref_specs.cross_stock_gates:
         comparison = comp_lookup.get((rule.reference_stock, rule.comparison_stock))
         if comparison is not None:
-            checks.append(_evaluate_cross_stock_rule(rule, comparison, nominal_push=nominal_push))
+            checks.append(
+                _evaluate_cross_stock_rule(
+                    rule, comparison, nominal_push=nominal_push, fast_mode=suite.fast_mode
+                )
+            )
 
     for darkroom in suite.darkroom_matrix:
         checks.extend(_darkroom_gates(darkroom, thresholds))

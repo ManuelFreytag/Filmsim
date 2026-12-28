@@ -41,7 +41,6 @@ from src.physics.spectral import (
 )
 from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 from src.utils.colorimetry import OutputColorSpace, validate_output_color_space
-from src.utils.export import linear_to_srgb
 from src.utils.raw_loader import WhiteBalanceMode, validate_wb_mode
 from src.utils.stocks import FILM_FORMATS_MM, FilmStock, default_stocks_dir, load_stock
 
@@ -114,6 +113,7 @@ class DevelopConfig:
     scan_ev: float = 0.0
     wb_mode: WhiteBalanceMode = "as-shot"
     grain_engine: GrainEngine = DEFAULT_GRAIN_ENGINE
+    retain_intermediates: bool = True
 
 
 @dataclass(frozen=True)
@@ -134,8 +134,8 @@ class DevelopResult:
 
     stock: FilmStock
     srgb_encoded: np.ndarray
-    linear_display_rgb: np.ndarray
-    cmy_optical_density: np.ndarray
+    linear_display_rgb: np.ndarray | None
+    cmy_optical_density: np.ndarray | None
     microscope_srgb: np.ndarray | None
     pixel_pitch_um: float
     estimated_crystals_frame: int
@@ -361,10 +361,17 @@ class FilmPipeline:
         color_space: OutputColorSpace = "srgb",
         readout_mode: ReadoutMode | None = None,
         scan_ev: float = 0.0,
+        encode_srgb: bool = False,
     ) -> mx.array:
-        """Stage 5: Apply Beer-Lambert scanner/lightbox LUT, C-41 transfer, and gamut map."""
+        """Stage 5: Apply fused Beer-Lambert scanner/lightbox LUT, gamut map, and optional TRC."""
         tables = self.get_readout_tables(readout_mode)
-        return evaluate_readout(cmy_density, tables, color_space=color_space, scan_ev=scan_ev)
+        return evaluate_readout(
+            cmy_density,
+            tables,
+            color_space=color_space,
+            scan_ev=scan_ev,
+            encode_srgb=encode_srgb,
+        )
 
     def render_microscope_patch(
         self,
@@ -429,13 +436,17 @@ class FilmPipeline:
             origin_y_um=origin_y_um,
             grain_engine="exact",
         )
-        lin_rgb = self.readout(
-            cmy_micro, color_space=color_space, readout_mode=readout_mode, scan_ev=scan_ev
+        srgb_micro = self.readout(
+            cmy_micro,
+            color_space=color_space,
+            readout_mode=readout_mode,
+            scan_ev=scan_ev,
+            encode_srgb=True,
         )
-        lin_rgb_np = np.array(lin_rgb, dtype=np.float32, copy=True)
-        del exp_sub, dev_sub, inh_sub, cmy_micro, lin_rgb
+        srgb_micro_np = np.array(srgb_micro, dtype=np.float32, copy=True)
+        del exp_sub, dev_sub, inh_sub, cmy_micro, srgb_micro
         mx.clear_cache()
-        return linear_to_srgb(lin_rgb_np)
+        return srgb_micro_np
 
     def develop(
         self,
@@ -477,7 +488,6 @@ class FilmPipeline:
         stage2_start = time.perf_counter()
         actinic_opt = self.apply_optics(actinic_0, pixel_pitch_um=pixel_pitch_um)
         del actinic_0
-        mx.clear_cache()
         stage2_s = time.perf_counter() - stage2_start
 
         # Stage 3: 2D developer reaction-diffusion & cross-layer iodide/DIR inhibition
@@ -489,7 +499,6 @@ class FilmPipeline:
             agitation=agitation,
         )
         mx.eval(dev_activity, iodide_inhibition)
-        mx.clear_cache()
         stage3_s = time.perf_counter() - stage3_start
 
         micro_np = None
@@ -523,23 +532,42 @@ class FilmPipeline:
             grain_engine=grain_engine,
         )
         del actinic_opt, dev_activity, iodide_inhibition
-        mx.clear_cache()
         stage4_s = time.perf_counter() - stage4_start
 
-        # Stage 5: Unclipped 36-band Beer-Lambert readout + smooth hue-preserving gamut map
+        # Stage 5: Fused 36-band Beer-Lambert readout + smooth hue-preserving gamut map (+ GPU sRGB)
         stage5_start = time.perf_counter()
-        lin_display = self.readout(
-            cmy_density,
-            color_space=output_space,
-            readout_mode=resolved_readout,
-            scan_ev=scan_ev,
-        )
-        lin_np = np.array(lin_display, dtype=np.float32, copy=True)
-        del lin_display
-        cmy_np = np.array(cmy_density, dtype=np.float32, copy=True)
-        del cmy_density
+        if config.retain_intermediates:
+            lin_display = self.readout(
+                cmy_density,
+                color_space=output_space,
+                readout_mode=resolved_readout,
+                scan_ev=scan_ev,
+                encode_srgb=False,
+            )
+            clamped = mx.clip(lin_display, 0.0, 1.0)
+            srgb_mx = mx.where(
+                clamped <= 0.0031308,
+                clamped * 12.92,
+                1.055 * mx.power(mx.maximum(clamped, 1e-12), 1.0 / 2.4) - 0.055,
+            )
+            mx.eval(srgb_mx)
+            srgb_np = np.array(srgb_mx, dtype=np.float32, copy=True)
+            lin_np: np.ndarray | None = np.array(lin_display, dtype=np.float32, copy=True)
+            cmy_np: np.ndarray | None = np.array(cmy_density, dtype=np.float32, copy=True)
+            del lin_display, clamped, srgb_mx, cmy_density
+        else:
+            srgb_mx = self.readout(
+                cmy_density,
+                color_space=output_space,
+                readout_mode=resolved_readout,
+                scan_ev=scan_ev,
+                encode_srgb=True,
+            )
+            srgb_np = np.array(srgb_mx, dtype=np.float32, copy=True)
+            lin_np = None
+            cmy_np = None
+            del srgb_mx, cmy_density
         mx.clear_cache()
-        srgb_np = linear_to_srgb(lin_np)
         stage5_s = time.perf_counter() - stage5_start
 
         frame_area_um2 = (width * pixel_pitch_um) * (height * pixel_pitch_um)

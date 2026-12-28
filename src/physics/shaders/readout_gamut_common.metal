@@ -42,3 +42,16 @@ inline float3 lab_chroma_to_target_rgb(
     return mul_mat3_rows(m0, m1, m2, xyz);
 }
 
+inline float linear_to_srgb_channel(float v) {
+    float c = clamp(v, 0.0f, 1.0f);
+    return (c <= 0.0031308f) ? (12.92f * c) : (1.055f * pow(c, 1.0f / 2.4f) - 0.055f);
+}
+
+inline float3 linear_to_srgb_vec(float3 c) {
+    return float3(
+        linear_to_srgb_channel(c.x),
+        linear_to_srgb_channel(c.y),
+        linear_to_srgb_channel(c.z)
+    );
+}
+

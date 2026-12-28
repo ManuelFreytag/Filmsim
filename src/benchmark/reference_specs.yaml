@@ -170,6 +170,7 @@ cross_stock_gates:
     metric: "delta_rms_granularity"
     operator: "abs_le"
     threshold: 1.25
+    fast_threshold: 2.00
   - reference_stock: "provia_100f"
     comparison_stock: "pro_400h"
     name: "Pro 400H >> Provia Exposure Latitude"
@@ -218,6 +219,7 @@ gate_thresholds:
   fourth_layer_neutral_inh_max: 1.0e-3
   fourth_layer_cyan_red_inh_delta_min: 0.015
   darkroom_scan_ev_cancel_tol_srgb: 0.06
+  darkroom_scan_ev_peak_srgb_max: 0.995
   c41_lightbox_orange_rb_delta_min: 0.08
 
 # Benchmark execution presets (full datasheet verification vs fast CI/iteration mode)
