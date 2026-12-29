@@ -11,9 +11,11 @@ threadgroup float tg_min_scratch[8];
 uint tid = thread_index_in_threadgroup;
 uint tg_x = threads_per_threadgroup.x;
 uint tg_y = threads_per_threadgroup.y;
-uint tg_size = tg_x * tg_y;
+uint tg_z = threads_per_threadgroup.z;
+uint tg_size = tg_x * tg_y * tg_z;
 uint lx = thread_position_in_threadgroup.x;
 uint ly = thread_position_in_threadgroup.y;
+uint lz = thread_position_in_threadgroup.z;
 
 load_sram_tables(tid, tg_size, poisson_cdf, ein_inv_lut, tg_pcdf, tg_ein_inv);
 DispatchParams p = load_dispatch_params(int_params, roi_params);
@@ -34,15 +36,14 @@ uint total_subs = tile_gx * tile_gy;
 uint active_gx = (tg_px1 > tg_px0) ? ((tg_px1 - tg_px0) * p.grid_x) : 0u;
 uint active_gy = (tg_py1 > tg_py0) ? ((tg_py1 - tg_py0) * p.grid_y) : 0u;
 
-for (uint gy = 0u; gy < p.grid_y; ++gy) {
-    for (uint gx = 0u; gx < p.grid_x; ++gx) {
-        uint s = gy * p.grid_x + gx;
-        float4 jitter = rand4(uint4(global_px, global_py, s, p.frame_seed ^ 0x9E3779B9u));
-        uint jx_u = min(uint(jitter.x * 256.0f), 255u);
-        uint jy_u = min(uint(jitter.y * 256.0f), 255u);
-        uint s_idx = (ly * p.grid_y + gy) * tile_gx + (lx * p.grid_x + gx);
-        tg_jxy[s_idx] = ushort((jy_u << 8u) | jx_u);
-    }
+for (uint s = lz; s < p.n_samples; s += tg_z) {
+    uint gy = s / p.grid_x;
+    uint gx = s - gy * p.grid_x;
+    float4 jitter = rand4(uint4(global_px, global_py, s, p.frame_seed ^ 0x9E3779B9u));
+    uint jx_u = min(uint(jitter.x * 256.0f), 255u);
+    uint jy_u = min(uint(jitter.y * 256.0f), 255u);
+    uint s_idx = (ly * p.grid_y + gy) * tile_gx + (lx * p.grid_x + gx);
+    tg_jxy[s_idx] = ushort((jy_u << 8u) | jx_u);
 }
 
 float sub_w = p.px_size_um / float(p.grid_x);
@@ -151,27 +152,28 @@ for (uint ch = 0u; ch < 3u; ++ch) {
             );
 
             for (uint k = 0u; k < n_cryst; ++k) {
-                CrystalGeometry geom = sample_crystal_geometry(
+                CrystalCandidate cand = sample_crystal_candidate(
                     cx_u, cy_u, cell_x0, cell_y0, k, ch, p.frame_seed,
-                    p.cell_um, p.dye_mult, p.var_sub, sub_cdf0, sub_cdf1,
+                    p.cell_um, sub_cdf0, sub_cdf1,
                     cl, cell_d2, box_x0, box_x1, box_y0, box_y1
                 );
-                if (!geom.hit) {
+                if (!cand.hit) {
                     continue;
                 }
 
-                int ex = clamp(int(floor((geom.gx - p.x0_um) * inv_px)) - ex0_global, 0, p.exp_w - 1);
-                int ey = clamp(int(floor((geom.gy - p.y0_um) * inv_px)) - ey0_global, 0, p.exp_h - 1);
+                int ex = clamp(int(floor((cand.gx - p.x0_um) * inv_px)) - ex0_global, 0, p.exp_w - 1);
+                int ey = clamp(int(floor((cand.gy - p.y0_um) * inv_px)) - ey0_global, 0, p.exp_h - 1);
                 int s_ex = clamp(ex - e_x0, 0, e_w - 1);
                 int s_ey = clamp(ey - e_y0, 0, e_h - 1);
                 float eff_e = tg_eff_E[s_ey * e_w + s_ex];
 
-                CrystalCloud cloud = finish_crystal_cloud(
-                    geom, eff_e, cl, p.var_sub, p.inv_y_step, p.photon_threshold, tg_ein_inv
+                CrystalCloud cloud = evaluate_crystal_cloud(
+                    cand, eff_e, p.dye_mult, p.var_sub, p.inv_y_step, p.photon_threshold,
+                    cl, tg_ein_inv
                 );
                 if (cloud.active) {
                     splat_cloud_to_tile(
-                        cloud, geom.var_eff, box_x0, box_y0, sub_w, sub_h,
+                        cloud, cloud.var_eff, box_x0, box_y0, sub_w, sub_h,
                         inv_sub_w, inv_sub_h, tile_gx, active_gx, active_gy, tg_jxy, tg_d
                     );
                 }
@@ -181,7 +183,7 @@ for (uint ch = 0u; ch < 3u; ++ch) {
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    if (px < p.W && py < p.H) {
+    if (lz == 0u && px < p.W && py < p.H) {
         float sum_T = 0.0f;
         uint py_sub0 = ly * p.grid_y;
         uint px_sub0 = lx * p.grid_x;

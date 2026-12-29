@@ -119,12 +119,19 @@ def test_c41_forward_negative_monotonicity_and_calibration() -> None:
 
 
 def test_c41_splat_and_gather_kernels_agree() -> None:
-    """Splat (12 spp) and gather (7 prime spp) produce matching mean densities in negative mode."""
+    """Splat (12 spp, tg_z=1 & tg_z=8) and gather (7 prime spp) produce matching mean densities."""
     stock = _make_c41_crystal_stock()
     for exp_val in (0.03, 0.18, 2.5):
         d_splat = _eval_uniform_cmy(stock, exp_val, pixel_pitch_um=5.76, samples_per_pixel=12)
         d_gather = _eval_uniform_cmy(stock, exp_val, pixel_pitch_um=5.76, samples_per_pixel=7)
         assert float(np.max(np.abs(d_splat - d_gather))) < 0.03
+
+    # Verify 3D cooperative splat (tg_z == 8 at 18.0 um/px preview) agrees with full-res splat
+    d_full = _eval_uniform_cmy(stock, 0.18, pixel_pitch_um=5.76, samples_per_pixel=12, size_px=32)
+    d_preview = _eval_uniform_cmy(
+        stock, 0.18, pixel_pitch_um=18.0, samples_per_pixel=12, size_px=32
+    )
+    assert float(np.max(np.abs(d_preview - d_full))) < 0.03
 
 
 def test_c41_per_channel_sublayers_diverge_in_shadows_and_converge_at_midgray() -> None:
@@ -161,7 +168,7 @@ def test_plan_dispatch_scales_tiles_for_high_density_fine_grain_stocks() -> None
     )
     dense_cal = calibrate_stock_crystals(dense_stock)
 
-    # Splat mode (full-res 35mm pitch): dense stock gets smaller tile_px
+    # Splat mode (full-res 35mm pitch): dense stock gets smaller tile_px and tighter flush
     p_splat = _plan_dispatch(
         provia, provia_cal, pixel_pitch_um=5.76, samples_per_pixel=12, tile_size=1280
     )
@@ -169,14 +176,37 @@ def test_plan_dispatch_scales_tiles_for_high_density_fine_grain_stocks() -> None
         dense_stock, dense_cal, pixel_pitch_um=5.76, samples_per_pixel=12, tile_size=1280
     )
     assert p_splat.use_splat and d_splat.use_splat
+    assert p_splat.tg_z == 1
     assert d_splat.tile_px < p_splat.tile_px
+    assert p_splat.max_tiles_per_flush == 4
+    assert d_splat.max_tiles_per_flush == 2
 
-    # Gather mode (coarse preview pitch 20 um/px): dense stock shrinks gather tile_px
+    # --max-dim 2000 preview (18.0 um/px, 12 spp) stays in fast 128-thread splat (tg_z == 8)
+    pro400 = load_stock("pro_400h")
+    pro400_cal = calibrate_stock_crystals(pro400)
+    p_preview = _plan_dispatch(
+        provia, provia_cal, pixel_pitch_um=18.0, samples_per_pixel=12, tile_size=1280
+    )
+    c41_preview = _plan_dispatch(
+        pro400, pro400_cal, pixel_pitch_um=18.0, samples_per_pixel=12, tile_size=1280
+    )
+    assert p_preview.use_splat and c41_preview.use_splat
+    assert p_preview.tg_x * p_preview.tg_y * p_preview.tg_z == 128
+    assert c41_preview.tg_z == 8
+    assert c41_preview.max_tiles_per_flush == 2
+
+    # Explicit draft --samples 4 at coarse pitch does not inflate all the way to 64
+    draft_coarse = _plan_dispatch(
+        pro400, pro400_cal, pixel_pitch_um=112.5, samples_per_pixel=4, tile_size=1280
+    )
+    assert draft_coarse.effective_samples <= 24
+
+    # Gather mode (prime 7 spp): dense stock shrinks gather tile_px
     p_gather = _plan_dispatch(
-        provia, provia_cal, pixel_pitch_um=20.0, samples_per_pixel=12, tile_size=1280
+        provia, provia_cal, pixel_pitch_um=5.76, samples_per_pixel=7, tile_size=1280
     )
     d_gather = _plan_dispatch(
-        dense_stock, dense_cal, pixel_pitch_um=20.0, samples_per_pixel=12, tile_size=1280
+        dense_stock, dense_cal, pixel_pitch_um=5.76, samples_per_pixel=7, tile_size=1280
     )
     assert not p_gather.use_splat and not d_gather.use_splat
     assert d_gather.tile_px < p_gather.tile_px

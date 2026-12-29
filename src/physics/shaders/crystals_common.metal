@@ -13,6 +13,8 @@ constant float kFixedPointScale = 1048576.0f;
 constant float kInvFixedPointScale = 1.0f / 1048576.0f;
 constant float kSigmaSubCoeff = 0.35f;
 constant float kMaxSigmaSubUm = 1.10f;
+constant float kLn10 = 2.30258509f;
+constant float kLn10Inv = 1.0f / 2.30258509f;
 
 struct DispatchParams {
     uint W;
@@ -55,14 +57,13 @@ struct ChannelLayer {
     uint photon_threshold;
 };
 
-struct CrystalGeometry {
+struct CrystalCandidate {
     uint tier;
+    uint uz_bits;
     float gx;
     float gy;
-    float r_um;
-    float var_dye;
-    float var_eff;
     float uw;
+    float pt_d2;
     bool hit;
 };
 
@@ -71,6 +72,7 @@ struct CrystalCloud {
     float gy;
     float amp;
     float inv_2var_log2;
+    float var_eff;
     bool active;
 };
 
@@ -88,11 +90,15 @@ inline float4 rand4(uint4 seed) {
 }
 
 // Fast rational inverse-normal approximation (Acklam / Moro style) mapping u in (0,1) -> N(0,1)
-inline float fast_norm_inv(float u) {
-    float p = clamp(u, 1e-4f, 1.0f - 1e-4f) - 0.5f;
+inline float fast_norm_inv_clamped(float u, float eps) {
+    float p = clamp(u, eps, 1.0f - eps) - 0.5f;
     float r = p * p;
     return p * (((-25.44106f * r + 41.39119f) * r - 18.61500f) * r + 2.506628f) /
                ((((3.130829f * r - 21.06224f) * r + 23.08337f) * r - 8.473511f) * r + 1.0f);
+}
+
+inline float fast_norm_inv(float u) {
+    return fast_norm_inv_clamped(u, 1e-4f);
 }
 
 // Exact T-photon quantum latent-image probability: P(N >= T) for N ~ Poisson(mu)
@@ -281,7 +287,7 @@ inline void update_channel_culling(
     cl.r_max_ch = sqrt(r_max_ch2);
 }
 
-inline CrystalGeometry sample_crystal_geometry(
+inline CrystalCandidate sample_crystal_candidate(
     uint cx_u,
     uint cy_u,
     float cell_x0,
@@ -290,8 +296,6 @@ inline CrystalGeometry sample_crystal_geometry(
     uint ch,
     uint frame_seed,
     float cell_um,
-    float dye_mult,
-    float var_sub,
     float sub_cdf0,
     float sub_cdf1,
     const thread ChannelLayer& cl,
@@ -301,8 +305,8 @@ inline CrystalGeometry sample_crystal_geometry(
     float box_y0,
     float box_y1
 ) {
-    CrystalGeometry geom;
-    geom.hit = false;
+    CrystalCandidate cand;
+    cand.hit = false;
 
     uint4 h = pcg4d(uint4(cx_u, cy_u, (ch << 10u) | k, frame_seed));
     float u_tier = float(h.y) * (1.0f / 4294967296.0f);
@@ -310,11 +314,11 @@ inline CrystalGeometry sample_crystal_geometry(
     float uw = float(h.w) * (1.0f / 4294967296.0f);
 #if FILM_NEGATIVE
     if (uw >= cl.p_bound[tier] || cell_d2 > cl.r_max2[tier]) {
-        return geom;
+        return cand;
     }
 #else
     if (uw < cl.p_bound[tier] || cell_d2 > cl.r_max2[tier]) {
-        return geom;
+        return cand;
     }
 #endif
 
@@ -324,72 +328,71 @@ inline CrystalGeometry sample_crystal_geometry(
     float gy = cell_y0 + uy * cell_um;
     float pt_d2 = box_dist2(gx, gy, box_x0, box_x1, box_y0, box_y1);
     if (pt_d2 > cl.r_max2[tier]) {
-        return geom;
+        return cand;
     }
 
-    float uz = float(h.z) * (1.0f / 4294967296.0f);
-    float z_norm = clamp(fast_norm_inv(uz), -2.4f, 2.4f);
-    float r_um = cl.mean_r * cl.rf[tier] * exp2(cl.ln_sig_log2 * z_norm);
-#if FILM_NEGATIVE
-    if (cl.p_bound[tier] < 0.9999f) {
-        float mu_r_bound = cl.pi_es[tier] * (r_um * r_um) * cl.bound_eff_e;
-        if (uw >= latent_prob_poisson(mu_r_bound, cl.photon_threshold)) {
-            return geom;
-        }
-    }
-#endif
-    float sigma_dye = dye_mult * r_um;
-    float var_dye = sigma_dye * sigma_dye;
-    float var_eff = var_dye + var_sub;
-    if (pt_d2 > 8.0f * var_eff) {
-        return geom;
-    }
-
-    geom.tier = tier;
-    geom.gx = gx;
-    geom.gy = gy;
-    geom.r_um = r_um;
-    geom.var_dye = var_dye;
-    geom.var_eff = var_eff;
-    geom.uw = uw;
-    geom.hit = true;
-    return geom;
+    cand.tier = tier;
+    cand.uz_bits = h.z;
+    cand.gx = gx;
+    cand.gy = gy;
+    cand.uw = uw;
+    cand.pt_d2 = pt_d2;
+    cand.hit = true;
+    return cand;
 }
 
-inline CrystalCloud finish_crystal_cloud(
-    const thread CrystalGeometry& geom,
+inline CrystalCloud evaluate_crystal_cloud(
+    const thread CrystalCandidate& cand,
     float eff_e,
-    const thread ChannelLayer& cl,
+    float dye_mult,
     float var_sub,
     float inv_y_step,
     uint photon_threshold,
+    const thread ChannelLayer& cl,
     const threadgroup float* tg_ein_inv
 ) {
     CrystalCloud cloud;
     cloud.active = false;
 
-    float mu = cl.pi_es[geom.tier] * (geom.r_um * geom.r_um) * eff_e;
 #if FILM_NEGATIVE
-    if (geom.uw >= latent_prob_poisson(mu, photon_threshold)) {
+    if (eff_e <= 0.0f) {
+        return cloud;
+    }
+#endif
+
+    float uz = float(cand.uz_bits) * (1.0f / 4294967296.0f);
+    float z_norm = clamp(fast_norm_inv(uz), -2.4f, 2.4f);
+    float r_um = cl.mean_r * cl.rf[cand.tier] * exp2(cl.ln_sig_log2 * z_norm);
+    float sigma_dye = dye_mult * r_um;
+    float var_dye = sigma_dye * sigma_dye;
+    float var_eff = var_dye + var_sub;
+    if (cand.pt_d2 > 8.0f * var_eff) {
+        return cloud;
+    }
+
+    float mu = cl.pi_es[cand.tier] * (r_um * r_um) * eff_e;
+#if FILM_NEGATIVE
+    if (cand.uw >= latent_prob_poisson(mu, photon_threshold)) {
         return cloud;
     }
 #else
-    if (geom.uw < latent_prob_poisson(mu, photon_threshold)) {
+    if (cand.uw < latent_prob_poisson(mu, photon_threshold)) {
         return cloud;
     }
 #endif
 
     float amp = (var_sub <= 1e-10f)
-        ? (cl.dye_w * cl.rf[geom.tier])
+        ? (cl.dye_w * cl.rf[cand.tier])
         : lookup_ein_inv(
-            (geom.var_dye / geom.var_eff) * cl.ein[geom.tier],
+            (var_dye / var_eff) * cl.ein[cand.tier],
             inv_y_step,
             tg_ein_inv
         );
-    cloud.gx = geom.gx;
-    cloud.gy = geom.gy;
+    cloud.gx = cand.gx;
+    cloud.gy = cand.gy;
     cloud.amp = amp;
-    cloud.inv_2var_log2 = kNegHalfLog2E / geom.var_eff;
+    cloud.inv_2var_log2 = kNegHalfLog2E / var_eff;
+    cloud.var_eff = var_eff;
     cloud.active = true;
     return cloud;
 }
@@ -526,16 +529,17 @@ inline float gather_channel_samples(
                 );
 
                 for (uint k = 0u; k < n_cryst; ++k) {
-                    CrystalGeometry geom = sample_crystal_geometry(
+                    CrystalCandidate cand = sample_crystal_candidate(
                         cx_u, cy_u, cell_x0, cell_y0, k, ch, p.frame_seed,
-                        p.cell_um, p.dye_mult, p.var_sub, sub_cdf0, sub_cdf1,
+                        p.cell_um, sub_cdf0, sub_cdf1,
                         cl, cell_d2, bx0, bx1, by0, by1
                     );
-                    if (!geom.hit) {
+                    if (!cand.hit) {
                         continue;
                     }
-                    CrystalCloud cloud = finish_crystal_cloud(
-                        geom, eff_e, cl, p.var_sub, p.inv_y_step, p.photon_threshold, tg_ein_inv
+                    CrystalCloud cloud = evaluate_crystal_cloud(
+                        cand, eff_e, p.dye_mult, p.var_sub, p.inv_y_step, p.photon_threshold,
+                        cl, tg_ein_inv
                     );
                     if (!cloud.active) {
                         continue;

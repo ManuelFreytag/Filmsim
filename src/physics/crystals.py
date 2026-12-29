@@ -29,7 +29,7 @@ _EIN_INV_LUT_BINS = 128
 _MAX_SPLAT_SUBSAMPLES = 1600
 _MAX_SRAM_E_PIXELS = 484
 _MAX_SPLAT_AREA_UM2 = 9_000_000.0
-_MAX_GATHER_CELL_OPS = 55_000_000.0
+_MAX_GATHER_CELL_OPS = 14_000_000.0
 _CAMPBELL_LUT_BINS = 256
 _CAMPBELL_LOG10_E_MIN = -6.0
 _CAMPBELL_LOG10_E_MAX = 4.0
@@ -80,33 +80,10 @@ def _get_crystal_kernel(mode: Literal["splat", "gather"], *, is_negative: bool =
     )
 
 
-_CAMPBELL_HEADER = """\
-#include <metal_stdlib>
-using namespace metal;
-
-constant float kCampLn10 = 2.30258509f;
-constant float kCampLn10Inv = 1.0f / 2.30258509f;
-
-inline uint4 camp_pcg4d(uint4 v) {
-    v = v * 1664525u + 1013904223u;
-    v.x += v.y * v.w; v.y += v.z * v.x; v.z += v.x * v.y; v.w += v.y * v.z;
-    v ^= v >> 16u;
-    v.x += v.y * v.w; v.y += v.z * v.x; v.z += v.x * v.y; v.w += v.y * v.z;
-    return v;
-}
-
-inline float camp_norm_inv(float u) {
-    float p = clamp(u, 1e-5f, 1.0f - 1e-5f) - 0.5f;
-    float r = p * p;
-    return p * (((-25.44106f * r + 41.39119f) * r - 18.61500f) * r + 2.506628f) /
-               ((((3.130829f * r - 21.06224f) * r + 23.08337f) * r - 8.473511f) * r + 1.0f);
-}
-"""
-
-
 @lru_cache(maxsize=1)
 def _get_campbell_kernel():
     """Load, compile, and cache the O(1) Campbell macro-pitch shot-noise Metal kernel."""
+    header = (_SHADERS_DIR / "crystals_common.metal").read_text(encoding="utf-8")
     source = (_SHADERS_DIR / "crystals_campbell.metal").read_text(encoding="utf-8")
     return mx.fast.metal_kernel(
         name="agx_crystal_campbell_macro_kernel",
@@ -120,7 +97,7 @@ def _get_campbell_kernel():
             "int_params",
         ],
         output_names=["out_cmy"],
-        header=_CAMPBELL_HEADER,
+        header=header,
         source=source,
         compile_options={"math_mode": "fast"},
     )
@@ -153,9 +130,11 @@ class _DispatchPlan:
     grid_y: int
     tg_x: int
     tg_y: int
+    tg_z: int
     halo_px: int
     tile_px: int
     inv_y_step: float
+    max_tiles_per_flush: int
 
 
 def _ein(x: float) -> float:
@@ -591,7 +570,8 @@ def _plan_dispatch(
     base_samples = max(1, int(samples_per_pixel))
     if pixel_pitch_um > 6.0:
         area_ratio = (pixel_pitch_um / 6.0) ** 2
-        raw_eff = min(64, max(base_samples, round(base_samples * area_ratio)))
+        max_inflated = min(64, max(base_samples, round(64.0 * min(base_samples, 12) / 12.0)))
+        raw_eff = min(max_inflated, max(base_samples, round(base_samples * area_ratio)))
         effective_samples = _snap_factorable_samples(raw_eff, base_samples)
     else:
         effective_samples = base_samples
@@ -615,7 +595,7 @@ def _plan_dispatch(
     sram_e_pixels = (cand_tg_x + 2 * splat_halo_px) * (cand_tg_y + 2 * splat_halo_px)
     use_splat = (
         grid_x > 0
-        and (cand_tg_x * cand_tg_y) >= 32
+        and (cand_tg_x * cand_tg_y) >= 16
         and sram_e_pixels <= _MAX_SRAM_E_PIXELS
         and sub_pitch_um <= 0.85 * max_r_cut_um
     )
@@ -624,6 +604,7 @@ def _plan_dispatch(
     total_rho_c = crystals_per_cell_sum / max(cryst.cell_size_um**2, 1e-6)
     if use_splat:
         tg_x, tg_y = cand_tg_x, cand_tg_y
+        tg_z = max(1, 128 // (tg_x * tg_y))
         halo_px = splat_halo_px
         tg_align = max(tg_x, tg_y)
         splat_area_budget = _MAX_SPLAT_AREA_UM2 * min(1.0, 25.0 / max(total_rho_c, 1e-6))
@@ -631,7 +612,7 @@ def _plan_dispatch(
         area_tile = max(tg_align, (area_tile // tg_align) * tg_align)
         tile_px = max(64, min(tile_size, area_tile))
     else:
-        tg_x, tg_y = 16, 16
+        tg_x, tg_y, tg_z = 16, 16, 1
         halo_px = 0
         batch_max = 4 if pixel_pitch_um <= 2.0 else 1
         eff_batches = (effective_samples + batch_max - 1) // batch_max
@@ -646,6 +627,7 @@ def _plan_dispatch(
         tile_px = max(64, min(tile_size, gather_tile))
 
     inv_y_step = float(_EIN_INV_LUT_BINS - 1) / max(calibrated.ein_inv_y_max, 1e-6)
+    max_tiles_per_flush = (2 if total_rho_c > 40.0 else 4) if use_splat else 1
     return _DispatchPlan(
         use_splat=use_splat,
         effective_samples=effective_samples,
@@ -653,9 +635,11 @@ def _plan_dispatch(
         grid_y=grid_y,
         tg_x=tg_x,
         tg_y=tg_y,
+        tg_z=tg_z,
         halo_px=halo_px,
         tile_px=tile_px,
         inv_y_step=inv_y_step,
+        max_tiles_per_flush=max_tiles_per_flush,
     )
 
 
@@ -731,8 +715,8 @@ def _dispatch_tile(
             calibrated.ein_inv_lut_mx,
             int_params,
         ],
-        grid=(launch_w, launch_h, 1),
-        threadgroup=(plan.tg_x, plan.tg_y, 1),
+        grid=(launch_w, launch_h, plan.tg_z),
+        threadgroup=(plan.tg_x, plan.tg_y, plan.tg_z),
         output_shapes=[(tile_height * tile_width * 3,)],
         output_dtypes=[mx.float32],
     )
@@ -888,7 +872,7 @@ def simulate_crystals_and_dye_clouds(
     )
     out_tiles_y: list[mx.array] = []
 
-    max_tiles_per_flush = 4 if plan.use_splat else 1
+    max_tiles_per_flush = plan.max_tiles_per_flush
     for y0 in range(0, height, plan.tile_px):
         y1 = min(y0 + plan.tile_px, height)
         ey0 = max(0, y0 - plan.halo_px)

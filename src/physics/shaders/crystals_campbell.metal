@@ -32,7 +32,7 @@ for (uint ch = 0u; ch < 3u; ++ch) {
         mu = mean_od_lut[tbl_base];
         v2 = var_area_lut[tbl_base];
     } else {
-        float log10_e = log(eff_e) * kCampLn10Inv;
+        float log10_e = log(eff_e) * kLn10Inv;
         float t = clamp((log10_e - log_e_min) * inv_log_step, 0.0f, max_bin_f);
         uint bin = min(uint(t), max_bin_idx);
         float frac = t - float(bin);
@@ -68,21 +68,21 @@ for (uint ch = 0u; ch < 3u; ++ch) {
             for (int dx = -1; dx <= 1; ++dx) {
                 float wx = (dx == 0) ? k0 : k1;
                 uint nx = uint(int(px) + dx + 1048576);
-                uint4 h = camp_pcg4d(uint4(nx, ny, ch, seed_mix));
+                uint4 h = pcg4d(uint4(nx, ny, ch, seed_mix));
                 float u = float(h.x) * (1.0f / 4294967296.0f);
-                z_acc += (wx * wy) * clamp(camp_norm_inv(u), -4.5f, 4.5f);
+                z_acc += (wx * wy) * clamp(fast_norm_inv_clamped(u, 1e-5f), -4.5f, 4.5f);
             }
         }
         z_unit = clamp(z_acc / sqrt(sum_k2), -4.5f, 4.5f);
     } else {
         sum_k2 = 1.0f;
-        uint4 h = camp_pcg4d(uint4(px + 1048576u, py + 1048576u, ch, seed_mix));
+        uint4 h = pcg4d(uint4(px + 1048576u, py + 1048576u, ch, seed_mix));
         float u = float(h.x) * (1.0f / 4294967296.0f);
-        z_unit = clamp(camp_norm_inv(u), -4.5f, 4.5f);
+        z_unit = clamp(fast_norm_inv_clamped(u, 1e-5f), -4.5f, 4.5f);
     }
 
     float var_d_1px = var_d * sum_k2;
-    float mu_arith = mu + 0.5f * kCampLn10 * min(var_d_1px, mu * 0.5f);
+    float mu_arith = mu + 0.5f * kLn10 * min(var_d_1px, mu * 0.5f);
     float s2 = log(1.0f + var_d_1px / (mu_arith * mu_arith));
     out_cmy[base3 + ch] = mu_arith * exp(sqrt(s2) * z_unit - 0.5f * s2);
 }
