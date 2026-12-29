@@ -39,6 +39,16 @@ datasheets:
     gamma_high: 0.62
     mtf_50_cymm: 54.0
     latitude_min_stops: 8.0
+  eterna_500t:
+    ref: "KB-501E"
+    process: "C-41"
+    d_min: 0.54
+    d_max: 2.41
+    rms_granularity: 4
+    gamma_low: 0.50
+    gamma_high: 0.72
+    mtf_50_cymm: 40.0
+    latitude_min_stops: 8.0
 
 # Canonical 24 Macbeth ColorChecker patches (row-major) in linear D65 sRGB reflectance
 colorchecker_24:
@@ -191,6 +201,27 @@ cross_stock_gates:
     metric: "delta_peak_gamma"
     operator: "<="
     threshold: -0.50
+  - reference_stock: "pro_400h"
+    comparison_stock: "eterna_500t"
+    name: "ETERNA 500T >> Pro 400H Red Halation"
+    metric: "ratio_optical_halo_red_30_100"
+    operator: ">="
+    threshold: 3.0
+    secondary_metric: "delta_halo_density_lift_c_30_100"
+    secondary_operator: ">="
+    secondary_threshold: 0.015
+  - reference_stock: "provia_100f"
+    comparison_stock: "eterna_500t"
+    name: "ETERNA 500T >> Provia Exposure Latitude"
+    metric: "delta_exposure_latitude_stops"
+    operator: ">="
+    threshold: 3.0
+  - reference_stock: "provia_100f"
+    comparison_stock: "eterna_500t"
+    name: "ETERNA 500T Finer RMS Grain (RMS 4 vs 8)"
+    metric: "delta_rms_granularity"
+    operator: "<="
+    threshold: -2.5
 
 # Quantitative PASS/FAIL verification gate tolerances
 gate_thresholds:
@@ -254,6 +285,6 @@ presets:
     mtf_height_px: 256
     mtf_edge_angle_deg: 5.0
     mtf_samples_per_pixel: 8
-    mtf_crystal_realizations: 2
+    mtf_crystal_realizations: 4
     color_patch_px: 32
     color_samples_per_pixel: 8

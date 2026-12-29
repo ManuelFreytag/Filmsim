@@ -221,39 +221,76 @@ def benchmark_stock(
     )
 
 
+def _compare_stock_pair(
+    ref: StockBenchmarkReport,
+    comp: StockBenchmarkReport,
+) -> CrossStockSeparationAudit:
+    """Compute pairwise character, contrast, latitude, grain, and halation separation."""
+    ref_sectors = {s.sector: s.mean_chroma_ratio for s in ref.colorimetry.sector_audits}
+    comp_sectors = {s.sector: s.mean_chroma_ratio for s in comp.colorimetry.sector_audits}
+    sec_deltas = {
+        sec: comp_sectors[sec] - ref_sectors[sec] for sec in ref_sectors if sec in comp_sectors
+    }
+    if ref.halation is not None and comp.halation is not None:
+        halo_red_ratio = comp.halation.optical_halo_excess_rgb_30_100[0] / max(
+            ref.halation.optical_halo_excess_rgb_30_100[0], 1e-9
+        )
+        halo_lift_c_delta = (
+            comp.halation.halo_density_lift_cmy_30_100[0]
+            - ref.halation.halo_density_lift_cmy_30_100[0]
+        )
+    else:
+        halo_red_ratio = 1.0
+        halo_lift_c_delta = 0.0
+
+    return CrossStockSeparationAudit(
+        reference_stock=ref.stock_key,
+        comparison_stock=comp.stock_key,
+        delta_mean_chroma_ratio=(
+            comp.colorimetry.colorchecker_mean_chroma_ratio
+            - ref.colorimetry.colorchecker_mean_chroma_ratio
+        ),
+        sector_chroma_deltas=sec_deltas,
+        delta_peak_gamma=comp.hd.gamma_max - ref.hd.gamma_max,
+        delta_d_max_visual=comp.hd.d_max_visual - ref.hd.d_max_visual,
+        delta_rms_granularity=comp.granularity.rms_visual - ref.granularity.rms_visual,
+        delta_exposure_latitude_stops=(
+            comp.hd.exposure_latitude_stops - ref.hd.exposure_latitude_stops
+        ),
+        ratio_optical_halo_red_30_100=halo_red_ratio,
+        delta_halo_density_lift_c_30_100=halo_lift_c_delta,
+    )
+
+
 def compute_cross_stock_separation(
     reports: tuple[StockBenchmarkReport, ...],
+    *,
+    specs: ReferenceSpecs | None = None,
 ) -> tuple[CrossStockSeparationAudit, ...]:
-    """Compute pairwise stock-character separation deltas against the reference stock."""
+    """Compute pairwise stock-character separation deltas against reference and gated pairs."""
     if len(reports) < 2:
         return ()
-    ref = next((r for r in reports if r.stock_key == "provia_100f"), reports[0])
-    ref_sectors = {s.sector: s.mean_chroma_ratio for s in ref.colorimetry.sector_audits}
+    by_key = {report.stock_key: report for report in reports}
+    ref = by_key.get("provia_100f", reports[0])
     deltas: list[CrossStockSeparationAudit] = []
+    seen_pairs: set[tuple[str, str]] = set()
     for comp in reports:
         if comp.stock_key == ref.stock_key:
             continue
-        comp_sectors = {s.sector: s.mean_chroma_ratio for s in comp.colorimetry.sector_audits}
-        sec_deltas = {
-            sec: comp_sectors[sec] - ref_sectors[sec] for sec in ref_sectors if sec in comp_sectors
-        }
-        deltas.append(
-            CrossStockSeparationAudit(
-                reference_stock=ref.stock_key,
-                comparison_stock=comp.stock_key,
-                delta_mean_chroma_ratio=(
-                    comp.colorimetry.colorchecker_mean_chroma_ratio
-                    - ref.colorimetry.colorchecker_mean_chroma_ratio
-                ),
-                sector_chroma_deltas=sec_deltas,
-                delta_peak_gamma=comp.hd.gamma_max - ref.hd.gamma_max,
-                delta_d_max_visual=comp.hd.d_max_visual - ref.hd.d_max_visual,
-                delta_rms_granularity=comp.granularity.rms_visual - ref.granularity.rms_visual,
-                delta_exposure_latitude_stops=(
-                    comp.hd.exposure_latitude_stops - ref.hd.exposure_latitude_stops
-                ),
+        deltas.append(_compare_stock_pair(ref, comp))
+        seen_pairs.add((ref.stock_key, comp.stock_key))
+
+    ref_specs = specs if specs is not None else load_reference_specs()
+    for rule in ref_specs.cross_stock_gates:
+        pair = (rule.reference_stock, rule.comparison_stock)
+        if pair in seen_pairs or rule.reference_stock == rule.comparison_stock:
+            continue
+        if rule.reference_stock in by_key and rule.comparison_stock in by_key:
+            deltas.append(
+                _compare_stock_pair(by_key[rule.reference_stock], by_key[rule.comparison_stock])
             )
-        )
+            seen_pairs.add(pair)
+
     return tuple(deltas)
 
 
@@ -321,7 +358,7 @@ def benchmark_stocks(
         agitation=agitation,
         readout_mode=resolved_readout,
         scan_ev=scan_ev,
-        cross_stock_separation=compute_cross_stock_separation(reports),
+        cross_stock_separation=compute_cross_stock_separation(reports, specs=ref_specs),
         darkroom_matrix=darkroom_results,
     )
     return replace(suite, gates=evaluate_benchmark_gates(suite, specs=ref_specs))

@@ -63,7 +63,8 @@ def test_reference_specs_yaml_and_circular_aperture_invariants() -> None:
     assert "velvia_100" in specs.datasheets
     assert "velvia_50" in specs.datasheets
     assert "pro_400h" in specs.datasheets
-    assert len(specs.cross_stock_gates) >= 9
+    assert "eterna_500t" in specs.datasheets
+    assert len(specs.cross_stock_gates) >= 12
     assert len(specs.colorchecker_24_names) == 24
     assert len(specs.saturated_primary_probes) == 6
     assert {"full", "fast"} <= set(specs.presets.keys())
@@ -609,9 +610,10 @@ def test_benchmark_cli_writes_json_markdown_and_svg_plots(tmp_path: Path) -> Non
     assert payload["agitation"] == "rotary"
     assert payload["readout_mode"] == "scanner"
     stock_keys = [s["stock_key"] for s in payload["stocks"]]
-    assert stock_keys == ["pro_400h", "provia_100f", "velvia_100", "velvia_50"]
+    assert stock_keys == ["eterna_500t", "pro_400h", "provia_100f", "velvia_100", "velvia_50"]
 
     md_text = md_path.read_text(encoding="utf-8")
+    assert "Fujicolor ETERNA 500T" in md_text
     assert "Fujicolor Pro 400H" in md_text
     assert "Fujichrome Provia 100F" in md_text
     assert "Fujichrome Velvia 100" in md_text
@@ -1599,6 +1601,9 @@ def test_pro_400h_sensitometry_granularity_mtf_dir_and_latitude() -> None:
     assert c_col.fourth_layer_dir is not None
     assert c_col.fourth_layer_dir.neutral_max_inh_abs < 1e-3
     assert c_col.fourth_layer_dir.cyan_red_inh_delta >= 0.015
+    c_sectors = {s.sector: s for s in c_col.sector_audits}
+    assert c_sectors["skin_tones"].mean_chroma_ratio < 1.25
+    assert c_sectors["foliage"].mean_hue_shift_deg > -2.5
 
     # C-41 Darkroom Matrix: push/pull, agitation, orange lightbox, and --scan-ev
     dm = measure_darkroom_matrix("pro_400h", fast=True, seed=12345)
@@ -1732,3 +1737,83 @@ def test_c41_lightbox_gates_planckian_kelvin_4layer_cpu_lut_and_midgray_balance(
     balance_gate = next(g for g in cross_gates if g.name == "Active Channel Balance")
     assert balance_gate.status == "PASS"
     assert "mid-gray" in balance_gate.measured
+
+
+def test_eterna_500t_sensitometry_halation_3200k_and_midgray_gates() -> None:
+    """Verify ETERNA 500T (KB-501E) 3200K tungsten balance, remjet-off halation, and C-41 gates."""
+    from src.benchmark import benchmark_stocks
+    from src.pipeline import DevelopConfig
+
+    eterna_pipe = FilmPipeline.from_stock("eterna_500t")
+
+    assert eterna_pipe.stock.is_negative
+    assert not eterna_pipe.stock.has_fourth_layer
+    assert eterna_pipe.stock.taking_illuminant == "3200K"
+    assert eterna_pipe.stock.neutral_axis_mode == "midgray_anchored"
+
+    # Full benchmark suite across pro_400h + eterna_500t verifies all datasheet & cross-stock gates
+    suite = benchmark_stocks(["pro_400h", "eterna_500t"], fast=True, seed=12345)
+    failed = [(g.scope, g.name, g.measured, g.target) for g in suite.gates if g.status == "FAIL"]
+    assert not failed, f"Unexpected gate failures: {failed}"
+    assert any(
+        g.name == "ETERNA 500T >> Pro 400H Red Halation" and g.status == "PASS" for g in suite.gates
+    )
+
+    by_key = {report.stock_key: report for report in suite.stocks}
+    et_rep = by_key["eterna_500t"]
+    pro_rep = by_key["pro_400h"]
+
+    assert et_rep.hd.densitometry_mode == "status_m"
+    assert et_rep.hd.exposure_latitude_stops >= 8.0
+    assert et_rep.hd.datasheet_fit is not None
+    assert et_rep.hd.datasheet_fit.overall_rms_od <= 0.11
+    assert et_rep.hd.datasheet_fit.overall_max_abs_od <= 0.22
+    assert 2.5 <= et_rep.granularity.rms_visual <= 5.5
+
+    # 3200K Planckian sweep anchored to tungsten taking illuminant
+    planckian = et_rep.colorimetry.planckian_sweep
+    assert planckian is not None
+    assert planckian.reference_white_k == 3200.0
+    assert planckian.is_b_star_monotonic_direct is True
+    assert planckian.is_b_star_monotonic_lut is True
+    assert planckian.neutral_5500k_lut_chroma_ab < 2.0
+
+    # Remjet-off red halation >> Pro 400H
+    assert et_rep.halation is not None and pro_rep.halation is not None
+    halo_ratio = et_rep.halation.optical_halo_excess_rgb_30_100[0] / max(
+        pro_rep.halation.optical_halo_excess_rgb_30_100[0], 1e-9
+    )
+    assert halo_ratio >= 3.0
+    assert (
+        et_rep.halation.halo_density_lift_cmy_30_100[0]
+        - pro_rep.halation.halo_density_lift_cmy_30_100[0]
+        >= 0.015
+    )
+
+    # --wb daylight cools 3200K tungsten stock (B > G > R) while --wb as-shot stays neutral
+    gray = np.full((16, 16, 3), 0.18, dtype=np.float32)
+    res_asshot = eterna_pipe.develop(
+        gray, DevelopConfig(samples_per_pixel=8, grain_engine="campbell", wb_mode="as-shot")
+    )
+    res_day = eterna_pipe.develop(
+        gray, DevelopConfig(samples_per_pixel=8, grain_engine="campbell", wb_mode="daylight")
+    )
+    rgb_asshot = np.mean(res_asshot.srgb_encoded, axis=(0, 1))
+    rgb_day = np.mean(res_day.srgb_encoded, axis=(0, 1))
+    assert float(np.max(rgb_asshot) - np.min(rgb_asshot)) < 0.04
+    assert rgb_day[2] > rgb_day[1] > rgb_day[0]
+
+    # C-41 Darkroom Matrix passes on eterna_500t
+    dm = measure_darkroom_matrix("eterna_500t", fast=True, seed=12345)
+    dm_suite = BenchmarkSuiteReport(
+        generated_utc="2026-01-01T00:00:00Z",
+        seed=12345,
+        fast_mode=True,
+        stocks=(),
+        darkroom_matrix=(dm,),
+    )
+    dm_gates = evaluate_benchmark_gates(dm_suite)
+    assert dm_gates
+    assert all(g.status == "PASS" for g in dm_gates), [
+        (g.name, g.measured, g.target) for g in dm_gates if g.status != "PASS"
+    ]

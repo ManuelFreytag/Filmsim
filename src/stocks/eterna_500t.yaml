@@ -1,0 +1,189 @@
+name: "Fujicolor ETERNA 500T"
+code: "8573"
+datasheet_ref: "Fujifilm KB-501E (C-41 Cross-Process)"
+process: "C-41"
+iso: 500
+rms_granularity: 4
+description: >-
+  Tungsten-balanced (3200K) 35mm motion picture color negative emulsion
+  (Type 8573) shot remjet-off and cross-processed in C-41 chemistry. Features
+  Super Nano-structured Sigma grain (datasheet RMS 3.5), wide red/orange
+  remjet-off halation around bright speculars, velvety cinematic saturation,
+  natural warm-peachy skin tones, and subtle cool-teal shadow / warm-amber
+  highlight C-41 crossover anchored neutral at 18% mid-gray.
+
+taking_illuminant: "3200K"
+neutral_axis_mode: "midgray_anchored"
+
+# Spectral sensitivity curves (380-730 nm @ 10 nm, 36 bands)
+# Digitized directly from Fujifilm KB-501E (Type 8573/8673) Page 3 "Spectral sensitivity
+# curves" (3200K tungsten exposure, D = 0.40 above D_min, 3-layer B/G/R emulsion).
+spectral_sensitivity:
+  wavelengths_nm: [
+    380, 390, 400, 410, 420, 430, 440, 450, 460,
+    470, 480, 490, 500, 510, 520, 530, 540, 550,
+    560, 570, 580, 590, 600, 610, 620, 630, 640,
+    650, 660, 670, 680, 690, 700, 710, 720, 730
+  ]
+  blue:
+    log10_sensitivity: [
+      -0.200, 0.650, 1.450, 1.950, 2.020, 2.020, 2.010, 2.000, 2.070,
+      2.250, 2.180, 1.550, 0.850, 0.200, -0.450, -1.100, -1.750, -2.400,
+      -3.050, -3.700, -4.350, -5.000, -5.650, -6.300, -6.950, -7.600, -8.250,
+      -8.900, -9.550, -10.200, -10.850, -11.500, -12.150, -12.800, -13.450, -14.100
+    ]
+  green:
+    log10_sensitivity: [
+      -4.100, -3.550, -3.000, -2.450, -1.900, -1.350, -0.800, -0.250, 0.150,
+      0.380, 0.560, 0.750, 1.080, 1.280, 1.480, 1.650, 1.780, 1.850,
+      1.840, 1.760, 1.480, 0.850, 0.150, -0.550, -1.250, -1.950, -2.650,
+      -3.350, -4.050, -4.750, -5.450, -6.150, -6.850, -7.550, -8.250, -8.950
+    ]
+  red:
+    log10_sensitivity: [
+      -8.950, -8.400, -7.850, -7.300, -6.750, -6.200, -5.650, -5.100, -4.550,
+      -4.000, -3.450, -2.900, -2.350, -1.800, -1.250, -0.700, -0.150, 0.220,
+      0.400, 0.550, 0.780, 0.960, 1.080, 1.110, 1.120, 1.130, 1.130,
+      1.110, 0.880, 0.550, -0.100, -0.750, -1.400, -2.050, -2.700, -3.350
+    ]
+
+# Spectral dye absorption profiles (380-730 nm @ 10 nm, 36 bands)
+# Constrained directly to Fujifilm KB-501E Page 3 "Spectral density curves"
+# (Minimum Densities orange mask + Typical Densities for a Mid-scale Neutral Subject).
+spectral_dyes:
+  wavelengths_nm: [
+    380, 390, 400, 410, 420, 430, 440, 450, 460,
+    470, 480, 490, 500, 510, 520, 530, 540, 550,
+    560, 570, 580, 590, 600, 610, 620, 630, 640,
+    650, 660, 670, 680, 690, 700, 710, 720, 730
+  ]
+  d_min_spectrum: [
+    1.040, 0.960, 0.890, 0.840, 0.810, 0.800, 0.780, 0.760, 0.740,
+    0.720, 0.700, 0.680, 0.670, 0.680, 0.670, 0.630, 0.590, 0.560,
+    0.520, 0.470, 0.420, 0.370, 0.330, 0.300, 0.280, 0.270, 0.260,
+    0.240, 0.220, 0.200, 0.180, 0.160, 0.150, 0.140, 0.130, 0.130
+  ]
+  d_max_rgb:
+    red: 2.080
+    green: 2.500
+    blue: 2.640
+  yellow:
+    optical_density: [
+      0.220, 0.340, 0.490, 0.665, 0.825, 0.945, 0.998, 1.000, 0.940,
+      0.830, 0.690, 0.545, 0.405, 0.285, 0.195, 0.128, 0.082, 0.052,
+      0.034, 0.024, 0.019, 0.016, 0.015, 0.015, 0.015, 0.015, 0.015,
+      0.015, 0.015, 0.015, 0.015, 0.015, 0.015, 0.015, 0.015, 0.015
+    ]
+  magenta:
+    optical_density: [
+      0.085, 0.108, 0.135, 0.160, 0.178, 0.188, 0.192, 0.194, 0.206,
+      0.240, 0.308, 0.415, 0.555, 0.715, 0.865, 0.968, 1.000, 0.972,
+      0.880, 0.735, 0.568, 0.408, 0.272, 0.172, 0.102, 0.060, 0.036,
+      0.024, 0.018, 0.016, 0.015, 0.015, 0.015, 0.015, 0.015, 0.015
+    ]
+  cyan:
+    optical_density: [
+      0.118, 0.132, 0.145, 0.154, 0.158, 0.158, 0.155, 0.151, 0.148,
+      0.146, 0.147, 0.151, 0.158, 0.167, 0.178, 0.190, 0.204, 0.220,
+      0.240, 0.268, 0.308, 0.362, 0.432, 0.518, 0.618, 0.725, 0.830,
+      0.920, 0.978, 1.000, 0.992, 0.955, 0.892, 0.810, 0.715, 0.615
+    ]
+  colored_coupler_mask:
+    cyan_coupler:
+      peak_density: 0.24
+      optical_density: [
+        0.044, 0.065, 0.094, 0.132, 0.180, 0.240, 0.312, 0.395, 0.486,
+        0.583, 0.681, 0.775, 0.860, 0.930, 0.980, 1.000, 0.994, 0.922,
+        0.790, 0.628, 0.461, 0.314, 0.198, 0.116, 0.063, 0.032, 0.015,
+        0.006, 0.003, 0.001, 0.000, 0.000, 0.000, 0.000, 0.000, 0.000
+      ]
+    magenta_coupler:
+      peak_density: 0.24
+      optical_density: [
+        0.388, 0.513, 0.648, 0.778, 0.889, 0.967, 1.000, 0.984, 0.916,
+        0.805, 0.668, 0.524, 0.387, 0.270, 0.178, 0.111, 0.065, 0.036,
+        0.019, 0.009, 0.004, 0.002, 0.001, 0.000, 0.000, 0.000, 0.000,
+        0.000, 0.000, 0.000, 0.000, 0.000, 0.000, 0.000, 0.000, 0.000
+      ]
+
+# Intra-emulsion optical scattering (KB-501E MTF + remjet-off wide pressure-plate halation)
+# Stripping the carbon remjet layer allows intense red (and weaker green) specular light to
+# reflect off the camera pressure plate back through the triacetate base into the bottom layers.
+optics:
+  mtf_sigma_um:
+    blue: 2.35
+    green: 3.35
+    red: 4.80
+  halation:
+    radius_um: [290.0, 150.0, 55.0]
+    strength: [0.300, 0.065, 0.002]
+
+# C-41 cross-processed 2D developer reaction-diffusion & DIR inter-image coupling
+chemistry:
+  diffusion_steps: 36
+  developer_diffusion_um: 88.0
+  exhaustion_strength: 0.40
+  agitation_rate: 0.35
+  push_contrast_slope: 0.55
+  inter_image_matrix:
+    # [from_R, from_G, from_B] inhibiting target row [R, G, B]
+    # Velvety cinema DIR coupling: R->B > R->G keeps skin tones organic warm-peachy (non-pink)
+    # while restrained cross-coupling preserves moody, filmic saturation.
+    - [0.00, 0.34, 0.14]
+    - [0.08, 0.00, 0.18]
+    - [0.42, 0.24, 0.00]
+
+# Silver halide (AgBrI) Super Nano-structured Sigma-grain architecture (KB-501E RMS = 3.5)
+# Per-channel sublayers fitted to the C-41 cross-processed Type 8573 Status M H&D curves.
+crystals:
+  cell_size_um: 1.04
+  photon_threshold: 2
+  dye_cloud_sigma_multiplier: 1.80
+  midgray_density_target_rgb: [0.560, 0.595, 0.610]
+  sublayers_rgb:
+    red:
+      - { name: "slow",   weight: 0.4650, radius_factor: 0.9000, sensitivity_factor: 0.1150 }
+      - { name: "medium", weight: 0.3350, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
+      - { name: "fast",   weight: 0.2000, radius_factor: 1.1000, sensitivity_factor: 5.5000 }
+    green:
+      - { name: "slow",   weight: 0.4650, radius_factor: 0.9000, sensitivity_factor: 0.1150 }
+      - { name: "medium", weight: 0.3300, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
+      - { name: "fast",   weight: 0.2050, radius_factor: 1.1000, sensitivity_factor: 7.4000 }
+    blue:
+      - { name: "slow",   weight: 0.4650, radius_factor: 0.9000, sensitivity_factor: 0.1100 }
+      - { name: "medium", weight: 0.3250, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
+      - { name: "fast",   weight: 0.2100, radius_factor: 1.1000, sensitivity_factor: 9.2000 }
+  layers:
+    red:   { crystals_per_cell: 23, mean_radius_um: 0.175, lognormal_sigma: 0.18 }
+    green: { crystals_per_cell: 26, mean_radius_um: 0.165, lognormal_sigma: 0.18 }
+    blue:  { crystals_per_cell: 22, mean_radius_um: 0.185, lognormal_sigma: 0.18 }
+
+# Viewing table (raw orange negative under D55) & calibrated Frontier/Noritsu C-41 scanner
+viewing:
+  illuminant: "D55"
+  viewing_flare: 0.0020
+
+scanner:
+  gamma_expansion: 2.10
+  highlight_shoulder_od: 0.03
+  shadow_toe_dmax: 3.15
+
+# Characteristic curves (Status M) derived from Fujifilm KB-501E Page 3 ECN-2 curves
+# (-6..+6 camera stops around ISO 500 midgray_log10_h = -1.584, ~0.32 EV faster than Pro 400H)
+# with transparently modeled C-41 (CD-4 @ 38 C) cross-processing kinetics:
+#   - ECN-2 baseline (KB-501E): D_min = (0.26, 0.56, 0.67), 0-stop = (0.76, 1.18, 1.28),
+#     straight-line gamma ~ (0.45, 0.55, 0.55).
+#   - C-41 cross-process shift: ~1.22x steeper average gradient (~0.62-0.66) plus gentle
+#     per-channel slope divergence anchored neutral at 18% mid-gray (Red slightly steeper,
+#     Blue slightly softer) producing authentic cool-teal shadows and warm-amber highlights.
+characteristic_curves:
+  densitometry: "status_m"
+  source: "Fujifilm KB-501E Type 8573 (ECN-2 baseline -> C-41 CD-4 cross-process, Status M)"
+  midgray_log10_h: -1.584
+  log10_h: [
+    -3.40, -3.20, -3.00, -2.80, -2.60, -2.40, -2.20, -2.00, -1.80, -1.60, -1.40,
+    -1.20, -1.00, -0.80, -0.60, -0.40, -0.20,  0.00,  0.20,  0.40,  0.60
+  ]
+  red:   [0.260, 0.262, 0.270, 0.285, 0.315, 0.365, 0.440, 0.540, 0.665, 0.805, 0.955, 1.105, 1.250, 1.390, 1.525, 1.655, 1.775, 1.885, 1.980, 2.045, 2.080]
+  green: [0.585, 0.590, 0.602, 0.628, 0.672, 0.735, 0.818, 0.922, 1.045, 1.180, 1.320, 1.460, 1.600, 1.735, 1.865, 1.990, 2.110, 2.220, 2.320, 2.410, 2.485]
+  blue:  [0.755, 0.764, 0.784, 0.818, 0.870, 0.940, 1.030, 1.135, 1.255, 1.385, 1.520, 1.655, 1.785, 1.915, 2.040, 2.160, 2.275, 2.380, 2.475, 2.560, 2.630]

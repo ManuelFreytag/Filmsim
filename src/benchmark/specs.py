@@ -505,6 +505,8 @@ class CrossStockSeparationAudit:
     delta_d_max_visual: float
     delta_rms_granularity: float
     delta_exposure_latitude_stops: float = 0.0
+    ratio_optical_halo_red_30_100: float = 1.0
+    delta_halo_density_lift_c_30_100: float = 0.0
 
 
 @dataclass(frozen=True)

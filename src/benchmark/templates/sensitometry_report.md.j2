@@ -16,11 +16,11 @@
 
 ### Cross-Stock Character Separation
 
-| Comparison vs. Reference | dChroma Ratio | Sector dCR (skin / foliage / sky / warm) | dPeak Gamma | dD_max (V) | dLat (EV) | dISO RMS |
-| :--- | ---: | :--- | ---: | ---: | ---: | ---: |
+| Comparison vs. Reference | dChroma Ratio | Sector dCR (skin / foliage / sky / warm) | dPeak Gamma | dD_max (V) | dLat (EV) | dISO RMS | Halo R |
+| :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: |
 {% for cs in suite.cross_stock_separation %}
 {% set sec = cs.sector_chroma_deltas %}
-| `{{ cs.comparison_stock }}` vs. `{{ cs.reference_stock }}` | **{{ "%+.3f"|format(cs.delta_mean_chroma_ratio) }}** | `{{ "%+.3f"|format(sec.get('skin_tones', 0.0)) }} / {{ "%+.3f"|format(sec.get('foliage', 0.0)) }} / {{ "%+.3f"|format(sec.get('blue_sky', 0.0)) }} / {{ "%+.3f"|format(sec.get('warm_reds_oranges', 0.0)) }}` | {{ "%+.2f"|format(cs.delta_peak_gamma) }} | {{ "%+.2f"|format(cs.delta_d_max_visual) }} | {{ "%+.2f"|format(cs.delta_exposure_latitude_stops) }} | {{ "%+.2f"|format(cs.delta_rms_granularity) }} |
+| `{{ cs.comparison_stock }}` vs. `{{ cs.reference_stock }}` | **{{ "%+.3f"|format(cs.delta_mean_chroma_ratio) }}** | `{{ "%+.3f"|format(sec.get('skin_tones', 0.0)) }} / {{ "%+.3f"|format(sec.get('foliage', 0.0)) }} / {{ "%+.3f"|format(sec.get('blue_sky', 0.0)) }} / {{ "%+.3f"|format(sec.get('warm_reds_oranges', 0.0)) }}` | {{ "%+.2f"|format(cs.delta_peak_gamma) }} | {{ "%+.2f"|format(cs.delta_d_max_visual) }} | {{ "%+.2f"|format(cs.delta_exposure_latitude_stops) }} | {{ "%+.2f"|format(cs.delta_rms_granularity) }} | {{ "%.1f"|format(cs.ratio_optical_halo_red_30_100) }}x |
 {% endfor %}
 {% endif %}
 {% if gates %}
