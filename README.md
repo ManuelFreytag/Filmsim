@@ -29,7 +29,7 @@ Each frame goes through the same physical journey as real analog film (E-6 rever
 
 ## Included Film Stocks
 
-Currently includes three datasheet-calibrated **E-6 Color Reversal (slide)** emulsions and one **C-41 Color Negative** emulsion for direct comparison against **Fujifilm X-S20** in-camera Film Simulations:
+Currently includes three datasheet-calibrated **E-6 Color Reversal (slide)** emulsions and two **C-41 Color Negative** emulsions for direct comparison against **Fujifilm X-S20** in-camera Film Simulations:
 
 ### `provia_100f` — Fujichrome Provia 100F (`RDP III`, ISO 100, RMS 8, $D_{\max} = 3.35$)
 Best all-rounder for everyday photography, travel, street scenes, architecture, and portraits where accurate, believable color matters. Its balanced neutral-to-crisp palette keeps skin tones natural and highlights clean, while still delivering classic slide-film depth, ultra-fine grain, and rich blacks. It handles bright daylight, overcast skies, and mixed contrast more forgivingly than Velvia, giving you noticeably more breathing room in highlights and shadows. Reach for Provia when you want a refined, true-to-life look that elevates a scene without overpowering it.
@@ -38,10 +38,13 @@ Best all-rounder for everyday photography, travel, street scenes, architecture, 
 Built for dramatic landscapes, nature, autumn foliage, sunrises, sunsets, and bold color studies—generally avoid it for portraits, as its strong red/magenta response can make skin tones overly warm. Expect jewel-like color separation with deep cobalt skies, lush emerald greens, glowing golden reds, crisp edge pop, and velvety, ink-deep shadows. It shines brightest in soft, directional light—golden hour, blue hour, or overcast forest light—where its steep contrast turns subtle scenes vivid without blowing out highlights. Because Velvia has tight slide-film exposure latitude, harsh midday sun can crush shadows or clip bright clouds, so fine-tuning `--ev` in ±0.3 stop increments makes a big difference.
 
 ### `velvia_100` — Fujichrome Velvia 100 (`RVP 100`, ISO 100, RMS 8, $D_{\max} = 3.63$)
-Combines Velvia's ultra-high saturation and steep slide contrast with a full stop of extra speed (ISO 100) and Provia 100F-class micro-fine grain (RMS 8). Built around Fujifilm's newer X/V/S dye couplers and Color-Extension Layer (`AF3-202E`), it delivers deep, clean reds, vivid skies and foliage with slightly cooler, cleaner color separation than Velvia 50, and pronounced Mackie-line edge bite. Great for landscapes, travel, and graphic scenes where you want bold slide punch without Velvia 50's warmer yellow-green bias or coarser grain.
+Brings Velvia's bold saturation and punchy slide contrast with a full stop of extra speed (ISO 100) and Provia-class fine grain. Compared to Velvia 50, it leans slightly cooler and cleaner, delivering deep pure reds, crisp blue skies, lively foliage, and tight edge definition without Velvia 50's warmer yellow-green cast. It really shines for vibrant travel scenes, coastal cliffs, colorful urban architecture, and sunlit flowers or markets where you want striking color pop and enough speed to handhold comfortably in shifting light.
 
 ### `pro_400h` — Fujicolor Pro 400H (`PRO 400H`, C-41, ISO 400, RMS 4)
-Daylight-balanced professional C-41 color negative film featuring Fujifilm's 4th cyan-sensitive DIR layer, monodisperse Fine-Sigma tabular grain (ISO 10508 RMS 4), colored-coupler orange mask, wide overexposure latitude, open shadows, and soft pastel portrait contrast. Overexpose by `+1` to `+2 EV` and pull back with `--scan-ev -1` / `--scan-ev -2` for classic airy high-key skin tones and silky highlight roll-off.
+Your go-to for soft, airy, effortless color with ultra-fine grain, gentle contrast, open shadows, and forgiving highlights that refuse to clip harshly. It renders skin tones cleanly with a flattering neutral-peach warmth, shifts greens toward calm mint-emerald, and turns bright tones luminous and pastel. It truly shines for **outdoor portraits, weddings, and family/lifestyle moments**—especially in bright midday sun or backlit shade where slide film struggles—as well as **coastal scenes, pale pastel architecture, and overcast spring foliage**. For the signature luminous, high-key look, overexpose by `+1` to `+2 EV` and pull the brightness back with `--scan-ev -1` or `--scan-ev -2`.
+
+### `eterna_500t` — Fujicolor ETERNA 500T (`8573`, C-41 Cross-Process, ISO 500, RMS 4)
+A cinematic, movie-still look with fine grain, velvety muted saturation, flattering warm-peachy skin tones, and subtle cool-teal shadows paired with warm-amber highlights. Because it models motion-picture film shot without its anti-halation backing, bare lightbulbs, neon signs, car taillights, and bright window reflections bloom with a signature red-orange glow. It really shines on **neon-lit night streets, rain-slicked cityscapes, diners, and late-night transit**—use `--wb daylight` for moody cool-blue ambience and glowing warm streetlamps—as well as **intimate cafés, warm tungsten interiors, and overcast blue-hour portraits**, where `--wb as-shot` (optionally `--ev +1.0 --scan-ev -1.0`) gives you balanced, filmic tones straight out of the scan.
 
 ## Install & Upgrade
 
@@ -149,13 +152,17 @@ uv run filmsim develop samples/portrait.RAF --stock pro_400h --ev +2.0 --scan-ev
 
 # 10. Fast O(1) Campbell grain engine for rapid previews (~2.5s on 26 MP vs. ~25s exact)
 uv run filmsim develop samples/DSCF0001.RAF --stock pro_400h --grain-engine campbell
+
+# 11. Cinematic remjet-off ETERNA 500T (balanced with --wb as-shot, or raw 3200K tungsten with --wb daylight)
+uv run filmsim develop samples/night_street.RAF --stock eterna_500t --wb daylight
+uv run filmsim develop samples/portrait.RAF --stock eterna_500t --wb as-shot --ev +1.0 --scan-ev -1.0
 ```
 
 ### `filmsim develop` Options
 
 | Flag | Default | What it does for your photo |
 | :--- | :--- | :--- |
-| `--stock` | `provia_100f` | Stock to develop (`provia_100f`, `velvia_50`, `velvia_100`, `pro_400h`, comma-separated list, or `all`). |
+| `--stock` | `provia_100f` | Stock to develop (`provia_100f`, `velvia_50`, `velvia_100`, `pro_400h`, `eterna_500t`, comma-separated list, or `all`). |
 | `--format` | `35mm` | Physical film gate size (`apsc`, `35mm`, `645`). Larger formats shrink crystal/grain size relative to the frame and increase perceived micro-detail. |
 | `--ev` | `0.0` | Exposure compensation in stops (e.g., `-0.3`, `+0.5`, `+2.0`). Essential on slide film to protect highlights or on C-41 to overexpose for open shadows. |
 | `--scan-ev` | `0.0` | C-41 virtual scanner printer-light density offset in stops (`-4.0` to `+4.0`). Pair `--ev +2.0 --scan-ev -2.0` to shift the negative up its H&D curve while restoring midtone brightness. Also supported on `filmsim benchmark` and `filmsim test-target`. |
