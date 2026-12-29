@@ -162,7 +162,7 @@ viewing:
   viewing_flare: 0.0020
 
 scanner:
-  gamma_expansion: 2.00
+  gamma_expansion: 2.40
   highlight_shoulder_od: 0.03
   shadow_toe_dmax: 3.15
 

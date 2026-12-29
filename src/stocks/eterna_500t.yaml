@@ -64,9 +64,9 @@ spectral_dyes:
     0.240, 0.220, 0.200, 0.180, 0.160, 0.150, 0.140, 0.130, 0.130
   ]
   d_max_rgb:
-    red: 2.080
-    green: 2.500
-    blue: 2.640
+    red: 2.015
+    green: 2.374
+    blue: 2.539
   yellow:
     optical_density: [
       0.220, 0.340, 0.490, 0.665, 0.825, 0.945, 0.998, 1.000, 0.940,
@@ -111,12 +111,12 @@ spectral_dyes:
 # reflect off the camera pressure plate back through the triacetate base into the bottom layers.
 optics:
   mtf_sigma_um:
-    blue: 2.35
-    green: 3.35
-    red: 4.80
+    blue: 2.65
+    green: 3.80
+    red: 5.40
   halation:
-    radius_um: [290.0, 150.0, 55.0]
-    strength: [0.300, 0.065, 0.002]
+    radius_um: [70.0, 40.0, 28.0]
+    strength: [0.180, 0.012, 0.001]
 
 # C-41 cross-processed 2D developer reaction-diffusion & DIR inter-image coupling
 chemistry:
@@ -127,11 +127,11 @@ chemistry:
   push_contrast_slope: 0.55
   inter_image_matrix:
     # [from_R, from_G, from_B] inhibiting target row [R, G, B]
-    # Velvety cinema DIR coupling: R->B > R->G keeps skin tones organic warm-peachy (non-pink)
-    # while restrained cross-coupling preserves moody, filmic saturation.
-    - [0.00, 0.34, 0.14]
-    - [0.08, 0.00, 0.18]
-    - [0.42, 0.24, 0.00]
+    # Gentle cinema DIR coupling: preserves warm amber/violet separation at night
+    # and warm-peachy skin tones while keeping CC24 chroma velvety below Provia 100F.
+    - [0.00, 0.08, 0.04]
+    - [0.02, 0.00, 0.04]
+    - [0.10, 0.06, 0.00]
 
 # Silver halide (AgBrI) Super Nano-structured Sigma-grain architecture (KB-501E RMS = 3.5)
 # Per-channel sublayers fitted to the C-41 cross-processed Type 8573 Status M H&D curves.
@@ -139,20 +139,20 @@ crystals:
   cell_size_um: 1.04
   photon_threshold: 2
   dye_cloud_sigma_multiplier: 1.80
-  midgray_density_target_rgb: [0.560, 0.595, 0.610]
+  midgray_density_target_rgb: [0.5618, 0.6067, 0.6481]
   sublayers_rgb:
     red:
-      - { name: "slow",   weight: 0.4650, radius_factor: 0.9000, sensitivity_factor: 0.1150 }
-      - { name: "medium", weight: 0.3350, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
-      - { name: "fast",   weight: 0.2000, radius_factor: 1.1000, sensitivity_factor: 5.5000 }
+      - { name: "slow",   weight: 0.4714, radius_factor: 0.9000, sensitivity_factor: 0.1573 }
+      - { name: "medium", weight: 0.3628, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
+      - { name: "fast",   weight: 0.1658, radius_factor: 1.1000, sensitivity_factor: 5.0366 }
     green:
-      - { name: "slow",   weight: 0.4650, radius_factor: 0.9000, sensitivity_factor: 0.1150 }
-      - { name: "medium", weight: 0.3300, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
-      - { name: "fast",   weight: 0.2050, radius_factor: 1.1000, sensitivity_factor: 7.4000 }
+      - { name: "slow",   weight: 0.4854, radius_factor: 0.9000, sensitivity_factor: 0.1415 }
+      - { name: "medium", weight: 0.3705, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
+      - { name: "fast",   weight: 0.1441, radius_factor: 1.1000, sensitivity_factor: 6.1744 }
     blue:
-      - { name: "slow",   weight: 0.4650, radius_factor: 0.9000, sensitivity_factor: 0.1100 }
-      - { name: "medium", weight: 0.3250, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
-      - { name: "fast",   weight: 0.2100, radius_factor: 1.1000, sensitivity_factor: 9.2000 }
+      - { name: "slow",   weight: 0.4594, radius_factor: 0.9000, sensitivity_factor: 0.1340 }
+      - { name: "medium", weight: 0.3913, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
+      - { name: "fast",   weight: 0.1493, radius_factor: 1.1000, sensitivity_factor: 8.2907 }
   layers:
     red:   { crystals_per_cell: 23, mean_radius_um: 0.175, lognormal_sigma: 0.18 }
     green: { crystals_per_cell: 26, mean_radius_um: 0.165, lognormal_sigma: 0.18 }
@@ -164,7 +164,7 @@ viewing:
   viewing_flare: 0.0020
 
 scanner:
-  gamma_expansion: 2.10
+  gamma_expansion: 2.02
   highlight_shoulder_od: 0.03
   shadow_toe_dmax: 3.15
 
