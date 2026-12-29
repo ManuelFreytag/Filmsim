@@ -385,8 +385,9 @@ def apply_c41_scanner_transfer(
     - At `x = 0` (`D_bal = D_mid - delta_scan`): `D_pos = -log10(0.18)` (`T = 0.18`), slope `-1`,
       second derivative `0` (`C^2` continuous).
     - Highlights (`x >= 0`) roll off smoothly toward `highlight_shoulder_od`.
-    - Shadows (`x < 0`) steepen via a cubic-shaping term `g(u) = u + k_s * u^3` anchored so clear
-      film base at `scan_ev = 0` sits at 93% of the shadow span and asymptotes smoothly toward
+    - Shadows (`x < 0`) follow linear print gradation across open shadows (`-1` to `-3 EV`) and
+      pin clear film base via a 9th-order term `g(u) = u + k_s * u^9` anchored so clear film base
+      at `scan_ev = 0` sits at 93% of the shadow span and asymptotes smoothly toward
       `shadow_toe_dmax` with strictly positive transmittance (zero hard black clipping).
     """
     gamma_exp = float(calibration.gamma_expansion)
@@ -397,14 +398,17 @@ def apply_c41_scanner_transfer(
     span_lo = float(lo_od - _D_MID_POS)
 
     u_base = max(gamma_exp * mid_bal, 0.25)
-    k_shadow = max((_ATANH_SHADOW_BASE_FRACTION * span_lo - u_base) / (u_base**3), 0.0)
+    k_shadow = max((_ATANH_SHADOW_BASE_FRACTION * span_lo - u_base) / (u_base**9), 0.0)
 
     ev_shift = float(scan_ev) * _LOG10_2 * calibration.gamma_neg_midgray
     x = gamma_exp * ((d_bal_mx - mid_bal) + ev_shift)
 
     d_pos_hi = hi_od + span_hi * (1.0 - mx.tanh(x / span_hi))
     u_shadow = mx.maximum(-x, 0.0)
-    g_shadow = u_shadow + k_shadow * (u_shadow * u_shadow * u_shadow)
+    u_sq = u_shadow * u_shadow
+    u_quad = u_sq * u_sq
+    u_pow9 = u_quad * u_quad * u_shadow
+    g_shadow = u_shadow + k_shadow * u_pow9
     d_pos_lo = _D_MID_POS + span_lo * mx.tanh(g_shadow / span_lo)
 
     d_pos = mx.where(x >= 0.0, d_pos_hi, d_pos_lo)

@@ -288,3 +288,18 @@ def test_fused_readout_matches_unfused_and_64cube_transfer() -> None:
         )
     )[0]
     assert np.allclose(direct_mid, 0.18, atol=1e-3)
+
+
+def test_c41_open_shadow_toe_brighter_than_slide_at_minus_2_and_3_ev() -> None:
+    """Pro 400H 7th-order shadow toe keeps -2/-3 EV shadows more open than Provia 100F."""
+    pro_pipe = FilmPipeline.from_stock("pro_400h")
+    provia_pipe = FilmPipeline.from_stock("provia_100f")
+    cfg = DevelopConfig(samples_per_pixel=8, grain_engine="campbell", scan_ev=0.0)
+
+    for ev in (-2.0, -3.0):
+        patch = np.full((16, 16, 3), 0.18 * (2.0**ev), dtype=np.float32)
+        pro_luma = float(np.mean(pro_pipe.develop(patch, cfg).srgb_encoded))
+        provia_luma = float(np.mean(provia_pipe.develop(patch, cfg).srgb_encoded))
+        assert pro_luma > provia_luma, (
+            f"Expected pro_400h ({pro_luma:.4f}) > provia_100f ({provia_luma:.4f}) at {ev:+.0f} EV"
+        )
