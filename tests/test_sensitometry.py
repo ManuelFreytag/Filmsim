@@ -1625,3 +1625,110 @@ def test_pro_400h_sensitometry_granularity_mtf_dir_and_latitude() -> None:
     assert all(g.status == "PASS" for g in dm_gates), [
         (g.name, g.measured, g.target) for g in dm_gates if g.status != "PASS"
     ]
+
+
+def test_c41_sublayer_fitter_roundtrips_orange_mask_and_dmax() -> None:
+    """Fitter recalibrates C-41 dye weights per trial d_max without mis-scaling orange mask."""
+    from src.physics.crystals import predict_analytic_hd_cmy
+    from src.physics.readout import build_readout_tables
+
+    stock = load_stock("pro_400h")
+    assert stock.characteristic_curves is not None
+    perturbed = replace(
+        stock,
+        d_max_rgb=(
+            stock.d_max_rgb[0] + 0.30,
+            stock.d_max_rgb[1] + 0.30,
+            stock.d_max_rgb[2] + 0.30,
+        ),
+    )
+    perturbed_tables = build_readout_tables(perturbed, lut_size=16, readout_mode="scanner")
+    fit = fit_stock_sublayers_to_datasheet(perturbed, perturbed_tables, maxiter=250)
+    assert fit.d_max_rgb is not None and fit.sublayers_rgb is not None
+
+    reloaded = replace(
+        perturbed,
+        d_max_rgb=fit.d_max_rgb,
+        crystals=replace(perturbed.crystals, sublayers_rgb=fit.sublayers_rgb),
+    )
+    reloaded_tables = build_readout_tables(reloaded, lut_size=16, readout_mode="scanner")
+    reloaded_dens = build_spectral_densitometer(reloaded, reloaded_tables)
+
+    cc = reloaded.characteristic_curves
+    assert cc is not None
+    log10_h = np.asarray(cc.log10_h, dtype=np.float64)
+    density_ds = np.column_stack([np.asarray(v, dtype=np.float64) for v in cc.density_rgb])
+    dmax_ref = np.max(density_ds, axis=0)
+    dmin_ref = np.min(density_ds, axis=0)
+    active = (density_ds >= dmin_ref[None, :] + 0.10) & (density_ds <= dmax_ref[None, :] - 0.10)
+    exposures = 0.18 * np.power(10.0, log10_h - float(cc.midgray_log10_h))
+    cmy_net = predict_analytic_hd_cmy(
+        exposures,
+        stock=reloaded,
+        sublayers_rgb=reloaded.crystals.sublayers_rgb,
+        net_dmax_rgb=reloaded.net_dmax_rgb,
+    )
+    d_reloaded = reloaded_dens.status_density(cmy_net, status=cc.densitometry)
+    rms_reloaded = tuple(
+        float(np.sqrt(np.mean((d_reloaded[active[:, c], c] - density_ds[active[:, c], c]) ** 2)))
+        for c in range(3)
+    )
+    for ch in range(3):
+        assert abs(rms_reloaded[ch] - fit.rms_od_rgb[ch]) < 0.005
+
+
+def test_c41_lightbox_gates_planckian_kelvin_4layer_cpu_lut_and_midgray_balance() -> None:
+    """Verify AF-03b/c/d/e: C-41 lightbox gate, 3200K ref, 4-layer CPU LUT, and midgray balance."""
+    from src.benchmark import benchmark_stocks
+    from src.benchmark.colorimetry import _taking_illuminant_kelvin
+    from src.physics.spectral import apply_actinic_spectral_lut
+    from tests.helpers import evaluate_actinic_lut_cpu
+
+    # AF-03c: taking illuminant Kelvin resolution
+    assert _taking_illuminant_kelvin("3200K") == 3200.0
+    assert _taking_illuminant_kelvin("D55") == 5500.0
+    assert _taking_illuminant_kelvin("D65") == 6500.0
+
+    # AF-03d: 4-layer CPU LUT matches GPU on pro_400h
+    pro400_pipe = FilmPipeline.from_stock("pro_400h")
+    probes = np.array(
+        [[[0.18, 0.18, 0.18], [0.05, 0.35, 0.45], [0.60, 0.12, 0.08]]],
+        dtype=np.float32,
+    )
+    act_cpu = evaluate_actinic_lut_cpu(probes, pro400_pipe.spectral_tables)
+    act_gpu = np.asarray(
+        apply_actinic_spectral_lut(probes, pro400_pipe.spectral_tables), dtype=np.float32
+    )
+    assert act_cpu.shape == (1, 3, 4)
+    np.testing.assert_allclose(act_cpu, act_gpu, atol=1e-4)
+
+    # AF-03b: C-41 --readout lightbox benchmark passes all gates
+    lb_suite = benchmark_stocks(["pro_400h"], fast=True, seed=12345, readout_mode="lightbox")
+    assert all(g.status != "FAIL" for g in lb_suite.gates), [
+        (g.name, g.measured, g.target) for g in lb_suite.gates if g.status == "FAIL"
+    ]
+
+    # AF-03e: Active Channel Balance honors neutral_axis_mode == "midgray_anchored"
+    base_report = lb_suite.stocks[0]
+    diverging_hd = replace(
+        base_report.hd,
+        max_channel_mismatch_od=0.65,
+        d_min_cmy=(0.20, 0.55, 0.85),
+        midgray_density_cmy=(0.71, 1.06, 1.36),
+    )
+    cross_report = replace(
+        base_report,
+        hd=diverging_hd,
+        neutral_axis_mode="midgray_anchored",
+    )
+    cross_suite = BenchmarkSuiteReport(
+        generated_utc="2026-01-01T00:00:00Z",
+        seed=12345,
+        fast_mode=True,
+        stocks=(cross_report,),
+        readout_mode="lightbox",
+    )
+    cross_gates = evaluate_benchmark_gates(cross_suite)
+    balance_gate = next(g for g in cross_gates if g.name == "Active Channel Balance")
+    assert balance_gate.status == "PASS"
+    assert "mid-gray" in balance_gate.measured

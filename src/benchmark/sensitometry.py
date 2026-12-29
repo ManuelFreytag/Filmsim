@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import mlx.core as mx
 import numpy as np
@@ -27,9 +27,11 @@ from src.physics.crystals import (
 )
 from src.physics.readout import (
     ReadoutTables,
+    SpectralDensitometer,
     build_spectral_densitometer,
 )
-from src.physics.spectral import SpectralTables, apply_actinic_spectral_lut
+from src.physics.readout.densitometry import _calibrate_c41_dye_weights, build_dye_curve
+from src.physics.spectral import WAVELENGTHS_NM, SpectralTables, apply_actinic_spectral_lut
 from src.utils.stocks import FILM_FORMATS_MM, CharacteristicCurvesSpec, CrystalSublayer, FilmStock
 
 # Reference 18% middle-gray linear scene exposure anchored to log10_h = 0.0 (0 EV)
@@ -887,6 +889,8 @@ def fit_stock_sublayers_to_datasheet(
 
     use_per_channel = stock.is_negative if per_channel is None else bool(per_channel)
     densitometer = build_spectral_densitometer(stock, readout_tables)
+    dyes_cmy = np.stack([build_dye_curve(dye, WAVELENGTHS_NM) for dye in stock.dyes_cmy], axis=0)
+    mask_consumption = densitometer.weighted_dyes - densitometer.effective_dye_deltas
     log10_h_ds = np.asarray(char_curves.log10_h, dtype=np.float64)
     density_ds = np.column_stack(
         [np.asarray(ch_vals, dtype=np.float64) for ch_vals in char_curves.density_rgb]
@@ -901,6 +905,41 @@ def fit_stock_sublayers_to_datasheet(
         active_mask = (density_ds >= 0.30) & (density_ds <= 3.00)
     dmax_floor = 0.6 if stock.is_negative else 1.8
 
+    def _trial_densitometer(
+        cand_net_dmax_rgb: tuple[float, float, float],
+    ) -> SpectralDensitometer | None:
+        """Build a trial densitometer calibrated to `cand_net_dmax_rgb` without scaling mask."""
+        if stock.is_negative:
+            cand_d_max_rgb = (
+                cand_net_dmax_rgb[0] + stock.d_min_rgb[0],
+                cand_net_dmax_rgb[1] + stock.d_min_rgb[1],
+                cand_net_dmax_rgb[2] + stock.d_min_rgb[2],
+            )
+            try:
+                weights = _calibrate_c41_dye_weights(
+                    dyes_cmy,
+                    d_min_spectrum=densitometer.d_min_spectrum,
+                    mask_consumption_cmy=mask_consumption,
+                    d_max_rgb=cand_d_max_rgb,
+                )
+            except ValueError:
+                return None
+            trial_weighted = weights[:, None] * dyes_cmy
+            trial_deltas = trial_weighted - mask_consumption
+        else:
+            scales = np.array(
+                [cand_net_dmax_rgb[c] / densitometer.net_dmax_rgb[c] for c in range(3)],
+                dtype=np.float64,
+            )
+            trial_weighted = scales[:, None] * densitometer.weighted_dyes
+            trial_deltas = trial_weighted
+        return replace(
+            densitometer,
+            net_dmax_rgb=cand_net_dmax_rgb,
+            weighted_dyes=trial_weighted,
+            effective_dye_deltas=trial_deltas,
+        )
+
     def _summarize_errors(
         d_pred: np.ndarray,
     ) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
@@ -913,7 +952,6 @@ def fit_stock_sublayers_to_datasheet(
         return (rms_vals[0], rms_vals[1], rms_vals[2]), (max_vals[0], max_vals[1], max_vals[2])
 
     if use_per_channel:
-        d_min_rgb = stock.d_min_rgb
         best_subs_list: list[tuple[CrystalSublayer, ...]] = []
         best_net_dmax_list: list[float] = []
         fixed_midgray_lh = float(char_curves.midgray_log10_h)
@@ -948,13 +986,17 @@ def fit_stock_sublayers_to_datasheet(
                 subs_3[channel_idx] = subs_c
                 dmax_3 = list(stock.net_dmax_rgb)
                 dmax_3[channel_idx] = cand_net
+                cand_net_tuple = (dmax_3[0], dmax_3[1], dmax_3[2])
+                trial_dens = _trial_densitometer(cand_net_tuple)
+                if trial_dens is None:
+                    return 1e6
                 cmy_net = predict_analytic_hd_cmy(
                     exposures,
                     stock=stock,
                     sublayers_rgb=(subs_3[0], subs_3[1], subs_3[2]),
-                    net_dmax_rgb=(dmax_3[0], dmax_3[1], dmax_3[2]),
+                    net_dmax_rgb=cand_net_tuple,
                 )
-                d_pred = densitometer.status_density(cmy_net, status=char_curves.densitometry)
+                d_pred = trial_dens.status_density(cmy_net, status=char_curves.densitometry)
                 mask_c = active_mask[:, channel_idx]
                 return float(
                     np.mean((d_pred[mask_c, channel_idx] - density_ds[mask_c, channel_idx]) ** 2)
@@ -977,15 +1019,19 @@ def fit_stock_sublayers_to_datasheet(
 
         subs_rgb = (best_subs_list[0], best_subs_list[1], best_subs_list[2])
         net_dmax_rgb = (best_net_dmax_list[0], best_net_dmax_list[1], best_net_dmax_list[2])
+        final_dens = _trial_densitometer(net_dmax_rgb) or densitometer
         cmy_net_final = predict_analytic_hd_cmy(
             exposures, stock=stock, sublayers_rgb=subs_rgb, net_dmax_rgb=net_dmax_rgb
         )
-        d_pred = densitometer.status_density(cmy_net_final, status=char_curves.densitometry)
+        d_pred = final_dens.status_density(cmy_net_final, status=char_curves.densitometry)
         rms_rgb, max_rgb = _summarize_errors(d_pred)
+        d_max_status = final_dens.status_density(
+            np.array([net_dmax_rgb], dtype=np.float64), status=char_curves.densitometry
+        )[0]
         d_max_rgb_out = (
-            float(net_dmax_rgb[0] + d_min_rgb[0]),
-            float(net_dmax_rgb[1] + d_min_rgb[1]),
-            float(net_dmax_rgb[2] + d_min_rgb[2]),
+            float(d_max_status[0]),
+            float(d_max_status[1]),
+            float(d_max_status[2]),
         )
         return CrystalSublayerFitResult(
             sublayers=subs_rgb[1],
@@ -1025,7 +1071,10 @@ def fit_stock_sublayers_to_datasheet(
         return unpacked[0], midgray_lh, unpacked[1]
 
     def _predict_shared(
-        subs: tuple[CrystalSublayer, ...], midgray_lh: float, cand_net_dmax: float
+        subs: tuple[CrystalSublayer, ...],
+        midgray_lh: float,
+        cand_net_dmax: float,
+        trial_dens: SpectralDensitometer,
     ) -> np.ndarray:
         exposures = MIDGRAY_EXPOSURE * np.power(10.0, log10_h_ds - midgray_lh)
         cmy_net = predict_analytic_hd_cmy(
@@ -1034,16 +1083,19 @@ def fit_stock_sublayers_to_datasheet(
             sublayers_rgb=(subs, subs, subs),
             net_dmax_rgb=(cand_net_dmax, cand_net_dmax, cand_net_dmax),
         )
-        return densitometer.status_density(cmy_net, status=char_curves.densitometry)
+        return trial_dens.status_density(cmy_net, status=char_curves.densitometry)
 
     def _objective(params: np.ndarray) -> float:
         unpacked = _unpack_shared(params)
         if unpacked is None:
             return 1e6
         cand_subs, midgray_lh, cand_net_dmax = unpacked
-        d_pred = _predict_shared(cand_subs, midgray_lh, cand_net_dmax)
+        trial_dens = _trial_densitometer((cand_net_dmax, cand_net_dmax, cand_net_dmax))
+        if trial_dens is None:
+            return 1e6
+        d_pred = _predict_shared(cand_subs, midgray_lh, cand_net_dmax, trial_dens)
         curve_mse = float(np.mean((d_pred[active_mask] - density_ds[active_mask]) ** 2))
-        dmax_pred = densitometer.status_density(
+        dmax_pred = trial_dens.status_density(
             np.full((1, 3), cand_net_dmax, dtype=np.float64), status=char_curves.densitometry
         )[0]
         dmax_mse = float(np.mean((dmax_pred - dmax_ref) ** 2))
@@ -1058,7 +1110,10 @@ def fit_stock_sublayers_to_datasheet(
     unpacked = _unpack_shared(res.x) or _unpack_shared(x0)
     assert unpacked is not None
     best_subs, best_midgray_lh, best_net_dmax = unpacked
-    d_pred = _predict_shared(best_subs, best_midgray_lh, best_net_dmax)
+    final_shared_dens = (
+        _trial_densitometer((best_net_dmax, best_net_dmax, best_net_dmax)) or densitometer
+    )
+    d_pred = _predict_shared(best_subs, best_midgray_lh, best_net_dmax, final_shared_dens)
     rms_rgb, max_rgb = _summarize_errors(d_pred)
 
     return CrystalSublayerFitResult(

@@ -12,7 +12,7 @@ import yaml
 
 from src.physics.chemistry import AgitationMode
 from src.physics.readout import DEFAULT_READOUT_MODE, ReadoutMode
-from src.utils.stocks import DensitometryMode
+from src.utils.stocks import DensitometryMode, NeutralAxisMode
 
 GateStatus = Literal["PASS", "FAIL", "SKIP"]
 
@@ -490,6 +490,7 @@ class StockBenchmarkReport:
     halation: HalationProfileResult | None = None
     spatial_chemistry: SpatialChemistryBoundaryResult | None = None
     process: str = "E-6"
+    neutral_axis_mode: NeutralAxisMode = "full_ramp"
 
 
 @dataclass(frozen=True)

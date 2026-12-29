@@ -40,12 +40,12 @@ def evaluate_actinic_lut_cpu(
     mat = tables.rgb_to_xyz_scene(input_color_space)
     tc, brightness = xyz_to_tc_b(rgb.reshape(-1, 3) @ mat.T)
 
-    out = np.zeros((tc.shape[0], 3), dtype=np.float64)
+    out = np.zeros((tc.shape[0], tables.n_channels), dtype=np.float64)
     nonzero = brightness > 1e-12
     if np.any(nonzero):
         unit_act = sample_lut_cubic_2d(tables.actinic_lut_2d, tc[nonzero])
         out[nonzero] = np.maximum(unit_act, 0.0) * brightness[nonzero, None]
-    return out.astype(np.float32).reshape(orig_shape)
+    return out.astype(np.float32).reshape((*orig_shape[:-1], tables.n_channels))
 
 
 def upsample_xyz_to_spectra(xyz: np.ndarray, loaded: LoadedSpectralLUT) -> np.ndarray:

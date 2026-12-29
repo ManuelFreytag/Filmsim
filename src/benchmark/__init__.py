@@ -217,6 +217,7 @@ def benchmark_stock(
         halation=halation,
         spatial_chemistry=spatial_chemistry,
         process=stock.process,
+        neutral_axis_mode=stock.neutral_axis_mode,
     )
 
 
@@ -299,6 +300,7 @@ def benchmark_stocks(
                 base_push_stops=push_stops,
                 base_agitation=agitation,
                 base_readout_mode=resolved_readout,
+                base_scan_ev=scan_ev,
                 seed=seed,
                 fast=fast,
                 specs=ref_specs,

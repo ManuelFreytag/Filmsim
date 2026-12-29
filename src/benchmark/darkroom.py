@@ -44,6 +44,7 @@ def measure_darkroom_matrix(
     base_push_stops: float = 0.0,
     base_agitation: AgitationMode = "rotary",
     base_readout_mode: ReadoutMode = DEFAULT_READOUT_MODE,
+    base_scan_ev: float = 0.0,
     seed: int = 20261215,
     fast: bool = False,
     specs: ReferenceSpecs | None = None,
@@ -176,6 +177,7 @@ def measure_darkroom_matrix(
             and abs(base_push_stops) < 1e-6
             and base_agitation == "rotary"
             and base_readout_mode == readout_mode
+            and abs(base_scan_ev) < 1e-6
         ):
             colorimetry_mode = base_report.colorimetry
         else:

@@ -196,9 +196,9 @@
 {% if r.colorimetry.planckian_sweep is not none %}
 {% set ps = r.colorimetry.planckian_sweep %}
 
-#### Planckian Illuminant Sweep ({{ ps.temperatures_k[0]|int }}–{{ ps.temperatures_k[-1]|int }} K, {{ ps.reference_white_k|int }} K Daylight Ref)
+#### Planckian Illuminant Sweep ({{ ps.temperatures_k[0]|int }}–{{ ps.temperatures_k[-1]|int }} K, {{ ps.reference_white_k|int }} K Ref)
 
-- **5500 K Daylight Neutrality:** Direct Lab C* = `{{ "%.2f"|format(ps.neutral_5500k_direct_chroma_ab) }}`, LUT Lab C* = `{{ "%.2f"|format(ps.neutral_5500k_lut_chroma_ab) }}`, LUT sRGB spread = `{{ "%.4f"|format(ps.neutral_5500k_lut_srgb_spread) }}`
+- **{{ ps.reference_white_k|int }} K Reference Neutrality:** Direct Lab C* = `{{ "%.2f"|format(ps.neutral_5500k_direct_chroma_ab) }}`, LUT Lab C* = `{{ "%.2f"|format(ps.neutral_5500k_lut_chroma_ab) }}`, LUT sRGB spread = `{{ "%.4f"|format(ps.neutral_5500k_lut_srgb_spread) }}`
 - **Trajectory Smoothness & Agreement:** Max bend (Direct / LUT) = `{{ "%.1f"|format(ps.direct_max_bend_deg) }}° @ {{ ps.direct_max_bend_temp_k|int }} K` / `{{ "%.1f"|format(ps.lut_max_bend_deg) }}° @ {{ ps.lut_max_bend_temp_k|int }} K`, LUT vs. Direct dE2000 (mean / max) = `{{ "%.2f"|format(ps.lut_vs_direct_mean_delta_e2000) }} / {{ "%.2f"|format(ps.lut_vs_direct_max_delta_e2000) }}`, Monotonic b* (Direct / LUT) = `{{ ps.is_b_star_monotonic_direct }}` / `{{ ps.is_b_star_monotonic_lut }}`
 {% endif %}
 {% if r.colorimetry.spectral_upsampling is not none %}

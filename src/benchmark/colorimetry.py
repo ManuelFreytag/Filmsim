@@ -191,15 +191,16 @@ def _audit_reflectance_dataset(
         dtype=np.float32,
     )[0]
 
-    abs_stops = np.abs(
+    abs_stops_all = np.abs(
         np.log2(
-            np.maximum(e_upsampled[:, :3].astype(np.float64), 1e-9)
-            / np.maximum(e_direct[:, :3].astype(np.float64), 1e-9)
+            np.maximum(e_upsampled.astype(np.float64), 1e-9)
+            / np.maximum(e_direct.astype(np.float64), 1e-9)
         )
     )
-    mean_rgb = tuple(float(v) for v in np.mean(abs_stops, axis=0))
-    rms_rgb = tuple(float(v) for v in np.sqrt(np.mean(abs_stops * abs_stops, axis=0)))
-    max_rgb = tuple(float(v) for v in np.max(abs_stops, axis=0))
+    abs_stops_rgb = abs_stops_all[:, :3]
+    mean_rgb = tuple(float(v) for v in np.mean(abs_stops_rgb, axis=0))
+    rms_rgb = tuple(float(v) for v in np.sqrt(np.mean(abs_stops_rgb * abs_stops_rgb, axis=0)))
+    max_rgb = tuple(float(v) for v in np.max(abs_stops_rgb, axis=0))
 
     lin_direct = _develop_actinic_patches(
         e_direct,
@@ -234,7 +235,7 @@ def _audit_reflectance_dataset(
     sectors = (
         _compute_sector_breakdown(
             patch_names=patch_names,
-            abs_stops=abs_stops,
+            abs_stops=abs_stops_all,
             de2000=de2000,
             sector_order=sector_order,
             patch_to_sector=patch_to_sector,
@@ -249,9 +250,9 @@ def _audit_reflectance_dataset(
         mean_abs_stop_err_rgb=(mean_rgb[0], mean_rgb[1], mean_rgb[2]),
         rms_stop_err_rgb=(rms_rgb[0], rms_rgb[1], rms_rgb[2]),
         max_abs_stop_err_rgb=(max_rgb[0], max_rgb[1], max_rgb[2]),
-        mean_abs_stop_err=float(np.mean(abs_stops)),
-        rms_stop_err=float(np.sqrt(np.mean(abs_stops * abs_stops))),
-        max_abs_stop_err=float(np.max(abs_stops)),
+        mean_abs_stop_err=float(np.mean(abs_stops_all)),
+        rms_stop_err=float(np.sqrt(np.mean(abs_stops_all * abs_stops_all))),
+        max_abs_stop_err=float(np.max(abs_stops_all)),
         pipeline_mean_delta_e2000=float(np.mean(de2000)),
         pipeline_rms_delta_e2000=float(np.sqrt(np.mean(de2000 * de2000))),
         pipeline_max_delta_e2000=float(de2000[worst_idx]),
@@ -412,6 +413,23 @@ def _max_polyline_bend_deg(
     return max_angle, max_temp
 
 
+def _taking_illuminant_kelvin(taking_illuminant: str) -> float:
+    """Resolve a stock's taking illuminant tag (e.g. `'D55'`, `'3200K'`) to Kelvin."""
+    key = taking_illuminant.strip().upper()
+    if key.endswith("K"):
+        try:
+            kelvin = float(key[:-1])
+        except ValueError:
+            kelvin = 0.0
+        if kelvin > 0.0:
+            return kelvin
+    if key == "D65":
+        return 6500.0
+    if key == "D50":
+        return 5000.0
+    return 5500.0
+
+
 def measure_planckian_sweep(
     stock: FilmStock,
     tables: SpectralTables,
@@ -419,7 +437,7 @@ def measure_planckian_sweep(
     calibrated: CalibratedCrystalParams,
     *,
     temperatures_k: tuple[float, ...] | None = None,
-    reference_white_k: float = 5500.0,
+    reference_white_k: float | None = None,
     patch_px: int = 32,
     samples_per_pixel: int = 8,
     seed: int = 20261215,
@@ -427,12 +445,17 @@ def measure_planckian_sweep(
     agitation: AgitationMode = "rotary",
     scan_ev: float = 0.0,
 ) -> PlanckianSweepAuditResult:
-    """Sweep blackbody illuminants (2700 K–12000 K) anchored to 5500 K daylight balance.
+    """Sweep blackbody illuminants (2700 K–12000 K) anchored to `stock.taking_illuminant`.
 
     Compares direct 36-band emulsion exposure against Stage 1 RGB-upsampled LUT exposure under
-    `--wb daylight` adaptation (5500 K white -> D65 neutral), checking smooth warm-to-cool
-    progression, 5500 K neutrality, and absence of chromaticity kinks.
+    `--wb daylight` adaptation (reference white -> D65 neutral), checking smooth warm-to-cool
+    progression, reference neutrality, and absence of chromaticity kinks.
     """
+    resolved_ref_k = (
+        float(reference_white_k)
+        if reference_white_k is not None
+        else _taking_illuminant_kelvin(stock.taking_illuminant)
+    )
     active_temperatures_k = (
         temperatures_k
         if temperatures_k is not None
@@ -440,7 +463,7 @@ def measure_planckian_sweep(
     )
     shape_36 = colour.SpectralShape(380, 730, 10)
     cmfs_36, _, _ = _cie_cmfs_and_illuminant(stock.illuminant)
-    bb_ref = colour.sd_blackbody(reference_white_k, shape=shape_36).values.astype(np.float64)
+    bb_ref = colour.sd_blackbody(resolved_ref_k, shape=shape_36).values.astype(np.float64)
     cmfs_norm = cmfs_36 / float(np.sum(bb_ref * cmfs_36[:, 1]))
     white_ref_xyz = bb_ref @ cmfs_norm
     cat_ref_to_d65 = bradford_cat_matrix(white_ref_xyz, D65_WHITE_XYZ)
@@ -529,7 +552,7 @@ def measure_planckian_sweep(
         for idx, temp_k in enumerate(active_temperatures_k)
     )
 
-    ref_idx = int(np.argmin([abs(t - reference_white_k) for t in active_temperatures_k]))
+    ref_idx = int(np.argmin([abs(t - resolved_ref_k) for t in active_temperatures_k]))
     neut_direct_c = math.hypot(float(lab_direct[ref_idx, 1]), float(lab_direct[ref_idx, 2]))
     neut_lut_c = math.hypot(float(lab_lut[ref_idx, 1]), float(lab_lut[ref_idx, 2]))
     neut_lut_spread = float(np.max(srgb_lut[ref_idx]) - np.min(srgb_lut[ref_idx]))
@@ -537,9 +560,16 @@ def measure_planckian_sweep(
     direct_bend, direct_bend_t = _max_polyline_bend_deg(lab_direct[:, 1:3], active_temperatures_k)
     lut_bend, lut_bend_t = _max_polyline_bend_deg(lab_lut[:, 1:3], active_temperatures_k)
 
+    # Un-inverted C-41 lightbox negatives have reversed warm/cool b* polarity
+    inverted_polarity = stock.is_negative and readout_tables.readout_mode == "lightbox"
+    b_diff_direct = np.diff(lab_direct[:, 2])
+    b_diff_lut = np.diff(lab_lut[:, 2])
+    is_mono_direct = bool(np.all(b_diff_direct > 0.0 if inverted_polarity else b_diff_direct < 0.0))
+    is_mono_lut = bool(np.all(b_diff_lut > 0.0 if inverted_polarity else b_diff_lut < 0.0))
+
     return PlanckianSweepAuditResult(
         temperatures_k=tuple(float(t) for t in active_temperatures_k),
-        reference_white_k=float(reference_white_k),
+        reference_white_k=resolved_ref_k,
         points=points,
         neutral_5500k_direct_chroma_ab=neut_direct_c,
         neutral_5500k_lut_chroma_ab=neut_lut_c,
@@ -550,8 +580,8 @@ def measure_planckian_sweep(
         lut_max_bend_temp_k=lut_bend_t,
         lut_vs_direct_mean_delta_e2000=float(np.mean(de2000)),
         lut_vs_direct_max_delta_e2000=float(np.max(de2000)),
-        is_b_star_monotonic_direct=bool(np.all(np.diff(lab_direct[:, 2]) < 0.0)),
-        is_b_star_monotonic_lut=bool(np.all(np.diff(lab_lut[:, 2]) < 0.0)),
+        is_b_star_monotonic_direct=is_mono_direct,
+        is_b_star_monotonic_lut=is_mono_lut,
     )
 
 

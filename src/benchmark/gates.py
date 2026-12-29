@@ -14,6 +14,7 @@ from src.benchmark.specs import (
     StockBenchmarkReport,
     load_reference_specs,
 )
+from src.physics.readout import DEFAULT_READOUT_MODE, ReadoutMode
 from src.utils.stocks import get_process_profile
 
 _DENSITOMETRY_GATE_LABELS: dict[str, str] = {
@@ -72,6 +73,7 @@ def _stock_gates(
     nominal_push: bool,
     nominal_agitation: bool,
     fast_mode: bool,
+    readout_mode: ReadoutMode = DEFAULT_READOUT_MODE,
 ) -> list[GateCheckResult]:
     """Evaluate sensitometry, granularity, acutance, and colorimetry gates for one stock."""
     scope = report.stock_key
@@ -190,16 +192,33 @@ def _stock_gates(
     # Status A Red filter) naturally read ~0.33-0.36 OD Status A spread at D=2.5 on a visually
     # neutral gray while neutral_srgb_max_spread stays < 0.01.
     mismatch_max = thresholds.active_channel_mismatch_max_od
-    checks.append(
-        _check(
-            scope=scope,
-            pillar="Sensitometry",
-            name="Active Channel Balance",
-            passed=report.hd.max_channel_mismatch_od <= mismatch_max,
-            measured=f"{report.hd.max_channel_mismatch_od:.3f} OD",
-            target=f"<= {mismatch_max:.2f} OD",
+    if report.neutral_axis_mode == "midgray_anchored":
+        net_mid = tuple(
+            mid - d_min
+            for mid, d_min in zip(report.hd.midgray_density_cmy, report.hd.d_min_cmy, strict=True)
         )
-    )
+        channel_spread = max(net_mid) - min(net_mid)
+        checks.append(
+            _check(
+                scope=scope,
+                pillar="Sensitometry",
+                name="Active Channel Balance",
+                passed=channel_spread <= mismatch_max,
+                measured=f"{channel_spread:.3f} OD (mid-gray)",
+                target=f"<= {mismatch_max:.2f} OD",
+            )
+        )
+    else:
+        checks.append(
+            _check(
+                scope=scope,
+                pillar="Sensitometry",
+                name="Active Channel Balance",
+                passed=report.hd.max_channel_mismatch_od <= mismatch_max,
+                measured=f"{report.hd.max_channel_mismatch_od:.3f} OD",
+                target=f"<= {mismatch_max:.2f} OD",
+            )
+        )
 
     # Granularity
     rms_tol = (
@@ -328,22 +347,43 @@ def _stock_gates(
     neut_srgb_max = thresholds.neutral_srgb_spread_max
     neut_act_max = thresholds.neutral_actinic_rel_spread_max
     twist_max = thresholds.clipping_hue_twist_max_deg
+    profile = get_process_profile(report.process)
+    if profile.has_colored_coupler_mask and readout_mode == "lightbox":
+        lb_r, lb_g, lb_b = col.midgray_srgb
+        rb_delta = lb_r - lb_b
+        neutral_check = _check(
+            scope=scope,
+            pillar="Colorimetry",
+            name="Neutral Axis Achromaticity",
+            passed=(
+                col.neutral_actinic_max_rel_spread < neut_act_max
+                and lb_r > lb_g > lb_b
+                and rb_delta >= thresholds.c41_lightbox_orange_rb_delta_min
+            ),
+            measured=f"lb_R-B={rb_delta:+.3f}, act={col.neutral_actinic_max_rel_spread:.1e}",
+            target=(
+                f"lb R>G>B & R-B>={thresholds.c41_lightbox_orange_rb_delta_min:.2f}, "
+                f"act<{neut_act_max:.0e}"
+            ),
+        )
+    else:
+        neutral_check = _check(
+            scope=scope,
+            pillar="Colorimetry",
+            name="Neutral Axis Achromaticity",
+            passed=(
+                col.neutral_srgb_max_spread < neut_srgb_max
+                and col.neutral_actinic_max_rel_spread < neut_act_max
+            ),
+            measured=(
+                f"sRGB={col.neutral_srgb_max_spread:.4f}, "
+                f"act={col.neutral_actinic_max_rel_spread:.1e}"
+            ),
+            target=f"sRGB<{neut_srgb_max:.2f}, act<{neut_act_max:.0e}",
+        )
     checks.extend(
         [
-            _check(
-                scope=scope,
-                pillar="Colorimetry",
-                name="Neutral Axis Achromaticity",
-                passed=(
-                    col.neutral_srgb_max_spread < neut_srgb_max
-                    and col.neutral_actinic_max_rel_spread < neut_act_max
-                ),
-                measured=(
-                    f"sRGB={col.neutral_srgb_max_spread:.4f}, "
-                    f"act={col.neutral_actinic_max_rel_spread:.1e}"
-                ),
-                target=f"sRGB<{neut_srgb_max:.2f}, act<{neut_act_max:.0e}",
-            ),
+            neutral_check,
             _check(
                 scope=scope,
                 pillar="Colorimetry",
@@ -654,6 +694,7 @@ def evaluate_benchmark_gates(
                 nominal_push=nominal_push,
                 nominal_agitation=nominal_agitation,
                 fast_mode=suite.fast_mode,
+                readout_mode=suite.readout_mode,
             )
         )
 
