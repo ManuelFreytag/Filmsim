@@ -27,7 +27,6 @@ class ProcessProfile:
     process_id: ProcessId
     is_negative: bool
     has_colored_coupler_mask: bool
-    n_image_channels: int
     default_densitometry: DensitometryMode
     d_min_anchor_wavelengths_nm: tuple[float, float, float]
     net_dmax_floor_od: float
@@ -43,7 +42,6 @@ _PROCESS_PROFILES: dict[str, ProcessProfile] = {
         process_id="E-6",
         is_negative=False,
         has_colored_coupler_mask=False,
-        n_image_channels=3,
         default_densitometry="status_a",
         d_min_anchor_wavelengths_nm=(630.0, 530.0, 440.0),
         net_dmax_floor_od=1.5,
@@ -57,7 +55,6 @@ _PROCESS_PROFILES: dict[str, ProcessProfile] = {
         process_id="C-41",
         is_negative=True,
         has_colored_coupler_mask=True,
-        n_image_channels=3,
         default_densitometry="status_m",
         d_min_anchor_wavelengths_nm=(640.0, 540.0, 450.0),
         net_dmax_floor_od=0.5,
@@ -160,7 +157,7 @@ class ScannerSpec:
 
     gamma_expansion: float = 2.25
     highlight_shoulder_od: float = 0.03
-    shadow_toe_dmax: float = 2.90
+    shadow_toe_dmax: float = 3.15
 
 
 DEFAULT_C41_SCANNER_SPEC = ScannerSpec()
@@ -623,20 +620,17 @@ def _parse_rgb_or_scalar(
     rgb_key: str,
     scalar_key: str,
     section_label: str,
-) -> tuple[float, tuple[float, float, float]]:
+) -> tuple[float, float, float]:
     """Parse either a per-channel RGB triplet (dict or 3-list) or a uniform scalar target."""
     raw_rgb = section.get(rgb_key)
     if raw_rgb is None:
         scalar = float(section[scalar_key])
-        return scalar, (scalar, scalar, scalar)
+        return (scalar, scalar, scalar)
     if isinstance(raw_rgb, dict):
-        triplet = (float(raw_rgb["red"]), float(raw_rgb["green"]), float(raw_rgb["blue"]))
-    else:
-        if len(raw_rgb) != 3:
-            raise ValueError(f"{section_label}.{rgb_key} must have 3 values")
-        triplet = (float(raw_rgb[0]), float(raw_rgb[1]), float(raw_rgb[2]))
-    mean_scalar = float(section.get(scalar_key, sum(triplet) / 3.0))
-    return mean_scalar, triplet
+        return (float(raw_rgb["red"]), float(raw_rgb["green"]), float(raw_rgb["blue"]))
+    if len(raw_rgb) != 3:
+        raise ValueError(f"{section_label}.{rgb_key} must have 3 values")
+    return (float(raw_rgb[0]), float(raw_rgb[1]), float(raw_rgb[2]))
 
 
 def _parse_crystals_spec(raw_cryst: dict[str, Any]) -> CrystalSpec:
@@ -652,7 +646,7 @@ def _parse_crystals_spec(raw_cryst: dict[str, Any]) -> CrystalSpec:
         shared_sublayers = _parse_sublayer_list(raw_cryst["sublayers"])
         sublayers_rgb = (shared_sublayers, shared_sublayers, shared_sublayers)
 
-    _, midgray_rgb = _parse_rgb_or_scalar(
+    midgray_rgb = _parse_rgb_or_scalar(
         raw_cryst,
         rgb_key="midgray_density_target_rgb",
         scalar_key="midgray_density_target",
@@ -765,7 +759,7 @@ def load_stock(name_or_path: str | Path, stocks_dir: Path | None = None) -> Film
         non_negative=True,
     )
 
-    _, d_max_rgb = _parse_rgb_or_scalar(
+    d_max_rgb = _parse_rgb_or_scalar(
         dyes,
         rgb_key="d_max_rgb",
         scalar_key="d_max_target",

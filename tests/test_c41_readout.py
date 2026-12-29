@@ -234,6 +234,24 @@ def test_c41_smooth_toe_overexposure_pullback_never_crushes_shadows() -> None:
     assert crushed_0ev == 0.0
     assert crushed_pull <= crushed_0ev
 
+    # Clear-base scan_ev=0 black floor sits at deep, non-milky sRGB (~0.010) without clipping
+    tables = pipe.get_readout_tables("scanner")
+    srgb_zero = float(
+        np.mean(
+            np.asarray(
+                evaluate_readout(
+                    mx.zeros((4, 4, 3), dtype=mx.float32),
+                    tables,
+                    color_space="srgb",
+                    scan_ev=0.0,
+                    encode_srgb=True,
+                ),
+                dtype=np.float64,
+            )
+        )
+    )
+    assert 0.008 <= srgb_zero <= 0.015
+
 
 def test_fused_readout_matches_unfused_and_64cube_transfer() -> None:
     """Fused Stage 5 kernel + 64^3 baked LUT match direct transfer, gamut map, and CPU sRGB."""

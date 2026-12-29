@@ -41,6 +41,7 @@ from src.physics.spectral import (
 )
 from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 from src.utils.colorimetry import OutputColorSpace, validate_output_color_space
+from src.utils.export import linear_to_srgb
 from src.utils.raw_loader import WhiteBalanceMode, validate_wb_mode
 from src.utils.stocks import FILM_FORMATS_MM, FilmStock, default_stocks_dir, load_stock
 
@@ -445,7 +446,6 @@ class FilmPipeline:
         )
         srgb_micro_np = np.array(srgb_micro, dtype=np.float32, copy=True)
         del exp_sub, dev_sub, inh_sub, cmy_micro, srgb_micro
-        mx.clear_cache()
         return srgb_micro_np
 
     def develop(
@@ -544,17 +544,11 @@ class FilmPipeline:
                 scan_ev=scan_ev,
                 encode_srgb=False,
             )
-            clamped = mx.clip(lin_display, 0.0, 1.0)
-            srgb_mx = mx.where(
-                clamped <= 0.0031308,
-                clamped * 12.92,
-                1.055 * mx.power(mx.maximum(clamped, 1e-12), 1.0 / 2.4) - 0.055,
-            )
-            mx.eval(srgb_mx)
-            srgb_np = np.array(srgb_mx, dtype=np.float32, copy=True)
             lin_np: np.ndarray | None = np.array(lin_display, dtype=np.float32, copy=True)
+            assert lin_np is not None
+            srgb_np = linear_to_srgb(lin_np)
             cmy_np: np.ndarray | None = np.array(cmy_density, dtype=np.float32, copy=True)
-            del lin_display, clamped, srgb_mx, cmy_density
+            del lin_display, cmy_density
         else:
             srgb_mx = self.readout(
                 cmy_density,

@@ -162,7 +162,7 @@ viewing:
 scanner:
   gamma_expansion: 2.02
   highlight_shoulder_od: 0.03
-  shadow_toe_dmax: 2.90
+  shadow_toe_dmax: 3.15
 
 # Digitized H&D characteristic curves from Fujifilm AF3-176E / 013AR0328A Section 17 (Status M).
 # ISO 400 sits ~2 EV (-0.60 log10 H) faster than ISO 100 Provia 100F (-0.922 -> -1.508).

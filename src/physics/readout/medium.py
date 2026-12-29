@@ -32,7 +32,7 @@ from src.utils.stocks import DEFAULT_C41_SCANNER_SPEC, FilmStock
 
 _LOG10_2 = math.log10(2.0)
 _D_MID_POS = -math.log10(0.18)
-_ATANH_SHADOW_BASE_FRACTION = math.atanh(0.90)
+_ATANH_SHADOW_BASE_FRACTION = math.atanh(0.93)
 _SHADERS_DIR = Path(__file__).resolve().parents[1] / "shaders"
 _MAX_CACHED_SCAN_EV_LUTS = 16
 
@@ -347,11 +347,13 @@ def _get_p3_to_srgb_mx() -> mx.array:
 @lru_cache(maxsize=1)
 def _get_lut3d_kernel():
     """Load, compile, and cache the Metal trilinear 3D Beer-Lambert LUT kernel."""
+    header = (_SHADERS_DIR / "readout_gamut_common.metal").read_text(encoding="utf-8")
     source = (_SHADERS_DIR / "readout_lut3d.metal").read_text(encoding="utf-8")
     return mx.fast.metal_kernel(
         name="beer_lambert_lut3d_rgb_kernel",
         input_names=["cmy_in", "lut", "max_density_inv", "lut_params"],
         output_names=["rgb_out"],
+        header=header,
         source=source,
     )
 
@@ -384,7 +386,7 @@ def apply_c41_scanner_transfer(
       second derivative `0` (`C^2` continuous).
     - Highlights (`x >= 0`) roll off smoothly toward `highlight_shoulder_od`.
     - Shadows (`x < 0`) steepen via a cubic-shaping term `g(u) = u + k_s * u^3` anchored so clear
-      film base at `scan_ev = 0` sits at 90% of the shadow span and asymptotes smoothly toward
+      film base at `scan_ev = 0` sits at 93% of the shadow span and asymptotes smoothly toward
       `shadow_toe_dmax` with strictly positive transmittance (zero hard black clipping).
     """
     gamma_exp = float(calibration.gamma_expansion)
