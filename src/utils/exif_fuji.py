@@ -27,6 +27,9 @@ _MAX_META_CONTAINER_BYTES = 262_144
 
 # TIFF / RAF Meta Container tag IDs
 _TAG_EXIF_IFD = 0x8769
+_TAG_EXPOSURE_TIME = 0x829A
+_TAG_FNUMBER = 0x829D
+_TAG_ISO_SPEED = 0x8827
 _TAG_MAKERNOTE = 0x927C
 _TAG_RAW_EXPOSURE_BIAS = 0x9650
 
@@ -36,11 +39,12 @@ _MN_DEV_DR = 0x1403
 _MN_AUTO_DR = 0x140B
 
 _EMPTY_DR_TAGS: tuple[int | None, int | None, int | None] = (None, None, None)
+_EMPTY_EXIF_INFO: tuple[int | None, int | None, int | None, float | None] = (None, None, None, None)
 
 
 @dataclass(frozen=True)
 class FujiMetadata:
-    """Parsed Fujifilm `.RAF` exposure and dynamic-range metadata."""
+    """Parsed Fujifilm `.RAF` exposure, EV100, and dynamic-range metadata."""
 
     is_fujifilm: bool = False
     camera_model: str | None = None
@@ -50,6 +54,7 @@ class FujiMetadata:
     raw_exposure_bias_ev: float | None = None
     effective_dr_percent: int = 100
     dr_ev_compensation: float = 0.0
+    ev100: float | None = None
 
 
 def _resolve_dr_compensation(
@@ -132,6 +137,40 @@ def _decode_uint_scalar(buf: bytes, endian: str, entry: tuple[int, int, bytes]) 
     return None
 
 
+def _decode_rational_scalar(buf: bytes, endian: str, entry: tuple[int, int, bytes]) -> float | None:
+    """Decode an unsigned RATIONAL (`type=5`) TIFF IFD entry as a float."""
+    field_type, count, raw_val = entry
+    if field_type != 5 or count < 1:
+        return None
+    off = int(struct.unpack_from(endian + "I", raw_val, 0)[0])
+    if 0 <= off <= len(buf) - 8:
+        num, den = struct.unpack_from(endian + "II", buf, off)
+        if den != 0:
+            return float(num) / float(den)
+    return None
+
+
+def _compute_ev100_from_exif_ifd(
+    tiff_buf: bytes, endian: str, exif_ifd: dict[int, tuple[int, int, bytes]]
+) -> float | None:
+    """Compute ISO 2720 capture exposure value `EV100 = log2(N^2 / t) - log2(ISO / 100)`."""
+    if not ({_TAG_FNUMBER, _TAG_EXPOSURE_TIME, _TAG_ISO_SPEED} <= set(exif_ifd)):
+        return None
+    f_number = _decode_rational_scalar(tiff_buf, endian, exif_ifd[_TAG_FNUMBER])
+    exposure_s = _decode_rational_scalar(tiff_buf, endian, exif_ifd[_TAG_EXPOSURE_TIME])
+    iso_speed = _decode_uint_scalar(tiff_buf, endian, exif_ifd[_TAG_ISO_SPEED])
+    if (
+        f_number is None
+        or exposure_s is None
+        or iso_speed is None
+        or f_number <= 0.0
+        or exposure_s <= 0.0
+        or iso_speed <= 0
+    ):
+        return None
+    return float(math.log2((f_number * f_number) / exposure_s) - math.log2(iso_speed / 100.0))
+
+
 def _parse_fuji_makernote(mn_buf: bytes) -> tuple[int | None, int | None, int | None]:
     """Parse a Fujifilm MakerNote (`b'FUJIFILM' + uint32_le_offset + IFD`) for DR tags."""
     if len(mn_buf) < 14 or not mn_buf.startswith(FUJI_MAKERNOTE_MAGIC):
@@ -161,38 +200,53 @@ def _extract_makernote_entry(
     return _EMPTY_DR_TAGS
 
 
-def _parse_tiff_makernote(tiff_buf: bytes) -> tuple[int | None, int | None, int | None]:
-    """Locate a nested Fujifilm MakerNote inside a TIFF/EXIF block and parse its DR tags."""
+def _parse_tiff_exif_info(
+    tiff_buf: bytes,
+) -> tuple[int | None, int | None, int | None, float | None]:
+    """Parse Fujifilm MakerNote DR tags and standard EXIF `EV100` from a TIFF/EXIF block."""
     if len(tiff_buf) < 8:
-        return _EMPTY_DR_TAGS
+        return _EMPTY_EXIF_INFO
     byte_order = tiff_buf[:2]
     if byte_order == b"II":
         endian = "<"
     elif byte_order == b"MM":
         endian = ">"
     else:
-        return _EMPTY_DR_TAGS
+        return _EMPTY_EXIF_INFO
 
     magic, ifd0_off = struct.unpack_from(endian + "HI", tiff_buf, 2)
     if magic != 42:
-        return _EMPTY_DR_TAGS
+        return _EMPTY_EXIF_INFO
 
     ifd0 = _read_ifd_entries(tiff_buf, ifd0_off, endian)
+    dr_tags = _EMPTY_DR_TAGS
+    ev100: float | None = None
     if _TAG_EXIF_IFD in ifd0:
         exif_off = _decode_uint_scalar(tiff_buf, endian, ifd0[_TAG_EXIF_IFD])
         if exif_off is not None:
             exif_ifd = _read_ifd_entries(tiff_buf, exif_off, endian)
+            ev100 = _compute_ev100_from_exif_ifd(tiff_buf, endian, exif_ifd)
             if _TAG_MAKERNOTE in exif_ifd:
-                return _extract_makernote_entry(tiff_buf, endian, exif_ifd[_TAG_MAKERNOTE])
-    if _TAG_MAKERNOTE in ifd0:
-        return _extract_makernote_entry(tiff_buf, endian, ifd0[_TAG_MAKERNOTE])
-    return _EMPTY_DR_TAGS
+                dr_tags = _extract_makernote_entry(tiff_buf, endian, exif_ifd[_TAG_MAKERNOTE])
+    if dr_tags == _EMPTY_DR_TAGS and _TAG_MAKERNOTE in ifd0:
+        dr_tags = _extract_makernote_entry(tiff_buf, endian, ifd0[_TAG_MAKERNOTE])
+    return (*dr_tags, ev100)
 
 
-def _parse_jpeg_exif(jpeg_buf: bytes) -> tuple[int | None, int | None, int | None]:
-    """Scan JPEG markers from SOI (`FF D8`) to locate `APP1` (`Exif\\0\\0`) and parse DR tags."""
+def parse_tiff_ev100(path: Path) -> float | None:
+    """Extract ISO 2720 `EV100` from the leading TIFF/EXIF header of a RAW file."""
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(_MAX_JPEG_HEADER_SCAN_BYTES)
+    except OSError:
+        return None
+    return _parse_tiff_exif_info(head)[3]
+
+
+def _parse_jpeg_exif(jpeg_buf: bytes) -> tuple[int | None, int | None, int | None, float | None]:
+    """Scan JPEG markers from SOI (`FF D8`) to locate `APP1` (`Exif\\0\\0`) and parse DR + EV100."""
     if len(jpeg_buf) < 4 or jpeg_buf[:2] != b"\xff\xd8":
-        return _EMPTY_DR_TAGS
+        return _EMPTY_EXIF_INFO
     pos = 2
     limit = len(jpeg_buf)
     while pos + 4 <= limit:
@@ -214,9 +268,9 @@ def _parse_jpeg_exif(jpeg_buf: bytes) -> tuple[int | None, int | None, int | Non
         seg_start = pos + 2
         seg_end = min(limit, pos + seg_len)
         if marker == 0xE1 and jpeg_buf[seg_start : seg_start + 6] == b"Exif\x00\x00":
-            return _parse_tiff_makernote(jpeg_buf[seg_start + 6 : seg_end])
+            return _parse_tiff_exif_info(jpeg_buf[seg_start + 6 : seg_end])
         pos += seg_len
-    return _EMPTY_DR_TAGS
+    return _EMPTY_EXIF_INFO
 
 
 def _parse_raf_meta_container(meta_buf: bytes) -> float | None:
@@ -259,11 +313,11 @@ def _parse_raf_stream(stream: BinaryIO, total_len: int) -> FujiMetadata:
         meta_slice = stream.read(min(meta_len, _MAX_META_CONTAINER_BYTES, total_len - meta_off))
         raw_exposure_bias_ev = _parse_raf_meta_container(meta_slice)
 
-    dr_setting, dev_dr, auto_dr = _EMPTY_DR_TAGS
+    dr_setting, dev_dr, auto_dr, ev100 = _EMPTY_EXIF_INFO
     if 0 < jpg_off < total_len and jpg_len > 0:
         stream.seek(jpg_off)
         jpg_slice = stream.read(min(jpg_len, _MAX_JPEG_HEADER_SCAN_BYTES, total_len - jpg_off))
-        dr_setting, dev_dr, auto_dr = _parse_jpeg_exif(jpg_slice)
+        dr_setting, dev_dr, auto_dr, ev100 = _parse_jpeg_exif(jpg_slice)
 
     dr_pct, dr_ev = _resolve_dr_compensation(
         dr_setting=dr_setting,
@@ -280,6 +334,7 @@ def _parse_raf_stream(stream: BinaryIO, total_len: int) -> FujiMetadata:
         raw_exposure_bias_ev=raw_exposure_bias_ev,
         effective_dr_percent=dr_pct,
         dr_ev_compensation=dr_ev,
+        ev100=ev100,
     )
 
 

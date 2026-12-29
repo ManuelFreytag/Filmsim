@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import subprocess
 import tempfile
 import warnings
@@ -16,7 +17,7 @@ import tifffile
 from PIL import Image
 
 from src.utils.colorimetry import REC2020_TO_XYZ_D65, linear_srgb_to_rec2020, srgb_to_linear
-from src.utils.exif_fuji import FujiMetadata, parse_fuji_raf_metadata
+from src.utils.exif_fuji import FujiMetadata, parse_fuji_raf_metadata, parse_tiff_ev100
 
 WhiteBalanceMode = Literal["as-shot", "daylight", "auto"]
 VALID_WB_MODES: tuple[WhiteBalanceMode, ...] = ("as-shot", "daylight", "auto")
@@ -42,6 +43,9 @@ class LoadedScene:
     wb_mode: WhiteBalanceMode = "as-shot"
     fuji_metadata: FujiMetadata | None = None
     fuji_dr_ev_applied: float = 0.0
+    sensor_clip_ceiling: float | None = None
+    scene_ev100: float | None = None
+    scene_clip_ev100: float | None = None
 
 
 def is_supported_input(path: Path) -> bool:
@@ -201,6 +205,7 @@ def load_linear_scene(
     is_raw = suffix in RAW_EXTENSIONS
     fuji_meta: FujiMetadata | None = None
     fuji_dr_ev = 0.0
+    libraw_decoded = False
 
     if is_raw:
         fuji_meta = parse_fuji_raf_metadata(file_path)
@@ -208,6 +213,7 @@ def load_linear_scene(
             linear = _decode_raw_with_rawpy(
                 file_path, wb_mode=effective_wb, max_dimension=max_dimension
             )
+            libraw_decoded = True
             if honor_fuji_dr and fuji_meta.is_fujifilm:
                 fuji_dr_ev = fuji_meta.dr_ev_compensation
         except (rawpy.LibRawError, rawpy.NotSupportedError) as exc:
@@ -256,6 +262,20 @@ def load_linear_scene(
         gain *= _compute_auto_exposure_gain(linear * dr_scale)
 
     scaled = np.maximum(linear * gain, 0.0).astype(np.float32)
+    clip_ceiling = (DEFAULT_RAW_HEADROOM_GAIN * gain) if libraw_decoded else None
+    scene_ev100: float | None = None
+    if libraw_decoded:
+        if fuji_meta is not None and fuji_meta.ev100 is not None:
+            scene_ev100 = fuji_meta.ev100
+        else:
+            scene_ev100 = parse_tiff_ev100(file_path)
+    # Physical scene luminance (in EV100 stops) where the camera sensor saturated at capture time.
+    # Independent of post-capture `--ev` compensation; includes Fujifilm DR200/DR400 headroom.
+    scene_clip_ev100 = (
+        float(scene_ev100 + math.log2((DEFAULT_RAW_HEADROOM_GAIN * dr_scale) / 0.18))
+        if (libraw_decoded and scene_ev100 is not None)
+        else None
+    )
     return LoadedScene(
         linear_rec2020=scaled,
         source_path=file_path,
@@ -264,4 +284,7 @@ def load_linear_scene(
         wb_mode=effective_wb,
         fuji_metadata=fuji_meta,
         fuji_dr_ev_applied=fuji_dr_ev,
+        sensor_clip_ceiling=clip_ceiling,
+        scene_ev100=scene_ev100,
+        scene_clip_ev100=scene_clip_ev100,
     )

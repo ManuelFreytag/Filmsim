@@ -117,6 +117,9 @@ optics:
   halation:
     radius_um: [70.0, 40.0, 28.0]
     strength: [0.180, 0.012, 0.001]
+    # Recover sensor-clipped bulb radiance (>85% RAW ceiling) strictly in the red halation
+    # flux so digital night lamps bloom like unclipped incandescent filaments on remjet-off 500T.
+    specular_boost: 8.0
 
 # C-41 cross-processed 2D developer reaction-diffusion & DIR inter-image coupling
 chemistry:

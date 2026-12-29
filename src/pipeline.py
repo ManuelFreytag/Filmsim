@@ -115,6 +115,9 @@ class DevelopConfig:
     wb_mode: WhiteBalanceMode = "as-shot"
     grain_engine: GrainEngine = DEFAULT_GRAIN_ENGINE
     retain_intermediates: bool = True
+    sensor_clip_ceiling: float | None = None
+    scene_clip_ev100: float | None = None
+    specular_halation_boost: float | None = None
 
 
 @dataclass(frozen=True)
@@ -300,12 +303,23 @@ class FilmPipeline:
             apply_daylight_mismatch=apply_daylight_mismatch,
         )
 
-    def apply_optics(self, actinic_exposure: mx.array, *, pixel_pitch_um: float) -> mx.array:
+    def apply_optics(
+        self,
+        actinic_exposure: mx.array,
+        *,
+        pixel_pitch_um: float,
+        sensor_clip_ceiling: float | None = None,
+        scene_clip_ev100: float | None = None,
+        specular_halation_boost: float | None = None,
+    ) -> mx.array:
         """Stage 2: Convolve actinic exposure with Mie turbidity MTF and film-base halation."""
         return apply_emulsion_optics(
             actinic_exposure,
             self.stock.optics,
             pixel_pitch_um=pixel_pitch_um,
+            sensor_clip_ceiling=sensor_clip_ceiling,
+            scene_clip_ev100=scene_clip_ev100,
+            specular_halation_boost=specular_halation_boost,
         )
 
     def solve_chemistry(
@@ -486,7 +500,13 @@ class FilmPipeline:
 
         # Stage 2: Intra-emulsion Mie turbidity MTF & film-base halation via tiled 2D GPU FFT
         stage2_start = time.perf_counter()
-        actinic_opt = self.apply_optics(actinic_0, pixel_pitch_um=pixel_pitch_um)
+        actinic_opt = self.apply_optics(
+            actinic_0,
+            pixel_pitch_um=pixel_pitch_um,
+            sensor_clip_ceiling=config.sensor_clip_ceiling,
+            scene_clip_ev100=config.scene_clip_ev100,
+            specular_halation_boost=config.specular_halation_boost,
+        )
         del actinic_0
         stage2_s = time.perf_counter() - stage2_start
 

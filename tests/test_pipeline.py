@@ -1191,3 +1191,121 @@ def test_cli_export_microscope_xy_and_test_target_out_dir(
         "synthetic_test_target_provia_100f.jpg",
         "synthetic_test_target_provia_100f_microscope_triptych.png",
     ]
+
+
+def test_red_specular_halation_recovery_invariants() -> None:
+    """Verify HDR specular recovery boosts only red halation and scales radiometrically with EV."""
+    from src.physics.optics import resolve_specular_halation_boost
+    from src.utils.raw_loader import DEFAULT_RAW_HEADROOM_GAIN, load_linear_scene
+
+    eterna = load_stock("eterna_500t")
+    pro = load_stock("pro_400h")
+    assert eterna.optics.specular_halation_boost == pytest.approx(8.0)
+    assert pro.optics.specular_halation_boost == pytest.approx(1.0)
+
+    # Radiometric EV_clip scaling law: clamp(2^(11.5 - EV_clip), 1.0, max_boost)
+    assert resolve_specular_halation_boost(
+        eterna.optics, sensor_clip_ceiling=3.0, scene_clip_ev100=5.0
+    ) == pytest.approx(8.0)
+    assert resolve_specular_halation_boost(
+        eterna.optics, sensor_clip_ceiling=3.0, scene_clip_ev100=10.4
+    ) == pytest.approx(2.0 ** (11.5 - 10.4))
+    assert resolve_specular_halation_boost(
+        eterna.optics, sensor_clip_ceiling=1.5, scene_clip_ev100=11.1
+    ) == pytest.approx(2.0 ** (11.5 - 11.1))
+    assert resolve_specular_halation_boost(
+        eterna.optics, sensor_clip_ceiling=3.0, scene_clip_ev100=15.0
+    ) == pytest.approx(1.0)
+    # Explicit CLI override bypasses bright-daylight attenuation, while None ceiling disables
+    assert resolve_specular_halation_boost(
+        eterna.optics,
+        sensor_clip_ceiling=3.0,
+        scene_clip_ev100=15.0,
+        specular_halation_boost=6.0,
+    ) == pytest.approx(6.0)
+    assert resolve_specular_halation_boost(
+        eterna.optics,
+        sensor_clip_ceiling=None,
+        scene_clip_ev100=5.0,
+        specular_halation_boost=8.0,
+    ) == pytest.approx(1.0)
+
+    # Unclipped bright wall (peak=1.1 < 0.85 * 3.0) stays bit-identical
+    wall = mx.full((64, 64, 3), 1.1, dtype=mx.float32)
+    base_wall = np.asarray(
+        apply_emulsion_optics(wall, eterna.optics, pixel_pitch_um=6.0, sensor_clip_ceiling=None)
+    )
+    boosted_wall = np.asarray(
+        apply_emulsion_optics(wall, eterna.optics, pixel_pitch_um=6.0, sensor_clip_ceiling=3.0)
+    )
+    np.testing.assert_array_equal(boosted_wall, base_wall)
+
+    # Clipped bulb (peak=3.0 == ceiling) boosts ONLY red halo ring; green & blue stay identical
+    scene = np.full((128, 128, 3), 0.01, dtype=np.float32)
+    scene[62:66, 62:66, :] = 3.0
+    scene_mx = mx.array(scene)
+    out_off = np.asarray(
+        apply_emulsion_optics(
+            scene_mx,
+            eterna.optics,
+            pixel_pitch_um=6.0,
+            sensor_clip_ceiling=3.0,
+            specular_halation_boost=1.0,
+        )
+    )
+    out_on = np.asarray(
+        apply_emulsion_optics(
+            scene_mx,
+            eterna.optics,
+            pixel_pitch_um=6.0,
+            sensor_clip_ceiling=3.0,
+            scene_clip_ev100=5.0,
+        )
+    )
+    out_day = np.asarray(
+        apply_emulsion_optics(
+            scene_mx,
+            eterna.optics,
+            pixel_pitch_um=6.0,
+            sensor_clip_ceiling=3.0,
+            scene_clip_ev100=15.0,
+        )
+    )
+    np.testing.assert_array_equal(out_on[:, :, 1:], out_off[:, :, 1:])
+    np.testing.assert_array_equal(out_day, out_off)
+    # Ring at r=6 px (x=70, y=64) shows strong red-only halation jump (above 0.01 background floor)
+    assert float(out_on[64, 70, 0]) > float(out_off[64, 70, 0]) * 3.0
+
+    # Invalid boost < 1.0 raises ValueError
+    with pytest.raises(ValueError, match="specular_halation_boost"):
+        apply_emulsion_optics(
+            scene_mx, eterna.optics, pixel_pitch_um=6.0, specular_halation_boost=0.5
+        )
+
+    # Real camera RAWs expose capture-time scene_clip_ev100 invariant to post-capture `--ev`
+    night_raf = Path("samples/DSCF6709.RAF")
+    if night_raf.is_file():
+        loaded = load_linear_scene(night_raf, max_dimension=512)
+        loaded_plus1 = load_linear_scene(night_raf, ev_compensation=1.0, max_dimension=512)
+        assert loaded.sensor_clip_ceiling == pytest.approx(
+            DEFAULT_RAW_HEADROOM_GAIN * loaded.applied_gain
+        )
+        assert loaded.scene_ev100 is not None and loaded.scene_ev100 < 2.0
+        assert loaded.scene_clip_ev100 is not None and loaded.scene_clip_ev100 < 6.0
+        assert loaded_plus1.scene_clip_ev100 == pytest.approx(loaded.scene_clip_ev100)
+        assert resolve_specular_halation_boost(
+            eterna.optics,
+            sensor_clip_ceiling=loaded.sensor_clip_ceiling,
+            scene_clip_ev100=loaded.scene_clip_ev100,
+        ) == pytest.approx(8.0)
+
+    forest_raf = Path("samples/DSCF4105.RAF")
+    if forest_raf.is_file():
+        loaded_forest = load_linear_scene(forest_raf, max_dimension=512)
+        assert loaded_forest.scene_clip_ev100 is not None
+        boost_forest = resolve_specular_halation_boost(
+            eterna.optics,
+            sensor_clip_ceiling=loaded_forest.sensor_clip_ceiling,
+            scene_clip_ev100=loaded_forest.scene_clip_ev100,
+        )
+        assert 1.0 <= boost_forest <= 2.0

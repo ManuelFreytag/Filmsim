@@ -23,6 +23,7 @@ from src.physics.chemistry import (
     validate_push_stops,
 )
 from src.physics.crystals import DEFAULT_GRAIN_ENGINE, VALID_GRAIN_ENGINES
+from src.physics.optics import resolve_specular_halation_boost
 from src.physics.readout import DEFAULT_READOUT_MODE, VALID_READOUT_MODES
 from src.physics.spectral_luts import DEFAULT_SPECTRAL_UPSAMPLER
 from src.pipeline import (
@@ -188,8 +189,20 @@ def _cmd_develop(args: argparse.Namespace) -> int:
                 wb_mode=wb_mode,
                 grain_engine=args.grain_engine,
                 retain_intermediates=False,
+                sensor_clip_ceiling=scene.sensor_clip_ceiling,
+                scene_clip_ev100=scene.scene_clip_ev100,
+                specular_halation_boost=args.specular_halation,
+            )
+            pipeline = FilmPipeline.from_stock(stock_key, upsampler=args.upsampler)
+            effective_spec_hal = resolve_specular_halation_boost(
+                pipeline.stock.optics,
+                sensor_clip_ceiling=scene.sensor_clip_ceiling,
+                scene_clip_ev100=scene.scene_clip_ev100,
+                specular_halation_boost=args.specular_halation,
             )
             details = [args.format, args.color_space, f"wb={wb_mode}"]
+            if args.specular_halation is not None or effective_spec_hal > 1.0:
+                details.append(f"spec_hal={effective_spec_hal:.1f}x")
             if args.ev != 0.0:
                 details.append(f"ev={args.ev:+.1f}EV")
             if dr_label:
@@ -209,7 +222,6 @@ def _cmd_develop(args: argparse.Namespace) -> int:
             else:
                 details.append(f"{args.samples} spp")
             print(f"Developing {file_path.name} -> [{stock_key}] ({', '.join(details)})...")
-            pipeline = FilmPipeline.from_stock(stock_key, upsampler=args.upsampler)
             result = pipeline.develop(scene.linear_rec2020, config=cfg, input_color_space="rec2020")
             written = save_developed_outputs(
                 result,
@@ -510,6 +522,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-fuji-dr",
         action="store_true",
         help="Disable automatic +1/+2 EV restoration for Fujifilm DR200/DR400 .RAF files",
+    )
+    dev.add_argument(
+        "--specular-halation",
+        type=float,
+        default=None,
+        help=(
+            "Override red-channel specular halation recovery multiplier above 85%% of camera "
+            "RAW clip ceiling (>= 1.0; default: EXIF EV_clip radiometric scaling up to the "
+            "stock YAML cap, e.g. 8.0x at night on eterna_500t, 1.0 disables)"
+        ),
     )
     dev.add_argument(
         "--max-dim",

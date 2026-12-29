@@ -173,6 +173,7 @@ class OpticsSpec:
     mtf_sigma_cyan_4th_um: float | None = None
     halation_radius_cyan_4th_um: float | None = None
     halation_strength_cyan_4th: float | None = None
+    specular_halation_boost: float = 1.0
 
     def layer_params(
         self, n_channels: int
@@ -687,6 +688,10 @@ def _parse_optics_spec(raw_optics: dict[str, Any]) -> OpticsSpec:
         raise ValueError("optics.halation radius_um and strength must have 3 or 4 entries")
     mtf_section = raw_optics["mtf_sigma_um"]
     mtf_4th = float(mtf_section["cyan_4th"]) if mtf_section.get("cyan_4th") is not None else None
+    raw_spec_boost = raw_optics["halation"].get("specular_boost", 1.0)
+    spec_boost = float(raw_spec_boost)
+    if spec_boost < 1.0:
+        raise ValueError(f"optics.halation.specular_boost must be >= 1.0, got {spec_boost}")
     return OpticsSpec(
         mtf_sigma_um=(
             float(mtf_section["red"]),
@@ -698,6 +703,7 @@ def _parse_optics_spec(raw_optics: dict[str, Any]) -> OpticsSpec:
         mtf_sigma_cyan_4th_um=mtf_4th,
         halation_radius_cyan_4th_um=hal_radii[3] if len(hal_radii) == 4 else None,
         halation_strength_cyan_4th=hal_strengths[3] if len(hal_strengths) == 4 else None,
+        specular_halation_boost=spec_boost,
     )
 
 
