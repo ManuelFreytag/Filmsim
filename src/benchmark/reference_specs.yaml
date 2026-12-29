@@ -222,6 +222,18 @@ cross_stock_gates:
     metric: "delta_rms_granularity"
     operator: "<="
     threshold: -2.5
+  - reference_stock: "provia_100f"
+    comparison_stock: "pro_400h"
+    name: "Pro 400H Pastel < Provia Chroma"
+    metric: "delta_mean_chroma_ratio"
+    operator: "<="
+    threshold: -0.10
+  - reference_stock: "provia_100f"
+    comparison_stock: "eterna_500t"
+    name: "ETERNA 500T Muted < Provia Chroma"
+    metric: "delta_mean_chroma_ratio"
+    operator: "<="
+    threshold: -0.05
 
 # Quantitative PASS/FAIL verification gate tolerances
 gate_thresholds:
@@ -249,6 +261,18 @@ gate_thresholds:
   darkroom_scan_ev_cancel_tol_srgb: 0.06
   darkroom_scan_ev_peak_srgb_max: 0.995
   c41_lightbox_orange_rb_delta_min: 0.08
+  hd_midgray_slope_rel_err_max: 0.20
+  halation_half_reach_max_um: 160.0
+  halation_far_red_excess_max: 0.012
+  scanner_white90_min_srgb: 0.835
+  scanner_white90_max_srgb: 0.960
+  scanner_tonal_l_star_span_min: 70.0
+  crossover_highlight_rb_max: 0.045
+  crossover_highlight_grb_max: 0.006
+  crossover_midshadow_rb_max: 0.045
+  crossover_neutral_chroma_max: 10.0
+  planckian_lut_mean_de_max: 5.0
+  planckian_lut_max_de_max: 10.0
 
 # Benchmark execution presets (full datasheet verification vs fast CI/iteration mode)
 presets:

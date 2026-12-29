@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import numpy as np
+
 from src.benchmark.specs import (
     BenchmarkSuiteReport,
     CrossStockGateRule,
@@ -65,6 +67,62 @@ def _skip(
     )
 
 
+def _hd_midgray_slope_rel_err(report: StockBenchmarkReport) -> float | None:
+    """Compute worst per-channel relative slope error over +/-0.25 log10 H around mid-gray."""
+    fit = report.hd.datasheet_fit
+    if fit is None:
+        return None
+    midgray = float(fit.midgray_log10_h)
+    lh_sim = np.asarray(report.hd.log10_h, dtype=np.float64) + midgray
+    lh_ref = np.asarray(fit.datasheet_log10_h, dtype=np.float64)
+    if lh_sim.size < 2 or lh_ref.size < 2:
+        return None
+
+    half_span = 0.25
+    rel_errors: list[float] = []
+    for ch_idx, sim_curve in enumerate(
+        (report.hd.density_c, report.hd.density_m, report.hd.density_y)
+    ):
+        y_sim = np.asarray(sim_curve, dtype=np.float64)
+        y_ref = np.asarray(fit.datasheet_density_rgb[ch_idx], dtype=np.float64)
+        slope_sim = (
+            float(np.interp(midgray + half_span, lh_sim, y_sim))
+            - float(np.interp(midgray - half_span, lh_sim, y_sim))
+        ) / (2.0 * half_span)
+        slope_ref = (
+            float(np.interp(midgray + half_span, lh_ref, y_ref))
+            - float(np.interp(midgray - half_span, lh_ref, y_ref))
+        ) / (2.0 * half_span)
+        if abs(slope_ref) < 1e-6:
+            continue
+        rel_errors.append(abs(slope_sim - slope_ref) / abs(slope_ref))
+    return max(rel_errors) if rel_errors else None
+
+
+def _halation_far_red_excess(report: StockBenchmarkReport) -> float | None:
+    """Compute mean far-field (150-300 um) red optical halation excess from the radial profile."""
+    hal = report.halation
+    if hal is None or not hal.radii_um or not hal.optical_excess_rgb_profile:
+        return None
+    radii = np.asarray(hal.radii_um, dtype=np.float64)
+    profile_red = np.asarray(hal.optical_excess_rgb_profile, dtype=np.float64)[:, 0]
+    far_mask = (radii >= 150.0) & (radii <= 300.0)
+    if not np.any(far_mask):
+        return None
+    return float(np.mean(profile_red[far_mask]))
+
+
+def _patch_srgb_by_name(report: StockBenchmarkReport) -> dict[str, tuple[float, float, float]]:
+    """Map ColorChecker patch names to encoded output sRGB triplets."""
+    return {patch.name: patch.output_srgb_encoded for patch in report.colorimetry.patches}
+
+
+def _channel_tint(rgb: tuple[float, float, float]) -> tuple[float, float]:
+    """Return `(R - B, G - avg(R, B))` neutral-axis drift metrics for an encoded sRGB triplet."""
+    r_val, g_val, b_val = rgb
+    return (r_val - b_val, g_val - 0.5 * (r_val + b_val))
+
+
 def _stock_gates(
     report: StockBenchmarkReport,
     ref: DatasheetReference | None,
@@ -104,6 +162,19 @@ def _stock_gates(
                 ),
             ]
         )
+        slope_rel_err = _hd_midgray_slope_rel_err(report)
+        if slope_rel_err is not None:
+            slope_max = thresholds.hd_midgray_slope_rel_err_max
+            checks.append(
+                _check(
+                    scope=scope,
+                    pillar="Sensitometry",
+                    name="H&D Mid-Gray Slope",
+                    passed=slope_rel_err <= slope_max,
+                    measured=f"{slope_rel_err * 100.0:.1f}%",
+                    target=f"<= {slope_max * 100.0:.0f}%",
+                )
+            )
     else:
         reason = "Nominal push=0 & digitized curve required"
         checks.extend(
@@ -342,6 +413,22 @@ def _stock_gates(
         )
     )
 
+    hal = report.halation
+    far_red = _halation_far_red_excess(report)
+    if hal is not None and far_red is not None:
+        reach_max = thresholds.halation_half_reach_max_um
+        far_max = thresholds.halation_far_red_excess_max
+        checks.append(
+            _check(
+                scope=scope,
+                pillar="Acutance & Optics",
+                name="Halation Spread & Far-Field Cap",
+                passed=(hal.optical_halo_half_reach_um <= reach_max and far_red <= far_max),
+                measured=f"reach={hal.optical_halo_half_reach_um:.1f} um, farR={far_red:.2e}",
+                target=f"reach<={reach_max:.0f} um, farR<={far_max:.2e}",
+            )
+        )
+
     # Colorimetry & Hard Safety Rails
     col = report.colorimetry
     neut_srgb_max = thresholds.neutral_srgb_spread_max
@@ -395,20 +482,94 @@ def _stock_gates(
         ]
     )
 
-    planckian = col.planckian_sweep
-    if planckian is not None:
+    patches_by_name = _patch_srgb_by_name(report)
+    if readout_mode == "scanner" and nominal_push and "White 90%" in patches_by_name:
+        w90_luma = sum(patches_by_name["White 90%"]) / 3.0
+        l_span = col.colorchecker_tonal_l_star_span
+        w_min = thresholds.scanner_white90_min_srgb
+        w_max = thresholds.scanner_white90_max_srgb
+        span_min = thresholds.scanner_tonal_l_star_span_min
         checks.append(
             _check(
                 scope=scope,
                 pillar="Colorimetry",
-                name="Planckian b* Monotonicity",
-                passed=planckian.is_b_star_monotonic_direct and planckian.is_b_star_monotonic_lut,
-                measured=(
-                    f"dir={planckian.is_b_star_monotonic_direct}, "
-                    f"lut={planckian.is_b_star_monotonic_lut}"
-                ),
-                target="True / True",
+                name="Scanned Tone Span",
+                passed=(w_min <= w90_luma <= w_max and l_span >= span_min),
+                measured=f"W90={w90_luma:.3f}, L*={l_span:.1f}",
+                target=f"W90={w_min:.2f}..{w_max:.2f}, L*>={span_min:.0f}",
             )
+        )
+
+    if (
+        report.neutral_axis_mode == "midgray_anchored"
+        and readout_mode == "scanner"
+        and nominal_push
+        and {"White 90%", "Neutral 8", "Neutral 3.5"} <= set(patches_by_name)
+    ):
+        w90_rb, w90_grb = _channel_tint(patches_by_name["White 90%"])
+        n8_rb, n8_grb = _channel_tint(patches_by_name["Neutral 8"])
+        n35_rb, _ = _channel_tint(patches_by_name["Neutral 3.5"])
+        hi_rb = max(abs(w90_rb), abs(n8_rb))
+        hi_grb = max(abs(w90_grb), abs(n8_grb))
+        midsh_rb = abs(n35_rb)
+        max_c = col.neutral_max_chroma_ab
+        checks.append(
+            _check(
+                scope=scope,
+                pillar="Colorimetry",
+                name="Highlight/Shadow Neutral Crossover",
+                passed=(
+                    hi_rb <= thresholds.crossover_highlight_rb_max
+                    and hi_grb <= thresholds.crossover_highlight_grb_max
+                    and midsh_rb <= thresholds.crossover_midshadow_rb_max
+                    and max_c <= thresholds.crossover_neutral_chroma_max
+                ),
+                measured=(
+                    f"hiRB={hi_rb:.3f}, hiGRB={hi_grb:.4f}, shRB={midsh_rb:.3f}, C*={max_c:.2f}"
+                ),
+                target=(
+                    f"hiRB<={thresholds.crossover_highlight_rb_max:.3f}, "
+                    f"hiGRB<={thresholds.crossover_highlight_grb_max:.3f}, "
+                    f"shRB<={thresholds.crossover_midshadow_rb_max:.3f}, "
+                    f"C*<={thresholds.crossover_neutral_chroma_max:.0f}"
+                ),
+            )
+        )
+
+    planckian = col.planckian_sweep
+    if planckian is not None:
+        mean_de = planckian.lut_vs_direct_mean_delta_e2000
+        max_de = planckian.lut_vs_direct_max_delta_e2000
+        checks.extend(
+            [
+                _check(
+                    scope=scope,
+                    pillar="Colorimetry",
+                    name="Planckian b* Monotonicity",
+                    passed=(
+                        planckian.is_b_star_monotonic_direct and planckian.is_b_star_monotonic_lut
+                    ),
+                    measured=(
+                        f"dir={planckian.is_b_star_monotonic_direct}, "
+                        f"lut={planckian.is_b_star_monotonic_lut}"
+                    ),
+                    target="True / True",
+                ),
+                _check(
+                    scope=scope,
+                    pillar="Colorimetry",
+                    name="Planckian LUT vs Direct",
+                    passed=(
+                        mean_de <= thresholds.planckian_lut_mean_de_max
+                        and max_de <= thresholds.planckian_lut_max_de_max
+                    ),
+                    measured=f"mean={mean_de:.2f}, max={max_de:.2f} dE2000",
+                    target=(
+                        f"mean<={thresholds.planckian_lut_mean_de_max:.1f}, "
+                        f"max<={thresholds.planckian_lut_max_de_max:.1f}"
+                    ),
+                ),
+            ]
         )
     else:
         checks.append(

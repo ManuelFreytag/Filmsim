@@ -117,6 +117,18 @@ class GateThresholds:
     darkroom_scan_ev_cancel_tol_srgb: float = 0.06
     darkroom_scan_ev_peak_srgb_max: float = 0.995
     c41_lightbox_orange_rb_delta_min: float = 0.08
+    hd_midgray_slope_rel_err_max: float = 0.20
+    halation_half_reach_max_um: float = 160.0
+    halation_far_red_excess_max: float = 0.012
+    scanner_white90_min_srgb: float = 0.835
+    scanner_white90_max_srgb: float = 0.960
+    scanner_tonal_l_star_span_min: float = 70.0
+    crossover_highlight_rb_max: float = 0.045
+    crossover_highlight_grb_max: float = 0.006
+    crossover_midshadow_rb_max: float = 0.045
+    crossover_neutral_chroma_max: float = 10.0
+    planckian_lut_mean_de_max: float = 5.0
+    planckian_lut_max_de_max: float = 10.0
 
 
 @dataclass(frozen=True)

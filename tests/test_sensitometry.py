@@ -17,8 +17,15 @@ from PIL import Image
 from src.benchmark import (
     BenchmarkSuiteReport,
     ColorimetryAuditResult,
+    ColorPatchAudit,
+    CrossStockSeparationAudit,
     GranularityResult,
+    HalationProfileResult,
+    HDChannelFitAudit,
     HDCharacteristicResult,
+    HDDatasheetFitResult,
+    HDRegionError,
+    PlanckianSweepAuditResult,
     SlantedEdgeMTFResult,
     StockBenchmarkReport,
     circular_aperture_kernel,
@@ -1817,3 +1824,273 @@ def test_eterna_500t_sensitometry_halation_3200k_and_midgray_gates() -> None:
     assert all(g.status == "PASS" for g in dm_gates), [
         (g.name, g.measured, g.target) for g in dm_gates if g.status != "PASS"
     ]
+
+
+def _make_dummy_patch(name: str, rgb: tuple[float, float, float]) -> ColorPatchAudit:
+    """Build a minimal `ColorPatchAudit` carrying encoded output sRGB for gate unit tests."""
+    return ColorPatchAudit(
+        name=name,
+        category="colorchecker_neutral",
+        input_linear_srgb=rgb,
+        output_linear_display_rgb=rgb,
+        output_srgb_encoded=rgb,
+        unclipped_linear_srgb=rgb,
+        cmy_net_density=(0.5, 0.5, 0.5),
+        delta_e_2000=0.0,
+        hue_shift_deg=0.0,
+        clipping_hue_twist_deg=0.0,
+        chroma_in=0.0,
+        chroma_out=0.0,
+        is_out_of_srgb_gamut=False,
+    )
+
+
+def test_blindspot_gates_catch_c41_regressions() -> None:
+    """Verify newly added gates pass healthy metrics and FAIL on each historical C-41 defect."""
+    empty_err = HDRegionError(rms_od=0.02, max_abs_od=0.04, n_points=5)
+    ch_audit = HDChannelFitAudit(
+        channel="red",
+        overall=empty_err,
+        toe=empty_err,
+        midscale=empty_err,
+        shoulder=empty_err,
+        d_max_measured=2.0,
+        d_max_datasheet=2.0,
+    )
+    log_h = (-1.0, -0.25, 0.0, 0.25, 1.0)
+    ref_curve = (0.50, 0.90, 1.07, 1.24, 1.65)
+    fit_ok = HDDatasheetFitResult(
+        source="synthetic",
+        midgray_log10_h=0.0,
+        channels=(ch_audit, replace(ch_audit, channel="green"), replace(ch_audit, channel="blue")),
+        overall_rms_od=0.03,
+        overall_max_abs_od=0.06,
+        datasheet_log10_h=log_h,
+        datasheet_density_rgb=(ref_curve, ref_curve, ref_curve),
+    )
+    hd_ok = HDCharacteristicResult(
+        log10_h=log_h,
+        exposure_linear=(0.018, 0.10, 0.18, 0.32, 1.8),
+        ev_relative=(-3.32, -0.83, 0.0, 0.83, 3.32),
+        density_c=ref_curve,
+        density_m=ref_curve,
+        density_y=ref_curve,
+        density_visual=ref_curve,
+        d_min_visual=0.50,
+        d_max_visual=2.03,
+        d_min_cmy=(0.50, 0.50, 0.50),
+        d_max_cmy=(2.31, 2.31, 2.31),
+        midgray_density_visual=1.07,
+        midgray_density_cmy=(1.07, 1.07, 1.07),
+        gamma_midscale=0.58,
+        gamma_midscale_cmy=(0.58, 0.58, 0.58),
+        gamma_max=0.68,
+        exposure_latitude_stops=8.5,
+        log10_h_latitude_low=-1.0,
+        log10_h_latitude_high=1.5,
+        max_channel_mismatch_od=0.10,
+        exposure_at_net_d1=0.16,
+        densitometry_mode="status_m",
+        midgray_log10_h=0.0,
+        datasheet_fit=fit_ok,
+    )
+    gran_ok = GranularityResult(
+        aperture_diameter_um=48.0,
+        sample_pitch_um=0.25,
+        patch_size_px=256,
+        exposure_at_net_d1=0.16,
+        measured_net_density_visual=1.0,
+        rms_visual=4.1,
+        rms_cmy=(4.1, 4.1, 4.1),
+        datasheet_rms_target=4,
+        selwyn_formats=(),
+        selwyn_ratio_apsc_to_35mm=1.45,
+        selwyn_ratio_645_to_35mm=0.67,
+    )
+    mtf_ok = SlantedEdgeMTFResult(
+        pixel_pitch_um=3.0,
+        edge_angle_deg=5.0,
+        frequencies_cymm=(1.0, 10.0, 40.0),
+        mtf_visual=(1.0, 1.02, 0.5),
+        mtf_red=(1.0, 1.0, 0.4),
+        mtf_green=(1.0, 1.02, 0.5),
+        mtf_blue=(1.0, 1.04, 0.6),
+        mackie_peak_5_15_cymm=1.02,
+        mackie_peak_freq_cymm=10.0,
+        mackie_boost_over_optics_5_15=0.05,
+        mtf_at_10_cymm=1.02,
+        mtf_at_30_cymm=0.70,
+        mtf_at_50_cymm=0.40,
+        mtf_50_freq_cymm=40.0,
+        mtf_50_freq_rgb_cymm=(36.0, 45.0, 62.0),
+        optics_energy_conservation_err=0.0,
+    )
+    hal_ok = HalationProfileResult(
+        pixel_pitch_um=3.0,
+        point_radius_um=6.0,
+        peak_exposure=10.0,
+        background_exposure=0.01,
+        core_density_visual=2.0,
+        bg_density_visual=0.5,
+        optical_halo_excess_rgb_30_100=(0.028, 0.014, 0.001),
+        optical_halo_r_to_b_ratio=27.0,
+        optical_halo_half_reach_um=92.0,
+        halo_density_lift_visual_30_100=0.077,
+        halo_density_lift_cmy_30_100=(0.144, 0.060, 0.005),
+        radii_um=(50.0, 180.0, 240.0),
+        optical_excess_rgb_profile=(
+            (0.028, 0.014, 0.001),
+            (0.009, 0.004, 0.0),
+            (0.008, 0.003, 0.0),
+        ),
+    )
+    planckian_ok = PlanckianSweepAuditResult(
+        temperatures_k=(3200.0, 5500.0),
+        reference_white_k=3200.0,
+        points=(),
+        neutral_5500k_direct_chroma_ab=0.3,
+        neutral_5500k_lut_chroma_ab=0.6,
+        neutral_5500k_lut_srgb_spread=0.005,
+        direct_max_bend_deg=20.0,
+        direct_max_bend_temp_k=5500.0,
+        lut_max_bend_deg=35.0,
+        lut_max_bend_temp_k=3200.0,
+        lut_vs_direct_mean_delta_e2000=3.8,
+        lut_vs_direct_max_delta_e2000=5.4,
+        is_b_star_monotonic_direct=True,
+        is_b_star_monotonic_lut=True,
+    )
+    col_ok = ColorimetryAuditResult(
+        neutral_ramp_exposures=(0.18,),
+        neutral_actinic_max_rel_spread=1e-6,
+        neutral_srgb_max_spread=0.003,
+        neutral_max_chroma_ab=8.5,
+        midgray_srgb=(0.465, 0.463, 0.463),
+        colorchecker_mean_delta_e2000=4.0,
+        colorchecker_mean_chroma_ratio=0.91,
+        colorchecker_mean_abs_hue_shift_deg=3.0,
+        colorchecker_max_abs_hue_shift_deg=10.0,
+        colorchecker_gamut_clip_rate=0.0,
+        primary_max_abs_hue_shift_deg=5.0,
+        primary_max_clipping_hue_twist_deg=0.03,
+        primary_gamut_clip_rate=0.5,
+        patches=(
+            _make_dummy_patch("White 90%", (0.905, 0.888, 0.877)),
+            _make_dummy_patch("Neutral 8", (0.841, 0.829, 0.819)),
+            _make_dummy_patch("Neutral 3.5", (0.301, 0.320, 0.328)),
+        ),
+        colorchecker_tonal_l_star_span=72.8,
+        planckian_sweep=planckian_ok,
+    )
+    report_ok = StockBenchmarkReport(
+        stock_key="eterna_500t",
+        stock_name="Fujicolor ETERNA 500T",
+        stock_code="8573",
+        datasheet_ref="KB-501E",
+        iso=500,
+        d_max_target=2.41,
+        rms_granularity_target=4,
+        hd=hd_ok,
+        granularity=gran_ok,
+        mtf=mtf_ok,
+        colorimetry=col_ok,
+        elapsed_seconds=1.0,
+        halation=hal_ok,
+        process="C-41",
+        neutral_axis_mode="midgray_anchored",
+    )
+
+    def _gate_status(
+        rep: StockBenchmarkReport,
+        gate_name: str,
+        cross: tuple[CrossStockSeparationAudit, ...] = (),
+    ) -> str:
+        suite = BenchmarkSuiteReport(
+            generated_utc="2026-12-29T00:00:00Z",
+            seed=1,
+            fast_mode=False,
+            stocks=(rep,),
+            cross_stock_separation=cross,
+        )
+        matches = [g.status for g in evaluate_benchmark_gates(suite) if g.name == gate_name]
+        assert matches, f"Gate '{gate_name}' missing"
+        return matches[0]
+
+    # Healthy baseline passes every new gate
+    assert _gate_status(report_ok, "H&D Mid-Gray Slope") == "PASS"
+    assert _gate_status(report_ok, "Halation Spread & Far-Field Cap") == "PASS"
+    assert _gate_status(report_ok, "Scanned Tone Span") == "PASS"
+    assert _gate_status(report_ok, "Highlight/Shadow Neutral Crossover") == "PASS"
+    assert _gate_status(report_ok, "Planckian LUT vs Direct") == "PASS"
+
+    # 1. Mid-gray Blue slope collapse (old ETERNA 500T 0 EV flat spot)
+    bad_blue = (0.50, 0.96, 1.07, 1.18, 1.65)
+    assert (
+        _gate_status(
+            replace(report_ok, hd=replace(hd_ok, density_y=bad_blue)), "H&D Mid-Gray Slope"
+        )
+        == "FAIL"
+    )
+
+    # 2. Bloated red halation spread & shadow fog (old ETERNA 500T 290 um / 0.30)
+    bad_hal = replace(
+        hal_ok,
+        optical_halo_half_reach_um=206.0,
+        optical_excess_rgb_profile=(
+            (0.024, 0.014, 0.001),
+            (0.015, 0.006, 0.0),
+            (0.014, 0.005, 0.0),
+        ),
+    )
+    assert (
+        _gate_status(replace(report_ok, halation=bad_hal), "Halation Spread & Far-Field Cap")
+        == "FAIL"
+    )
+
+    # 3. Dull, flat scanned whites (old Pro 400H W90=0.809, L*=69.7)
+    bad_tone = replace(
+        col_ok,
+        patches=(_make_dummy_patch("White 90%", (0.809, 0.809, 0.809)),),
+        colorchecker_tonal_l_star_span=69.7,
+    )
+    assert _gate_status(replace(report_ok, colorimetry=bad_tone), "Scanned Tone Span") == "FAIL"
+
+    # 4. Salmon-pink highlight crossover (old ETERNA 500T N8 R-B=+0.073, G-avg=-0.011)
+    bad_cross = replace(
+        col_ok,
+        patches=(
+            _make_dummy_patch("White 90%", (0.904, 0.876, 0.858)),
+            _make_dummy_patch("Neutral 8", (0.838, 0.791, 0.766)),
+            _make_dummy_patch("Neutral 3.5", (0.286, 0.313, 0.332)),
+        ),
+    )
+    assert (
+        _gate_status(
+            replace(report_ok, colorimetry=bad_cross), "Highlight/Shadow Neutral Crossover"
+        )
+        == "FAIL"
+    )
+
+    # 5. Severe Planckian LUT vs Direct divergence
+    bad_ps = replace(planckian_ok, lut_vs_direct_mean_delta_e2000=6.2)
+    assert (
+        _gate_status(
+            replace(report_ok, colorimetry=replace(col_ok, planckian_sweep=bad_ps)),
+            "Planckian LUT vs Direct",
+        )
+        == "FAIL"
+    )
+
+    # 6. Cross-stock chroma ceiling catches ETERNA jumping to Provia-like saturation (v2 dCR=-0.014)
+    bad_sep = (
+        CrossStockSeparationAudit(
+            reference_stock="provia_100f",
+            comparison_stock="eterna_500t",
+            delta_mean_chroma_ratio=-0.014,
+            sector_chroma_deltas={},
+            delta_peak_gamma=-1.3,
+            delta_d_max_visual=-1.2,
+            delta_rms_granularity=-3.9,
+        ),
+    )
+    assert _gate_status(report_ok, "ETERNA 500T Muted < Provia Chroma", cross=bad_sep) == "FAIL"
