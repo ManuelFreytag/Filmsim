@@ -39,22 +39,25 @@ def _compute_slanted_edge_mtf_1d(
     roi_height, roi_width = roi.shape
 
     c_mid = roi_width // 2
-    search_half = min(roi_width // 3, int(round(0.5 * roi_height * abs(expected_slope) + 32)))
-    xs_sub = np.arange(c_mid - search_half, c_mid + search_half - 1, dtype=np.float64) + 0.5
+    edge_half = max(12, int(round(36.0 / max(pixel_pitch_um, 1.0))))
     ys_rows = np.arange(roi_height, dtype=np.float64)
     centroids = np.empty(roi_height, dtype=np.float64)
 
     for row_idx in range(roi_height):
-        strip = roi[row_idx, c_mid - search_half : c_mid + search_half]
+        row_expected_x = c_mid + expected_slope * (row_idx - 0.5 * roi_height)
+        x_lo = max(0, int(math.floor(row_expected_x)) - edge_half)
+        x_hi = min(roi_width, int(math.ceil(row_expected_x)) + edge_half + 1)
+        strip = roi[row_idx, x_lo:x_hi]
         deriv = np.maximum(np.diff(strip), 0.0)
         weight_sum = float(np.sum(deriv))
         if weight_sum > 1e-9:
+            xs_sub = np.arange(x_lo, x_hi - 1, dtype=np.float64) + 0.5
             centroids[row_idx] = float(np.sum(xs_sub * deriv) / weight_sum)
         else:
-            centroids[row_idx] = c_mid + expected_slope * (row_idx - 0.5 * roi_height)
+            centroids[row_idx] = row_expected_x
 
     slope_fit, intercept_fit = np.polyfit(ys_rows, centroids, 1)
-    if abs(slope_fit - expected_slope) > 0.05:
+    if abs(slope_fit - expected_slope) > 0.005:
         slope_fit = expected_slope
         intercept_fit = float(np.median(centroids - expected_slope * ys_rows))
 
