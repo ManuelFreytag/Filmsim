@@ -29,7 +29,9 @@ Each frame goes through the same physical journey as real analog film (E-6 rever
 
 ## Included Film Stocks
 
-Currently includes three datasheet-calibrated **E-6 Color Reversal (slide)** emulsions and two **C-41 Color Negative** emulsions for direct comparison against **Fujifilm X-S20** in-camera Film Simulations:
+Currently includes three datasheet-calibrated **E-6 Color Reversal (slide)** emulsions and two **C-41 Color Negative** emulsions for direct comparison against **Fujifilm X-S20** in-camera Film Simulations.
+
+> **Practical Guide — [Film Stock Quirks & What to Expect](./docs/05-film-stock-quirks.md):** Plain-English breakdown of each stock's real-world behavior, modeling tradeoffs (RAW highlight clipping, `arctic2026` vs. `athanor`, EXIF-scaled night halation, C-41 cross-processing), and which CLI flags steer each look.
 
 ### `provia_100f` — Fujichrome Provia 100F (`RDP III`, ISO 100, RMS 8, $D_{\max} = 3.35$)
 Best all-rounder for everyday photography, travel, street scenes, architecture, and portraits where accurate, believable color matters. Its balanced neutral-to-crisp palette keeps skin tones natural and highlights clean, while still delivering classic slide-film depth, ultra-fine grain, and rich blacks. It handles bright daylight, overcast skies, and mixed contrast more forgivingly than Velvia, giving you noticeably more breathing room in highlights and shadows. Reach for Provia when you want a refined, true-to-life look that elevates a scene without overpowering it.
@@ -153,9 +155,10 @@ uv run filmsim develop samples/portrait.RAF --stock pro_400h --ev +2.0 --scan-ev
 # 10. Fast O(1) Campbell grain engine for rapid previews (~2.5s on 26 MP vs. ~25s exact)
 uv run filmsim develop samples/DSCF0001.RAF --stock pro_400h --grain-engine campbell
 
-# 11. Cinematic remjet-off ETERNA 500T (balanced with --wb as-shot, or raw 3200K tungsten with --wb daylight)
+# 11. Cinematic remjet-off ETERNA 500T (balanced with --wb as-shot, raw 3200K tungsten with --wb daylight, or disable auto night halation boost)
 uv run filmsim develop samples/night_street.RAF --stock eterna_500t --wb daylight
 uv run filmsim develop samples/portrait.RAF --stock eterna_500t --wb as-shot --ev +1.0 --scan-ev -1.0
+uv run filmsim develop samples/night_street.RAF --stock eterna_500t --specular-halation 1.0
 ```
 
 ### `filmsim develop` Options
@@ -173,6 +176,7 @@ uv run filmsim develop samples/portrait.RAF --stock eterna_500t --wb as-shot --e
 | `--wb` | `as-shot` | White balance mode: `as-shot` (uses camera WB), `daylight` (fixed 5500K emulsion balance that preserves natural warm sunset/tungsten or cool shade casts), or `auto` (grey-world). |
 | `--auto-exposure` | off | Auto-meters the frame's geometric mean to middle gray—handy when batch-developing unevenly exposed RAWs. |
 | `--no-fuji-dr` | off | By default, Fujifilm `DR200`/`DR400` `.RAF` underexposure is automatically restored (+1/+2 EV); pass this flag to keep raw sensor brightness as-is. |
+| `--specular-halation` | stock/EXIF | Override red-only specular halation recovery above 85% of camera RAW clip ceiling (`>= 1.0`). Defaults to automatic EXIF brightness scaling up to the stock cap (`8.0x` at night on `eterna_500t`, `1.0x` on AHU stocks); pass `1.0` to disable. |
 | `--color-space` | `srgb` | Output display gamut with embedded ICC profile: `srgb` (smooth hue-preserving gamut compression) or `p3` (wide-gamut Display-P3 16-bit TIFF/JPEG). |
 | `--max-dim` | full res | Caps the long edge in pixels (e.g., `2000`) for quick preview renders before committing to a full-resolution run. |
 | `--samples` | `12` | Sub-pixel Monte Carlo rays per pixel in the `exact` Metal crystal kernel. Use `4`–`6` for fast drafts or `24`+ for ultra-clean print masters. Ignored when `--grain-engine campbell` is active. |
@@ -231,3 +235,4 @@ While Spektrafilm focuses on spectral color-negative and darkroom print workflow
 - **[docs/02-physics-and-compute-engines.md](./docs/02-physics-and-compute-engines.md)** — Compute/physics engine benchmark for Apple M2 Pro (16 GB UMA)
 - **[docs/03-poc-architecture-and-tradeoffs.md](./docs/03-poc-architecture-and-tradeoffs.md)** — POC architecture & core engineering tradeoffs
 - **[docs/04-grain-engines.md](./docs/04-grain-engines.md)** — Explicit `--grain-engine` modes (`exact` vs. `campbell`), math & tradeoffs
+- **[docs/05-film-stock-quirks.md](./docs/05-film-stock-quirks.md)** — Plain-English guide to pipeline tradeoffs, per-stock quirks, and CLI levers across all bundled stocks
