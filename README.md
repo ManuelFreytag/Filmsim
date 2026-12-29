@@ -19,10 +19,10 @@ Each frame goes through the same physical journey as real analog film (E-6 rever
    Real film is a stack of cloudy gelatin layers on a plastic base. Light scatters softly as it travels through the layers (natural micro-softness / MTF), and bright highlights punch through to the back of the film and bounce back into the red layer, creating subtle **halation**.
 
 3. **The chemical bath & edge micro-contrast** ([`chemistry.py`](./src/physics/chemistry.py))  
-   In the E-6 First Developer tank, bright areas locally exhaust the developer. Fresh developer from adjacent dark areas spills across high-contrast edges, creating natural **adjacency micro-contrast** ("3D pop") without digital sharpening halos. At the same time, released iodide ions cross into neighboring color layers (**inter-image effects**), producing clean, deep color separation.
+   In the developer tank (E-6 First Developer or C-41 Color Developer), bright areas locally exhaust the developer. Fresh developer from adjacent dark areas spills across high-contrast edges, creating natural **adjacency micro-contrast** ("3D pop") without digital sharpening halos. At the same time, released iodide ions and DIR inhibitors (including Fujifilm's 4th cyan-sensitive DIR layer on Pro 400H) cross into neighboring color layers (**inter-image effects**), producing clean, deep color separation.
 
 4. **Billions of crystals turning into CMY dye clouds** ([`crystals.py`](./src/physics/crystals.py))  
-   `filmsim` procedurally simulates billions of microscopic silver-halide crystals across the frame, each with its own size and sensitivity. Because slide film is a reversal process, the *unexposed* crystals become overlapping **Cyan, Magenta, and Yellow dye clouds**. Tone curve, sharpness, and organic format-dependent grain all come directly from this step—and you can zoom in with `--microscope` to inspect individual sub-micron dye clouds.
+   `filmsim` procedurally simulates billions of microscopic silver-halide crystals across the frame, each with its own size and sensitivity. On E-6 slide film, the *unexposed* crystals form overlapping **Cyan, Magenta, and Yellow dye clouds**; on C-41 color negative film, the *exposed* crystals form dye clouds in proportion to light while consuming the colored-coupler orange mask. Tone curve, sharpness, and organic format-dependent grain all come directly from this step—and you can zoom in with `--microscope` to inspect individual sub-micron dye clouds.
 
 5. **Scanning or viewing the film** ([`readout/`](./src/physics/readout/), [`export.py`](./src/utils/export.py))  
    Finally, a narrowband RGB film scanner (`--readout scanner`, default — inverting C-41's colored-coupler orange mask with Frontier/Noritsu-style tone and `--scan-ev` printer-light control) or standardized **D55 daylight lightbox** (`--readout lightbox`) reads the stacked CMY dye clouds using the physical Beer-Lambert law, converting the finished image into an ICC-profiled JPEG (or optional 16-bit TIFF via `--export`).
@@ -116,7 +116,7 @@ Because `filmsim` simulates real physical parameters, a few flags let you steer 
 # General use: Create JPG files for all RAW files in samples and all available stocks
 uv run filmsim develop samples --stock all
 
-# 1. Fast test strip: compare both stocks quickly as ~2000px JPEGs before full-res export
+# 1. Fast test strip: compare all bundled stocks quickly as ~2000px JPEGs before full-res export
 uv run filmsim develop samples/DSCF0001.RAF --stock all --max-dim 2000
 
 # 2. Authentic golden hour, blue hour, or night-street mood (locks film to fixed 5500K daylight balance)
@@ -133,9 +133,10 @@ uv run filmsim develop samples/overcast.RAF --stock provia_100f --ev +0.3
 # 5. Auto-meter tricky or dark RAWs to middle gray
 uv run filmsim develop samples/underexposed.RAF --stock provia_100f --auto-exposure
 
-# 6. E-6 push/pull processing & stand agitation for punchier contrast and Mackie-line edge pop
+# 6. Push/pull processing & stand agitation for punchier contrast and Mackie-line edge pop
 uv run filmsim develop samples/dusk.RAF --stock provia_100f --push +1 --agitation intermittent
 uv run filmsim develop samples/architecture.RAF --stock provia_100f --agitation stand
+uv run filmsim develop samples/dusk.RAF --stock pro_400h --ev -1.0 --push +1 --agitation intermittent
 
 # 7. Archival wide-gamut Display-P3 16-bit print master (higher crystal sampling, TIFF only)
 uv run filmsim develop samples/hero.RAF --stock velvia_50 --format 645 --color-space p3 --samples 24 --export tiff
@@ -158,8 +159,8 @@ uv run filmsim develop samples/DSCF0001.RAF --stock pro_400h --grain-engine camp
 | `--format` | `35mm` | Physical film gate size (`apsc`, `35mm`, `645`). Larger formats shrink crystal/grain size relative to the frame and increase perceived micro-detail. |
 | `--ev` | `0.0` | Exposure compensation in stops (e.g., `-0.3`, `+0.5`, `+2.0`). Essential on slide film to protect highlights or on C-41 to overexpose for open shadows. |
 | `--scan-ev` | `0.0` | C-41 virtual scanner printer-light density offset in stops (`-4.0` to `+4.0`). Pair `--ev +2.0 --scan-ev -2.0` to shift the negative up its H&D curve while restoring midtone brightness. Also supported on `filmsim benchmark` and `filmsim test-target`. |
-| `--push` | `0.0` | E-6 First-Developer push/pull in stops (`-1.0` to `+2.0`). Pushing (`+1`, `+2`) extends First-Dev time to lift effective speed and steepen slide contrast; pulling (`-1`) softens contrast. Also supported on `filmsim benchmark`. |
-| `--agitation` | `rotary` | E-6 First-Developer agitation regime: `rotary` (continuous lab agitation, subtle acutance), `intermittent` (hand-tank inversion), or `stand` (minimal replenishment for pronounced Mackie-line border micro-contrast with unchanged mid-gray). Also supported on `filmsim benchmark`. |
+| `--push` | `0.0` | Developer push/pull in stops (`-1.0` to `+2.0`). Pushing (`+1`, `+2`) extends development to lift effective speed and steepen contrast; pulling (`-1`) softens contrast. On C-41 negatives, pushing a `0 EV` frame increases negative density, so pair naturally with `--ev -1 --push +1` (pushing underexposed film) or `--push +1 --scan-ev -1` (adding contrast at nominal exposure). Also supported on `filmsim benchmark`. |
+| `--agitation` | `rotary` | Developer agitation regime (E-6 & C-41): `rotary` (continuous lab agitation, subtle acutance), `intermittent` (hand-tank inversion), or `stand` (minimal replenishment for pronounced Mackie-line border micro-contrast with unchanged mid-gray). Also supported on `filmsim benchmark`. |
 | `--readout` | `scanner` | Stage 5 film readout model: `scanner` (narrowband RGB film scanner for deep blacks and clean whites) or `lightbox` (physical D55 viewing table). Also supported on `filmsim test-target` and `filmsim benchmark`. |
 | `--upsampler` | `arctic2026` | Stage 1 spectral upsampling LUT: `arctic2026` (`arctic2026beta04`), `athanor` (`athanor2027`), or a local `.toml` descriptor path. Built-in CC BY-SA 4.0 LUTs are fetched from [`filmsim-spectral-luts`](https://github.com/ManuelFreytag/filmsim-spectral-luts), cached locally (`FILMSIM_CACHE_DIR`), and SHA-256 verified on first use. |
 | `--wb` | `as-shot` | White balance mode: `as-shot` (uses camera WB), `daylight` (fixed 5500K emulsion balance that preserves natural warm sunset/tungsten or cool shade casts), or `auto` (grey-world). |
@@ -194,7 +195,7 @@ On real film, none of those qualities are separate—they are **side effects of 
 
 [AaronFilm](https://www.aanalog.co/products/#aaronfilm) (by Aanalog) is a physics-based iOS camera and darkroom app that simulates ~14.7 billion silver-halide crystals on iPhone RAW/ProRAW files, featuring tungsten-inspired stocks (like *Liminal 640T*) and a built-in **Grain Microscope**.
 
-`filmsim` is directly inspired by AaronFilm's crystal-level simulation and Grain Microscope, bringing that approach to desktop Apple Silicon Macs with full 36-band spectral physics, 9 emulsion sub-layers, 2D chemical diffusion, and datasheet-calibrated Fujichrome E-6 slide stocks.
+`filmsim` is directly inspired by AaronFilm's crystal-level simulation and Grain Microscope, bringing that approach to desktop Apple Silicon Macs with full 36-band spectral physics, 9 emulsion sub-layers, 2D chemical diffusion, and datasheet-calibrated Fujifilm E-6 slide and C-41 color negative stocks.
 
 </details>
 
@@ -203,7 +204,7 @@ On real film, none of those qualities are separate—they are **side effects of 
 
 [Spektrafilm](https://github.com/andreavolpato/spektrafilm) (created by Andrea Volpato, formerly `agx-emulsion`) is an open-source, physically based spectral film simulator with integrations for DaVinci Resolve (OFX), Darktable, and the web app Negs. It models manufacturer spectral sensitivity curves, dye couplers, halation, and negative-to-print darkroom pipelines from scratch.
 
-While Spektrafilm focuses on spectral color-negative and darkroom print workflows with statistical grain, `filmsim` pairs spectral datasheet modeling with procedural per-crystal Monte Carlo dye-cloud rendering and 2D reaction-diffusion chemistry, currently focused on E-6 color reversal (slide) emulsions.
+While Spektrafilm focuses on spectral color-negative and darkroom print workflows with statistical grain, `filmsim` pairs spectral datasheet modeling with procedural per-crystal Monte Carlo dye-cloud rendering and 2D reaction-diffusion chemistry across both E-6 slide and C-41 color negative emulsions.
 
 </details>
 

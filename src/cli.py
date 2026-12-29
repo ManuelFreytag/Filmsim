@@ -299,7 +299,9 @@ def _format_darkroom_matrix_line(matrix_result: DarkroomMatrixStockResult) -> st
     if "stand" in agit_by_mode:
         lift_pct = agit_by_mode["stand"].mackie_boost_over_optics_5_15 * 100.0
         matrix_parts.append(f"stand_lift={lift_pct:+.1f}%")
-    if "scanner" in readout_by_mode and "lightbox" in readout_by_mode:
+    if matrix_result.scan_ev_cancel_1ev_err_srgb is not None:
+        matrix_parts.append(f"cancel1EV={matrix_result.scan_ev_cancel_1ev_err_srgb:.3f}")
+    elif "scanner" in readout_by_mode and "lightbox" in readout_by_mode:
         delta = (
             readout_by_mode["scanner"].colorchecker_mean_chroma_ratio
             - readout_by_mode["lightbox"].colorchecker_mean_chroma_ratio
@@ -417,7 +419,7 @@ def _add_shared_options(
             type=_parse_push_stops,
             default=0.0,
             help=(
-                f"E-6 First-Dev push/pull stops [{MIN_PUSH_STOPS:+.1f}, {MAX_PUSH_STOPS:+.1f}] "
+                f"Developer push/pull stops [{MIN_PUSH_STOPS:+.1f}, {MAX_PUSH_STOPS:+.1f}] "
                 "(default: 0.0)"
             ),
         )
@@ -500,7 +502,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=VALID_WB_MODES,
         default="as-shot",
         help=(
-            "RAW white balance: 'as-shot' (camera WB, default), 'daylight' (fixed 5500K slide "
+            "RAW white balance: 'as-shot' (camera WB, default), 'daylight' (fixed film "
             "emulsion balance preserving golden-hour/tungsten casts), or 'auto' (grey-world)"
         ),
     )

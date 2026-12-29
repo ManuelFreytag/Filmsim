@@ -24,12 +24,14 @@ Fine-grain emulsions pack vastly more crystals per square micron than classic sl
 
 | Stock | Datasheet RMS | Crystal density | Crystals / 35mm frame | Crystals / pixel | `exact` Stage 4 (26 MP) | `campbell` Stage 4 (26 MP) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `provia_100f` | 8 | `22.6 / µm²` | ~19.5B | ~750 | ~11.1 s | ~0.05 s |
-| `pro_400h` | 4 | `151.6 / µm²` | ~131B | ~5,028 | ~59.0 s | ~0.05 s |
+| `provia_100f` | 8 | `22.6 / µm²` | ~19.5B | ~750 | ~11.1 s | ~0.18 s |
+| `pro_400h` | 4 | `62.9 / µm²` | ~54.3B | ~2,090 | ~12–26 s (scene-dependent) | ~0.18 s |
 
 Because `exact` literally evaluates every virtual crystal in every pixel, its runtime scales
-linearly with crystal density ($O(\rho_c)$). For future ultra-fine-grain stocks (or live UI
-sliders), that stops being practical.
+linearly with crystal density ($O(\rho_c)$) and active developed crystal fraction (on bright or
+overexposed C-41 daylight frames, most of `pro_400h`'s ~54.3B crystals develop, whereas low-key
+scenes cull unexposed crystals early). For future ultra-fine-grain stocks or live UI sliders,
+that linear scaling stops being practical.
 
 `campbell` breaks the linear scaling completely: whether a film YAML specifies `20`, `150`, or
 `100,000` crystals/µm², Stage 4 performs **one** table lookup and **one** random draw per pixel
@@ -68,11 +70,11 @@ When thousands of tiny crystals fall inside a single pixel, their summed optical
 | Property | `exact` (default) | `campbell` |
 | :--- | :--- | :--- |
 | **Scaling with crystal count** | Linear $O(\rho_c)$ | Constant $O(1)$ |
-| **26 MP Stage 4 (`pro_400h`)** | ~59 s | **~0.05 s** (~1,200× faster) |
+| **26 MP Stage 4 (`pro_400h`)** | ~12–26 s (scene-dependent) | **~0.18 s** (`~2.4 s` total develop) |
 | **Mean H&D density** | Reference | Matches within `< 0.005 OD` (`pro_400h`) |
 | **Macro-aperture RMS (`~23–48 µm`)** | Reference | Matches within ~4% (`0.91–1.01×` on `pro_400h`) |
-| **Cross-pixel grain overlap** | Real (dye clouds cross pixel edges) | None (pixels are statistically independent) |
-| **100%-zoom single-pixel feel** | Slightly softened by sub-pixel splat blur (`sigma_sub`) | ~5–10% crisper (no sub-pixel smoothing) |
+| **Cross-pixel grain overlap** | Real (dye clouds cross pixel edges) | Unit-sum `3×3` dye-cloud overlap stencil |
+| **100%-zoom single-pixel feel** | Real overlapping dye clouds | Closely matched via `3×3` overlap stencil |
 | **`--samples` effect** | Controls sub-pixel ray count | Ignored (uses exact analytical pixel area) |
 | **Microscope (`--microscope`)** | Supported (individual clouds) | Always overridden to `exact` |
 | **Benchmarks (`filmsim benchmark`)** | Always used | Not used |
@@ -97,10 +99,9 @@ When thousands of tiny crystals fall inside a single pixel, their summed optical
 - **Sub-micron crops or heavily upscaled/zoomed renders** where `pixel_pitch_um` approaches the
   dye-cloud size (`sigma_dye`), because real dye clouds span multiple neighboring pixels.
 - **Very high-density E-6 slide shadows** (e.g., `velvia_100` at `645` pitch near $D_{\max} \approx 3.46$):
-  averaging transmittance $10^{-D}$ over a high-variance per-pixel log-normal draw introduces a
-  small Jensen offset ($\approx \tfrac{1}{2}\ln(10)\,\sigma_D^2 \approx 0.03\text{ OD}$). Use
-  `exact` when you want zero-compromise E-6 shadow density accuracy (and Provia/Velvia are already
-  ~11–14 s on 26 MP with `exact`).
+  `crystals_campbell.metal` applies `mu_arith` Beer-Lambert transmittance-mean matching to cancel
+  the Jensen offset, but `exact` remains the gold standard for zero-compromise E-6 shadow density
+  accuracy (and Provia/Velvia are already ~11–15 s on 26 MP with `exact`).
 - **Extreme deep-shadow statistics** where fewer than a handful of crystals develop per pixel:
   log-normal is a smooth approximation of discrete Poisson jumps (visually invisible at
   `~0.0005 OD`, but not physically discrete).
