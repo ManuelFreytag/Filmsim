@@ -133,22 +133,24 @@ chemistry:
   push_contrast_slope: 0.55
   inter_image_matrix:
     # [from_R, from_G, from_B] inhibiting target row [R, G, B]
-    - [0.00, 0.50, 0.20]
-    - [0.35, 0.00, 0.45]
-    - [0.20, 0.65, 0.00]
-  cyan_4th_dir_weights: [2.60, 0.45, 0.00]
+    # Balanced portrait DIR coupling: G->R > G->B keeps foliage cool mint/emerald rather than
+    # yellow-olive, while R->B > R->G keeps skin tones clean neutral-peach without magenta shift.
+    - [0.00, 0.56, 0.18]
+    - [0.14, 0.00, 0.34]
+    - [0.32, 0.18, 0.00]
+  cyan_4th_dir_weights: [2.80, 0.20, 0.00]
 
 # Silver halide (AgBrI) Fine-Sigma tabular crystal architecture (ISO 10508 RMS = 4)
-# 3 speed sub-populations fitted to AF3-176E Section 17 Status M H&D curves.
+# 3 speed sub-populations (2-photon sulfur-gold sensitization) fitted to AF3-176E Status M H&D.
 crystals:
   cell_size_um: 1.04
-  photon_threshold: 4
+  photon_threshold: 2
   dye_cloud_sigma_multiplier: 1.75
-  midgray_density_target: 0.51
+  midgray_density_target: 0.53
   sublayers:
-    - { name: "slow",   weight: 0.4585, radius_factor: 0.9000, sensitivity_factor: 0.1367 }
-    - { name: "medium", weight: 0.3235, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
-    - { name: "fast",   weight: 0.2180, radius_factor: 1.1000, sensitivity_factor: 6.8813 }
+    - { name: "slow",   weight: 0.4600, radius_factor: 0.9000, sensitivity_factor: 0.1350 }
+    - { name: "medium", weight: 0.3300, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
+    - { name: "fast",   weight: 0.2100, radius_factor: 1.1000, sensitivity_factor: 10.2000 }
   layers:
     red:   { crystals_per_cell: 22, mean_radius_um: 0.175, lognormal_sigma: 0.18 }
     green: { crystals_per_cell: 25, mean_radius_um: 0.165, lognormal_sigma: 0.18 }
@@ -160,7 +162,7 @@ viewing:
   viewing_flare: 0.0020
 
 scanner:
-  gamma_expansion: 2.02
+  gamma_expansion: 2.00
   highlight_shoulder_od: 0.03
   shadow_toe_dmax: 3.15
 
