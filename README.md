@@ -29,7 +29,7 @@ Each frame goes through the same physical journey as real analog film (E-6 rever
 
 ## Included Film Stocks
 
-Currently includes three datasheet-calibrated **E-6 Color Reversal (slide)** emulsions and two **C-41 Color Negative** emulsions for direct comparison against **Fujifilm X-S20** in-camera Film Simulations.
+Currently includes three datasheet-calibrated **E-6 Color Reversal (slide)** emulsions and three **C-41 Color Negative** emulsions for direct comparison against **Fujifilm X-S20** in-camera Film Simulations.
 
 > **Practical Guide — [Film Stock Quirks & What to Expect](./docs/05-film-stock-quirks.md):** Plain-English breakdown of each stock's real-world behavior, modeling tradeoffs (RAW highlight clipping, `arctic2026` vs. `athanor`, EXIF-scaled night halation, C-41 cross-processing), and which CLI flags steer each look.
 
@@ -47,6 +47,9 @@ Your go-to for soft, airy, effortless color with ultra-fine grain, gentle contra
 
 ### `eterna_500t` — Fujicolor ETERNA 500T (`8573`, C-41 Cross-Process, ISO 500, RMS 4)
 A cinematic, movie-still look with fine grain, velvety muted saturation, flattering warm-peachy skin tones, and subtle cool-teal shadows paired with warm-amber highlights. Because it models motion-picture film shot without its anti-halation backing, bare lightbulbs, neon signs, car taillights, and bright window reflections bloom with a signature red-orange glow. It really shines on **neon-lit night streets, rain-slicked cityscapes, diners, and late-night transit**—use `--wb daylight` for moody cool-blue ambience and glowing warm streetlamps—as well as **intimate cafés, warm tungsten interiors, and overcast blue-hour portraits**, where `--wb as-shot` (optionally `--ev +1.0 --scan-ev -1.0`) gives you balanced, filmic tones straight out of the scan.
+
+### `superia_400` — Fujicolor Superia X-TRA 400 (`CH`, C-41, ISO 400, RMS 4)
+Your everyday creative travel negative—tuned in the snappy **Fujifilm Frontier** lab-scan tradition with noticeably firmer contrast, deeper blacks, crisper sharpness, and richer color separation than airy `pro_400h` while keeping forgiving C-41 highlight latitude for harsh midday sun. Anchored to Fujifilm's 4th cyan-sensitive color layer, it renders punchy scarlet-orange reds, cool emerald-pine foliage, subtle cool cyan-slate shadows, clean neutral whites, and glowing warm peach skin tones with tactile 35mm ISO 400 grain. It shines on **sunlit streets, colorful markets, architecture, coastal towns, and candid travel portraits**; try `--ev +1.0 --scan-ev -1.0` (rating it at ISO 200) for more open shadows and silky midday highlights, or `--wb daylight` at golden hour to keep warm evening light intact.
 
 ## Install & Upgrade
 
@@ -159,13 +162,17 @@ uv run filmsim develop samples/DSCF0001.RAF --stock pro_400h --grain-engine camp
 uv run filmsim develop samples/night_street.RAF --stock eterna_500t --wb daylight
 uv run filmsim develop samples/portrait.RAF --stock eterna_500t --wb as-shot --ev +1.0 --scan-ev -1.0
 uv run filmsim develop samples/night_street.RAF --stock eterna_500t --specular-halation 1.0
+
+# 12. Everyday creative travel Superia X-TRA 400 (or rated at ISO 200 with +1 EV / -1 scan-ev)
+uv run filmsim develop samples/street.RAF --stock superia_400
+uv run filmsim develop samples/portrait.RAF --stock superia_400 --ev +1.0 --scan-ev -1.0
 ```
 
 ### `filmsim develop` Options
 
 | Flag | Default | What it does for your photo |
 | :--- | :--- | :--- |
-| `--stock` | `provia_100f` | Stock to develop (`provia_100f`, `velvia_50`, `velvia_100`, `pro_400h`, `eterna_500t`, comma-separated list, or `all`). |
+| `--stock` | `provia_100f` | Stock to develop (`provia_100f`, `velvia_50`, `velvia_100`, `pro_400h`, `eterna_500t`, `superia_400`, comma-separated list, or `all`). |
 | `--format` | `35mm` | Physical film gate size (`apsc`, `35mm`, `645`). Larger formats shrink crystal/grain size relative to the frame and increase perceived micro-detail. |
 | `--ev` | `0.0` | Exposure compensation in stops (e.g., `-0.3`, `+0.5`, `+2.0`). Essential on slide film to protect highlights or on C-41 to overexpose for open shadows. |
 | `--scan-ev` | `0.0` | C-41 virtual scanner printer-light density offset in stops (`-4.0` to `+4.0`). Pair `--ev +2.0 --scan-ev -2.0` to shift the negative up its H&D curve while restoring midtone brightness. Also supported on `filmsim benchmark` and `filmsim test-target`. |

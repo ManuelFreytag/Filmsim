@@ -491,7 +491,7 @@ def build_parser() -> argparse.ArgumentParser:
         stock_default="provia_100f",
         stock_help=(
             "Stock key ('provia_100f', 'velvia_50', 'velvia_100', 'pro_400h', 'eterna_500t', "
-            "comma-separated, or 'all')"
+            "'superia_400', comma-separated, or 'all')"
         ),
         include_samples=True,
         include_chemistry=True,

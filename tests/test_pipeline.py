@@ -1123,6 +1123,7 @@ def test_bundled_resources_resolve_outside_repo_cwd(
     assert (stocks_dir / "velvia_50.yaml").is_file()
     assert (stocks_dir / "pro_400h.yaml").is_file()
     assert (stocks_dir / "eterna_500t.yaml").is_file()
+    assert (stocks_dir / "superia_400.yaml").is_file()
     assert (bench_dir / "reference_specs.yaml").is_file()
     assert stocks_dir != tmp_path / "stocks"
     assert bench_dir != tmp_path / "benchmark"

@@ -71,6 +71,7 @@ def test_reference_specs_yaml_and_circular_aperture_invariants() -> None:
     assert "velvia_50" in specs.datasheets
     assert "pro_400h" in specs.datasheets
     assert "eterna_500t" in specs.datasheets
+    assert "superia_400" in specs.datasheets
     assert len(specs.cross_stock_gates) >= 12
     assert len(specs.colorchecker_24_names) == 24
     assert len(specs.saturated_primary_probes) == 6
@@ -619,11 +620,19 @@ def test_benchmark_cli_writes_json_markdown_and_svg_plots(tmp_path: Path) -> Non
     assert payload["agitation"] == "rotary"
     assert payload["readout_mode"] == "scanner"
     stock_keys = [s["stock_key"] for s in payload["stocks"]]
-    assert stock_keys == ["eterna_500t", "pro_400h", "provia_100f", "velvia_100", "velvia_50"]
+    assert stock_keys == [
+        "eterna_500t",
+        "pro_400h",
+        "provia_100f",
+        "superia_400",
+        "velvia_100",
+        "velvia_50",
+    ]
 
     md_text = md_path.read_text(encoding="utf-8")
     assert "Fujicolor ETERNA 500T" in md_text
     assert "Fujicolor Pro 400H" in md_text
+    assert "Fujicolor Superia X-TRA 400" in md_text
     assert "Fujichrome Provia 100F" in md_text
     assert "Fujichrome Velvia 100" in md_text
     assert "Fujichrome Velvia 50" in md_text
@@ -1822,6 +1831,66 @@ def test_eterna_500t_sensitometry_halation_3200k_and_midgray_gates() -> None:
 
     # C-41 Darkroom Matrix passes on eterna_500t
     dm = measure_darkroom_matrix("eterna_500t", fast=True, seed=12345)
+    dm_suite = BenchmarkSuiteReport(
+        generated_utc="2026-01-01T00:00:00Z",
+        seed=12345,
+        fast_mode=True,
+        stocks=(),
+        darkroom_matrix=(dm,),
+    )
+    dm_gates = evaluate_benchmark_gates(dm_suite)
+    assert dm_gates
+    assert all(g.status == "PASS" for g in dm_gates), [
+        (g.name, g.measured, g.target) for g in dm_gates if g.status != "PASS"
+    ]
+
+
+def test_superia_400_sensitometry_4th_layer_and_c41_gates() -> None:
+    """Verify Superia X-TRA 400 (AF3-151E) 4th-layer DIR, contrast/chroma, and C-41 gates."""
+    from src.benchmark import benchmark_stocks
+
+    superia_pipe = FilmPipeline.from_stock("superia_400")
+
+    assert superia_pipe.stock.is_negative
+    assert superia_pipe.stock.has_fourth_layer
+    assert superia_pipe.stock.taking_illuminant == "D55"
+    assert superia_pipe.stock.neutral_axis_mode == "midgray_anchored"
+
+    suite = benchmark_stocks(["provia_100f", "pro_400h", "superia_400"], fast=True, seed=12345)
+    failed = [(g.scope, g.name, g.measured, g.target) for g in suite.gates if g.status == "FAIL"]
+    assert not failed, f"Unexpected gate failures: {failed}"
+    assert any(
+        g.name == "Superia 400 Punchier Chroma > Pro 400H" and g.status == "PASS"
+        for g in suite.gates
+    )
+    assert any(
+        g.name == "Superia 400 Firmer Negative Contrast > Pro 400H" and g.status == "PASS"
+        for g in suite.gates
+    )
+
+    by_key = {report.stock_key: report for report in suite.stocks}
+    sup_rep = by_key["superia_400"]
+    pro_rep = by_key["pro_400h"]
+
+    assert sup_rep.hd.densitometry_mode == "status_m"
+    assert sup_rep.hd.exposure_latitude_stops >= 8.0
+    assert sup_rep.hd.datasheet_fit is not None
+    assert sup_rep.hd.datasheet_fit.overall_rms_od <= 0.11
+    assert sup_rep.hd.datasheet_fit.overall_max_abs_od <= 0.22
+    assert 2.5 <= sup_rep.granularity.rms_visual <= 5.5
+    assert 48.0 <= sup_rep.mtf.mtf_50_freq_cymm <= 68.0
+    assert sup_rep.colorimetry.fourth_layer_dir is not None
+    assert sup_rep.colorimetry.fourth_layer_dir.neutral_max_inh_abs < 1e-3
+    assert sup_rep.colorimetry.fourth_layer_dir.cyan_red_inh_delta >= 0.015
+    assert sup_rep.colorimetry.neutral_max_chroma_ab <= 6.0
+    assert (
+        sup_rep.colorimetry.colorchecker_mean_chroma_ratio
+        > pro_rep.colorimetry.colorchecker_mean_chroma_ratio + 0.08
+    )
+    assert sup_rep.hd.gamma_max > pro_rep.hd.gamma_max + 0.03
+
+    # C-41 Darkroom Matrix passes on superia_400
+    dm = measure_darkroom_matrix("superia_400", fast=True, seed=12345)
     dm_suite = BenchmarkSuiteReport(
         generated_utc="2026-01-01T00:00:00Z",
         seed=12345,

@@ -89,3 +89,12 @@ Manufacturer datasheets do **not** publish 2D developer diffusion distances, loc
   - *Note:* To a digital sensor, a clipped smartphone screen in a dark room looks just like a clipped LED—so it will also bloom red, just like on real CineStill 800T.
 - **Slight violet lean on deep navy fabrics in daylight:** ETERNA 500T's published red sensitivity extends unusually deep into far-red (`650–670 nm`). Paired with `3200K` balance and `--upsampler arctic2026`'s far-red reflectance tail, pure navy blues in daylight can occasionally lean slightly indigo/violet (testing `--upsampler athanor` cuts that far-red bias roughly in half). We keep the real `KB-501E` sensitivity curve intact rather than falsifying it.
 - **Velvety cinema sharpness:** Intentionally softer than `pro_400h` or `velvia_50` (`MTF50 ~40 cy/mm`), faithful to high-speed 35mm motion-picture negative.
+
+---
+
+### `superia_400` — Fujicolor Superia X-TRA 400 (`CH`, C-41, `AF3-151E`)
+**Punchy Frontier-style everyday travel negative with 4th-layer emerald/cyan separation.**
+- **Working 4th cyan-sensitive DIR layer:** Like `pro_400h`, `superia_400` models Fujifilm's 4th cyan-sensitive layer (`~520 nm` peak) from `AF3-151E`, paired with zero green-to-blue inhibition so foliage shifts decisively into cool emerald-pine and mint-cyan rather than muddy yellow-olive.
+- **Snappier Frontier contrast & cool shadows:** Superia's firmer native Status M gamma (`~0.58` mid-scale vs. `pro_400h`'s `0.45`), higher `MTF50` (`~58–61 cy/mm`), and Frontier-style scanner toe deliver noticeably deeper blacks, punchier scarlet/terracotta reds, and crisp micro-acutance while keeping smooth C-41 highlight roll-off (`~8.7` stops latitude, essentially zero highlight clipping). A subtle symmetric `R < G < B` shadow-tier tilt (matching `AF3-151E`'s slope order) imparts Superia's classic **cool cyan-slate shadow lean** while keeping 18% middle gray and bright whites cleanly neutral.
+- **Lighter reddish-amber orange mask:** Faithful to `AF3-151E` Section 9-4 & 17, its unexposed `D_min` (`~0.43` mean vs. `pro_400h`'s `0.60`) is noticeably lighter when viewed raw with `--readout lightbox`, and cleanly inverted in `--readout scanner`.
+- **Rating at ISO 200 (`--ev +1.0 --scan-ev -1.0`):** Just like shooting real Superia 400 a stop overexposed for travel portraits or high-contrast streets, `--ev +1.0 --scan-ev -1.0` lifts deep shadows and softens Frontier contrast while keeping warm peach skin and crisp color separation. Use `--wb daylight` at golden hour to preserve natural warm evening light.

@@ -1,0 +1,193 @@
+name: "Fujicolor Superia X-TRA 400"
+code: "CH"
+datasheet_ref: "Fujifilm AF3-151E"
+process: "C-41"
+iso: 400
+rms_granularity: 4
+description: >-
+  Daylight-balanced consumer ISO 400 C-41 color negative film incorporating
+  Fujifilm's 4th cyan-sensitive DIR color layer and Super Fine-Sigma tabular
+  grain (RMS 4). Delivers punchier contrast and richer color separation than
+  Pro 400H with vibrant warm reds/ambers, cool emerald-teal foliage separation,
+  crisp sharpness (MTF50 ~58 cy/mm), and forgiving everyday travel latitude.
+
+taking_illuminant: "D55"
+neutral_axis_mode: "midgray_anchored"
+
+# Spectral sensitivity curves (380-730 nm @ 10 nm, 36 bands)
+# Digitized directly from Fujifilm AF3-151E Section 18 (CN-16/C-41, Status M,
+# D_min + 1.0), including Fujifilm's 4th cyan-sensitive layer peaking around 520 nm.
+spectral_sensitivity:
+  wavelengths_nm: [
+    380, 390, 400, 410, 420, 430, 440, 450, 460,
+    470, 480, 490, 500, 510, 520, 530, 540, 550,
+    560, 570, 580, 590, 600, 610, 620, 630, 640,
+    650, 660, 670, 680, 690, 700, 710, 720, 730
+  ]
+  blue:
+    log10_sensitivity: [
+      0.777, 1.377, 1.977, 2.284, 2.375, 2.388, 2.390, 2.403, 2.469,
+      2.581, 2.493, 1.869, 1.009, 0.359, -0.291, -0.941, -1.591, -2.241,
+      -2.891, -3.541, -4.191, -4.841, -5.491, -6.141, -6.791, -7.441, -8.091,
+      -8.741, -9.391, -10.041, -10.691, -11.341, -11.991, -12.641, -13.291, -13.941
+    ]
+  green:
+    log10_sensitivity: [
+      -4.382, -3.832, -3.282, -2.732, -2.182, -1.632, -1.082, -0.532, 0.018,
+      0.568, 1.118, 1.496, 1.757, 1.907, 2.012, 2.191, 2.361, 2.476,
+      2.497, 2.322, 1.564, 0.914, 0.264, -0.386, -1.036, -1.686, -2.336,
+      -2.986, -3.636, -4.286, -4.936, -5.586, -6.236, -6.886, -7.536, -8.186
+    ]
+  red:
+    log10_sensitivity: [
+      -9.191, -8.641, -8.091, -7.541, -6.991, -6.441, -5.891, -5.341, -4.791,
+      -4.241, -3.691, -3.141, -2.591, -2.041, -1.491, -0.941, -0.391, 0.159,
+      0.709, 1.259, 1.685, 1.964, 2.129, 2.208, 2.230, 2.238, 2.179,
+      1.778, 1.247, 0.597, -0.053, -0.703, -1.353, -2.003, -2.653, -3.303
+    ]
+  cyan_4th:
+    log10_sensitivity: [
+      -4.502, -3.952, -3.402, -2.852, -2.302, -1.752, -1.202, -0.652, -0.102,
+      0.448, 0.998, 1.283, 1.470, 1.573, 1.582, 1.514, 1.362, 1.114,
+      0.464, -0.186, -0.836, -1.486, -2.136, -2.786, -3.436, -4.086, -4.736,
+      -5.386, -6.036, -6.686, -7.336, -7.986, -8.636, -9.286, -9.936, -10.586
+    ]
+
+# Spectral dye absorption profiles (380-730 nm @ 10 nm, 36 bands) after C-41/CN-16 CD-4
+# development, constrained to Fujifilm AF3-151E Section 20 spectral dye density curves
+# (RMS 0.015 OD vs. mid-scale neutral) with Status M D_min anchored to Section 17.
+spectral_dyes:
+  wavelengths_nm: [
+    380, 390, 400, 410, 420, 430, 440, 450, 460,
+    470, 480, 490, 500, 510, 520, 530, 540, 550,
+    560, 570, 580, 590, 600, 610, 620, 630, 640,
+    650, 660, 670, 680, 690, 700, 710, 720, 730
+  ]
+  d_min_spectrum: [
+    0.920, 0.858, 0.816, 0.766, 0.756, 0.770, 0.771, 0.746, 0.712,
+    0.670, 0.625, 0.579, 0.533, 0.496, 0.467, 0.442, 0.416, 0.391,
+    0.367, 0.333, 0.262, 0.194, 0.138, 0.120, 0.120, 0.123, 0.140,
+    0.162, 0.182, 0.192, 0.186, 0.176, 0.166, 0.154, 0.143, 0.131
+  ]
+  d_max_rgb:
+    red: 1.938
+    green: 2.472
+    blue: 2.852
+  yellow:
+    optical_density: [
+      0.108, 0.186, 0.303, 0.456, 0.633, 0.805, 0.938, 1.000, 0.965,
+      0.825, 0.624, 0.419, 0.252, 0.138, 0.071, 0.037, 0.023, 0.017,
+      0.016, 0.015, 0.015, 0.015, 0.015, 0.015, 0.015, 0.015, 0.015,
+      0.015, 0.015, 0.015, 0.015, 0.015, 0.015, 0.015, 0.015, 0.015
+    ]
+  magenta:
+    optical_density: [
+      0.116, 0.144, 0.173, 0.198, 0.218, 0.230, 0.234, 0.233, 0.234,
+      0.246, 0.280, 0.347, 0.453, 0.592, 0.746, 0.885, 0.978, 1.000,
+      0.912, 0.729, 0.510, 0.315, 0.173, 0.087, 0.044, 0.025, 0.018,
+      0.016, 0.015, 0.015, 0.015, 0.015, 0.015, 0.015, 0.015, 0.015
+    ]
+  cyan:
+    optical_density: [
+      0.178, 0.185, 0.192, 0.198, 0.203, 0.206, 0.209, 0.211, 0.211,
+      0.212, 0.212, 0.212, 0.213, 0.215, 0.220, 0.227, 0.240, 0.257,
+      0.280, 0.311, 0.349, 0.395, 0.448, 0.508, 0.574, 0.644, 0.715,
+      0.784, 0.848, 0.905, 0.950, 0.983, 1.000, 1.000, 0.981, 0.944
+    ]
+  colored_coupler_mask:
+    cyan_coupler:
+      peak_density: 0.18
+      optical_density: [
+        0.044, 0.065, 0.094, 0.132, 0.180, 0.240, 0.312, 0.395, 0.486,
+        0.583, 0.681, 0.775, 0.860, 0.930, 0.980, 1.000, 0.994, 0.922,
+        0.790, 0.628, 0.461, 0.314, 0.198, 0.116, 0.063, 0.032, 0.015,
+        0.006, 0.003, 0.001, 0.000, 0.000, 0.000, 0.000, 0.000, 0.000
+      ]
+    magenta_coupler:
+      peak_density: 0.22
+      optical_density: [
+        0.388, 0.513, 0.648, 0.778, 0.889, 0.967, 1.000, 0.984, 0.916,
+        0.805, 0.668, 0.524, 0.387, 0.270, 0.178, 0.111, 0.065, 0.036,
+        0.019, 0.009, 0.004, 0.002, 0.001, 0.000, 0.000, 0.000, 0.000,
+        0.000, 0.000, 0.000, 0.000, 0.000, 0.000, 0.000, 0.000, 0.000
+      ]
+
+# Intra-emulsion optical scattering (AF3-151E Section 14 stack order & Section 19 MTF50 ~58 cy/mm)
+optics:
+  mtf_sigma_um:
+    blue: 1.70
+    green: 2.45
+    cyan_4th: 3.02
+    red: 3.55
+  halation:
+    radius_um: [180.0, 115.0, 60.0, 140.0]
+    strength: [0.025, 0.008, 0.001, 0.012]
+
+# C-41 / CN-16 2D developer reaction-diffusion & 4-layer DIR inhibition
+chemistry:
+  diffusion_steps: 36
+  developer_diffusion_um: 80.0
+  exhaustion_strength: 0.52
+  agitation_rate: 0.35
+  push_contrast_slope: 0.55
+  inter_image_matrix:
+    # [from_R, from_G, from_B] inhibiting target row [R, G, B]
+    # Frontier-style consumer daylight DIR coupling: punchier color separation than Pro 400H
+    # with vibrant warm reds/ambers, cool cyan-emerald foliage via the 4th cyan layer + zero
+    # G->B inhibition, and crisp travel contrast.
+    - [0.00, 1.02, 0.04]
+    - [0.30, 0.00, 0.16]
+    - [0.40, 0.00, 0.00]
+  cyan_4th_dir_weights: [4.60, 0.00, 0.00]
+
+# Silver halide (AgBrI) Super Fine-Sigma tabular crystal architecture (AF3-151E RMS = 4)
+# Identical slow/medium tiers across R/G/B keep highlights clean neutral, while a subtle
+# symmetric R < G < B fast-tier tilt (matching AF3-151E's slope order) imparts Superia's
+# signature cool cyan-teal Frontier shadow tone anchored dead-neutral at 18% mid-gray.
+crystals:
+  cell_size_um: 1.04
+  photon_threshold: 2
+  dye_cloud_sigma_multiplier: 1.80
+  midgray_density_target_rgb: [0.5814, 0.6650, 0.6812]
+  sublayers_rgb:
+    red:
+      - { name: "slow",   weight: 0.5044, radius_factor: 0.9000, sensitivity_factor: 0.1407 }
+      - { name: "medium", weight: 0.3056, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
+      - { name: "fast",   weight: 0.1900, radius_factor: 1.1000, sensitivity_factor: 5.2500 }
+    green:
+      - { name: "slow",   weight: 0.5044, radius_factor: 0.9000, sensitivity_factor: 0.1407 }
+      - { name: "medium", weight: 0.3056, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
+      - { name: "fast",   weight: 0.1900, radius_factor: 1.1000, sensitivity_factor: 6.1000 }
+    blue:
+      - { name: "slow",   weight: 0.5044, radius_factor: 0.9000, sensitivity_factor: 0.1407 }
+      - { name: "medium", weight: 0.3056, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
+      - { name: "fast",   weight: 0.1900, radius_factor: 1.1000, sensitivity_factor: 6.9500 }
+  layers:
+    red:   { crystals_per_cell: 23, mean_radius_um: 0.175, lognormal_sigma: 0.16 }
+    green: { crystals_per_cell: 26, mean_radius_um: 0.165, lognormal_sigma: 0.16 }
+    blue:  { crystals_per_cell: 22, mean_radius_um: 0.185, lognormal_sigma: 0.16 }
+
+# Viewing table (raw orange negative under D55) & calibrated Frontier-style C-41 scanner
+viewing:
+  illuminant: "D55"
+  viewing_flare: 0.0020
+
+scanner:
+  gamma_expansion: 2.35
+  highlight_shoulder_od: 0.03
+  shadow_toe_dmax: 3.45
+
+# Digitized H&D characteristic curves from Fujifilm AF3-151E Section 17 (CN-16/C-41, Status M).
+# ISO 5800 speed point (D_min + 0.10) sits at log10 H = -2.81 across R/G/B; 18% middle gray at
+# midgray_log10_h = -1.855 (+0.96 log10 H above speed point, Status M Red ~0.73).
+characteristic_curves:
+  densitometry: "status_m"
+  source: "Fujifilm AF3-151E Section 17 (CN-16/C-41, Status M)"
+  midgray_log10_h: -1.855
+  log10_h: [
+    -3.60, -3.40, -3.20, -3.00, -2.80, -2.60, -2.40, -2.20, -2.00, -1.80,
+    -1.60, -1.40, -1.20, -1.00, -0.80, -0.60, -0.40, -0.20,  0.00,  0.20
+  ]
+  red:   [0.145, 0.153, 0.174, 0.207, 0.250, 0.308, 0.390, 0.498, 0.619, 0.743, 0.870, 1.000, 1.130, 1.260, 1.392, 1.522, 1.655, 1.787, 1.917, 2.050]
+  green: [0.416, 0.422, 0.437, 0.469, 0.527, 0.622, 0.746, 0.879, 1.017, 1.153, 1.291, 1.430, 1.565, 1.704, 1.842, 1.981, 2.119, 2.258, 2.396, 2.535]
+  blue:  [0.733, 0.739, 0.752, 0.778, 0.827, 0.916, 1.043, 1.182, 1.326, 1.470, 1.614, 1.763, 1.909, 2.056, 2.206, 2.350, 2.498, 2.647, 2.791, 2.938]
