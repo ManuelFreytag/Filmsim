@@ -398,9 +398,14 @@ def apply_c41_scanner_transfer(
     span_lo = float(lo_od - _D_MID_POS)
 
     u_base = max(gamma_exp * mid_bal, 0.25)
-    k_shadow = max((_ATANH_SHADOW_BASE_FRACTION * span_lo - u_base) / (u_base**9), 0.0)
-
     ev_shift = float(scan_ev) * _LOG10_2 * calibration.gamma_neg_midgray
+    # Anchor the 9th-order clear-base pin at `d_bal = 0` when scanning darker (`scan_ev < 0`)
+    # so overexposed + scan-pulled negatives keep genuinely open shadows above film-base fog,
+    # while positive `scan_ev` keeps the nominal `u_base` floor so lifting an underexposed scan
+    # naturally lifts base+fog.
+    u_base_eff = max(u_base, gamma_exp * (mid_bal - ev_shift))
+    k_shadow = max((_ATANH_SHADOW_BASE_FRACTION * span_lo - u_base_eff) / (u_base_eff**9), 0.0)
+
     x = gamma_exp * ((d_bal_mx - mid_bal) + ev_shift)
 
     d_pos_hi = hi_od + span_hi * (1.0 - mx.tanh(x / span_hi))

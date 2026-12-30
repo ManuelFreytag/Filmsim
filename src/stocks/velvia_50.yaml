@@ -99,9 +99,11 @@ chemistry:
   exhaustion_strength: 0.42            # Pronounced border micro-contrast (~109-110% MTF peak at 8-10 cy/mm)
   agitation_rate: 0.23
   inter_image_matrix:                  # Strong cross-layer inhibition calibrated for narrowband scan
-    - [0.00, 1.85, 0.50]
-    - [0.95, 0.00, 1.70]
-    - [0.45, 2.30, 0.00]
+    # Raised B->R / trimmed B->G softens violet sky cast while low R->B keeps skin natural and
+    # strong G->R / G->B preserves Velvia 50's emerald foliage and warm sunset punch.
+    - [0.00, 2.05, 0.75]
+    - [0.80, 0.00, 1.50]
+    - [0.25, 2.55, 0.00]
 
 # Tighter crystal sensitivity spread -> steeper emergent gamma & RMS=9 dye-cloud micro-contrast
 # Crystal packing calibrated against ISO 10508 diffuse RMS granularity (AF3-0221E2: RMS = 9).

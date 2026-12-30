@@ -116,10 +116,11 @@ optics:
     red: 5.40
   halation:
     radius_um: [70.0, 40.0, 28.0]
-    strength: [0.180, 0.012, 0.001]
+    strength: [0.100, 0.008, 0.001]
     # Recover sensor-clipped bulb radiance (>85% RAW ceiling) strictly in the red halation
-    # flux so digital night lamps bloom like unclipped incandescent filaments on remjet-off 500T.
-    specular_boost: 8.0
+    # flux so digital night lamps bloom like unclipped incandescent filaments on remjet-off 500T
+    # while unboosted daylight edges stay clean without salmon-pink stonework tinting.
+    specular_boost: 12.0
 
 # C-41 cross-processed 2D developer reaction-diffusion & DIR inter-image coupling
 chemistry:
@@ -142,20 +143,20 @@ crystals:
   cell_size_um: 1.04
   photon_threshold: 2
   dye_cloud_sigma_multiplier: 1.80
-  midgray_density_target_rgb: [0.5618, 0.6067, 0.6481]
+  midgray_density_target_rgb: [0.5692, 0.6067, 0.6317]
   sublayers_rgb:
     red:
-      - { name: "slow",   weight: 0.4714, radius_factor: 0.9000, sensitivity_factor: 0.1573 }
-      - { name: "medium", weight: 0.3628, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
-      - { name: "fast",   weight: 0.1658, radius_factor: 1.1000, sensitivity_factor: 5.0366 }
+      - { name: "slow",   weight: 0.4777, radius_factor: 0.9000, sensitivity_factor: 0.1502 }
+      - { name: "medium", weight: 0.3663, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
+      - { name: "fast",   weight: 0.1560, radius_factor: 1.1000, sensitivity_factor: 5.5486 }
     green:
       - { name: "slow",   weight: 0.4854, radius_factor: 0.9000, sensitivity_factor: 0.1415 }
       - { name: "medium", weight: 0.3705, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
       - { name: "fast",   weight: 0.1441, radius_factor: 1.1000, sensitivity_factor: 6.1744 }
     blue:
-      - { name: "slow",   weight: 0.4594, radius_factor: 0.9000, sensitivity_factor: 0.1340 }
-      - { name: "medium", weight: 0.3913, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
-      - { name: "fast",   weight: 0.1493, radius_factor: 1.1000, sensitivity_factor: 8.2907 }
+      - { name: "slow",   weight: 0.4711, radius_factor: 0.9000, sensitivity_factor: 0.1374 }
+      - { name: "medium", weight: 0.3819, radius_factor: 1.0000, sensitivity_factor: 1.0000 }
+      - { name: "fast",   weight: 0.1470, radius_factor: 1.1000, sensitivity_factor: 7.3384 }
   layers:
     red:   { crystals_per_cell: 23, mean_radius_um: 0.175, lognormal_sigma: 0.18 }
     green: { crystals_per_cell: 26, mean_radius_um: 0.165, lognormal_sigma: 0.18 }
@@ -167,7 +168,7 @@ viewing:
   viewing_flare: 0.0020
 
 scanner:
-  gamma_expansion: 2.02
+  gamma_expansion: 2.00
   highlight_shoulder_od: 0.03
   shadow_toe_dmax: 3.15
 
@@ -187,6 +188,6 @@ characteristic_curves:
     -3.40, -3.20, -3.00, -2.80, -2.60, -2.40, -2.20, -2.00, -1.80, -1.60, -1.40,
     -1.20, -1.00, -0.80, -0.60, -0.40, -0.20,  0.00,  0.20,  0.40,  0.60
   ]
-  red:   [0.260, 0.262, 0.270, 0.285, 0.315, 0.365, 0.440, 0.540, 0.665, 0.805, 0.955, 1.105, 1.250, 1.390, 1.525, 1.655, 1.775, 1.885, 1.980, 2.045, 2.080]
+  red:   [0.260, 0.263, 0.273, 0.292, 0.328, 0.382, 0.459, 0.559, 0.681, 0.816, 0.959, 1.102, 1.242, 1.377, 1.507, 1.633, 1.751, 1.859, 1.954, 2.028, 2.080]
   green: [0.585, 0.590, 0.602, 0.628, 0.672, 0.735, 0.818, 0.922, 1.045, 1.180, 1.320, 1.460, 1.600, 1.735, 1.865, 1.990, 2.110, 2.220, 2.320, 2.410, 2.485]
-  blue:  [0.755, 0.764, 0.784, 0.818, 0.870, 0.940, 1.030, 1.135, 1.255, 1.385, 1.520, 1.655, 1.785, 1.915, 2.040, 2.160, 2.275, 2.380, 2.475, 2.560, 2.630]
+  blue:  [0.755, 0.762, 0.778, 0.809, 0.857, 0.923, 1.010, 1.114, 1.234, 1.366, 1.502, 1.639, 1.772, 1.904, 2.030, 2.152, 2.268, 2.375, 2.471, 2.558, 2.630]

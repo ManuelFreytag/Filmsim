@@ -133,12 +133,13 @@ chemistry:
   push_contrast_slope: 0.55
   inter_image_matrix:
     # [from_R, from_G, from_B] inhibiting target row [R, G, B]
-    # Balanced portrait DIR coupling: G->R > G->B keeps foliage cool mint/emerald rather than
-    # yellow-olive, while R->B > R->G keeps skin tones clean neutral-peach without magenta shift.
-    - [0.00, 0.56, 0.18]
-    - [0.14, 0.00, 0.34]
-    - [0.32, 0.18, 0.00]
-  cyan_4th_dir_weights: [2.80, 0.20, 0.00]
+    # Portrait DIR coupling: strong G->R with zero G->B pairs with the 4th cyan layer so
+    # foliage shifts cleanly toward calm Fujicolor mint-emerald while R->B > R->G keeps skin
+    # tones clean neutral-peach without magenta shift or oversaturation.
+    - [0.00, 1.80, 0.18]
+    - [0.14, 0.00, 0.25]
+    - [0.35, 0.00, 0.00]
+  cyan_4th_dir_weights: [7.00, 0.00, 0.00]
 
 # Silver halide (AgBrI) Fine-Sigma tabular crystal architecture (ISO 10508 RMS = 4)
 # 3 speed sub-populations (2-photon sulfur-gold sensitization) fitted to AF3-176E Status M H&D.

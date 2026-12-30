@@ -79,13 +79,13 @@ Manufacturer datasheets do **not** publish 2D developer diffusion distances, loc
 - **Automatic EXIF-scaled CineStill halation (`--specular-halation`):**
   - Because digital RAWs clip bright bulbs early (see Quirk #1), `eterna_500t` automatically recovers extra **red-only halation flux** above 85% of the camera's clipping ceiling, keeping green and blue edges razor-sharp so white cores snap cleanly into crimson.
   - To avoid turning blown daylight overcast skies neon-pink (even when scattered through tree branches), the boost scales automatically from your photo's capture-time **EXIF brightness** (aperture, shutter, ISO, and Fuji DR mode):
-    - **Deep night (`EV_clip ≤ 8.5`):** Full `8.0×` CineStill crimson glow around streetlamps, neon, and stage spotlights.
+    - **Deep night (`EV_clip ≤ 7.9`):** Full `12.0×` CineStill crimson glow around streetlamps, neon, and stage spotlights.
     - **Dim tungsten interiors (`EV_clip ≈ 9–10.5`):** Moderate `~2–4×` warm glow around bare bulbs.
     - **Shaded forest with blown `DR100` overcast sky (`EV_clip ≈ 11`):** Automatically dials down to `~1.3×` so canopy silhouettes stay natural.
     - **Bright daylight (`EV_clip ≥ 11.5`):** `1.0×` (off—white walls and clouds stay clean).
-  - The active multiplier is printed right in the CLI log (e.g. `spec_hal=8.0x`), and you can always override it manually:
+  - The active multiplier is printed right in the CLI log (e.g. `spec_hal=12.0x`), and you can always override it manually:
     - `--specular-halation 1.0` — turns recovery off completely (pure unboosted RAW).
-    - `--specular-halation 8.0` — forces full night-style crimson glow regardless of EXIF brightness.
+    - `--specular-halation 12.0` — forces full night-style crimson glow regardless of EXIF brightness.
   - *Note:* To a digital sensor, a clipped smartphone screen in a dark room looks just like a clipped LED—so it will also bloom red, just like on real CineStill 800T.
 - **Slight violet lean on deep navy fabrics in daylight:** ETERNA 500T's published red sensitivity extends unusually deep into far-red (`650–670 nm`). Paired with `3200K` balance and `--upsampler arctic2026`'s far-red reflectance tail, pure navy blues in daylight can occasionally lean slightly indigo/violet (testing `--upsampler athanor` cuts that far-red bias roughly in half). We keep the real `KB-501E` sensitivity curve intact rather than falsifying it.
 - **Velvety cinema sharpness:** Intentionally softer than `pro_400h` or `velvia_50` (`MTF50 ~40 cy/mm`), faithful to high-speed 35mm motion-picture negative.

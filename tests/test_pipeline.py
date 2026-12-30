@@ -1200,13 +1200,13 @@ def test_red_specular_halation_recovery_invariants() -> None:
 
     eterna = load_stock("eterna_500t")
     pro = load_stock("pro_400h")
-    assert eterna.optics.specular_halation_boost == pytest.approx(8.0)
+    assert eterna.optics.specular_halation_boost == pytest.approx(12.0)
     assert pro.optics.specular_halation_boost == pytest.approx(1.0)
 
     # Radiometric EV_clip scaling law: clamp(2^(11.5 - EV_clip), 1.0, max_boost)
     assert resolve_specular_halation_boost(
         eterna.optics, sensor_clip_ceiling=3.0, scene_clip_ev100=5.0
-    ) == pytest.approx(8.0)
+    ) == pytest.approx(12.0)
     assert resolve_specular_halation_boost(
         eterna.optics, sensor_clip_ceiling=3.0, scene_clip_ev100=10.4
     ) == pytest.approx(2.0 ** (11.5 - 10.4))
@@ -1297,7 +1297,7 @@ def test_red_specular_halation_recovery_invariants() -> None:
             eterna.optics,
             sensor_clip_ceiling=loaded.sensor_clip_ceiling,
             scene_clip_ev100=loaded.scene_clip_ev100,
-        ) == pytest.approx(8.0)
+        ) == pytest.approx(12.0)
 
     forest_raf = Path("samples/DSCF4105.RAF")
     if forest_raf.is_file():

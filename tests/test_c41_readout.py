@@ -217,22 +217,40 @@ def test_c41_saturated_primary_zero_clipping_hue_twist() -> None:
 
 
 def test_c41_smooth_toe_overexposure_pullback_never_crushes_shadows() -> None:
-    """Overexposing +2 EV with --scan-ev -2 preserves open shadows without zero-clipping."""
+    """Overexposing +1/+2 EV with matching --scan-ev pull opens shadows without crushing."""
     pipe = FilmPipeline.from_stock("pro_400h")
     evs = np.linspace(-5.0, 4.0, 64, dtype=np.float32)
     wedge_vals = (0.18 * np.power(2.0, evs))[None, :, None]
     wedge_0ev = np.broadcast_to(wedge_vals, (16, 64, 3)).copy()
+    wedge_p1ev = wedge_0ev * 2.0
     wedge_p2ev = wedge_0ev * 4.0
 
     cfg_nom = DevelopConfig(samples_per_pixel=8, grain_engine="campbell", scan_ev=0.0)
-    cfg_pull = DevelopConfig(samples_per_pixel=8, grain_engine="campbell", scan_ev=-2.0)
+    cfg_pull1 = DevelopConfig(samples_per_pixel=8, grain_engine="campbell", scan_ev=-1.0)
+    cfg_pull2 = DevelopConfig(samples_per_pixel=8, grain_engine="campbell", scan_ev=-2.0)
     res_0ev = pipe.develop(wedge_0ev, cfg_nom)
-    res_pull = pipe.develop(wedge_p2ev, cfg_pull)
+    res_pull1 = pipe.develop(wedge_p1ev, cfg_pull1)
+    res_pull2 = pipe.develop(wedge_p2ev, cfg_pull2)
 
     crushed_0ev = float(np.mean(res_0ev.srgb_encoded <= 0.005))
-    crushed_pull = float(np.mean(res_pull.srgb_encoded <= 0.005))
+    crushed_pull = float(np.mean(res_pull2.srgb_encoded <= 0.005))
     assert crushed_0ev == 0.0
     assert crushed_pull <= crushed_0ev
+
+    # Regression guard: pulling --scan-ev -1/-2 on overexposed C-41 negatives must lift deep
+    # shadows (-4 EV, -3 EV) out of the film-base toe rather than crushing them below 0 EV.
+    for target_ev in (-4.0, -3.0):
+        idx = int(np.argmin(np.abs(evs - target_ev)))
+        luma_0 = float(np.mean(res_0ev.srgb_encoded[:, idx, :]))
+        luma_p1 = float(np.mean(res_pull1.srgb_encoded[:, idx, :]))
+        luma_p2 = float(np.mean(res_pull2.srgb_encoded[:, idx, :]))
+        assert luma_p1 > luma_0 + 0.01, (
+            f"+1EV/-1scan should open shadows at {target_ev:+.0f} EV: {luma_p1:.4f} vs {luma_0:.4f}"
+        )
+        assert luma_p2 > luma_p1, (
+            f"+2EV/-2scan should open shadows further at {target_ev:+.0f} EV: "
+            f"{luma_p2:.4f} vs {luma_p1:.4f}"
+        )
 
     # Clear-base scan_ev=0 black floor sits at deep, non-milky sRGB (~0.010) without clipping
     tables = pipe.get_readout_tables("scanner")
