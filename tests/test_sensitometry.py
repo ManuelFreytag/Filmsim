@@ -409,6 +409,8 @@ def test_colorimetry_audit_neutral_axis_and_velvia_chroma() -> None:
     assert v_sectors["skin_tones"].mean_chroma_ratio < 1.58
     assert v_sectors["foliage"].mean_chroma_ratio > p_sectors["foliage"].mean_chroma_ratio + 0.04
     assert v_sectors["blue_sky"].mean_chroma_ratio > p_sectors["blue_sky"].mean_chroma_ratio + 0.08
+    # Guard against B->G over-inhibition shifting bright blue skies violet (+15.3 deg before tuning)
+    assert v_sectors["blue_sky"].mean_hue_shift_deg <= 14.5
     assert (
         v_sectors["warm_reds_oranges"].mean_chroma_ratio
         > p_sectors["warm_reds_oranges"].mean_chroma_ratio + 0.08
@@ -1481,7 +1483,8 @@ def test_velvia_100_sensitometry_granularity_mtf_and_character() -> None:
     # Asymmetric R->G IIE prevents warm-orange drift on reds and skin while trimming hue error
     assert v100_col.colorchecker_mean_abs_hue_shift_deg < 7.8
     sectors = {s.sector: s for s in v100_col.sector_audits}
-    assert -3.0 <= sectors["skin_tones"].mean_hue_shift_deg <= 1.5
+    # Guard against R->G over-inhibition pushing skin tones magenta-sunburned (-1.2 deg pre-tuning)
+    assert -0.2 <= sectors["skin_tones"].mean_hue_shift_deg <= 1.5
     assert sectors["warm_reds_oranges"].mean_hue_shift_deg < 8.2
 
 
@@ -1607,10 +1610,11 @@ def test_pro_400h_sensitometry_granularity_mtf_dir_and_latitude() -> None:
     assert c_col.planckian_sweep.is_b_star_monotonic_lut is True
     assert c_col.fourth_layer_dir is not None
     assert c_col.fourth_layer_dir.neutral_max_inh_abs < 1e-3
-    assert c_col.fourth_layer_dir.cyan_red_inh_delta >= 0.015
+    # Keep 4th cyan DIR coupling potent enough to shift foliage toward cool Fujicolor mint-emerald
+    assert c_col.fourth_layer_dir.cyan_red_inh_delta >= 0.15
     c_sectors = {s.sector: s for s in c_col.sector_audits}
     assert c_sectors["skin_tones"].mean_chroma_ratio < 1.25
-    assert c_sectors["foliage"].mean_hue_shift_deg > -2.5
+    assert c_sectors["foliage"].mean_hue_shift_deg > 0.0
 
     # C-41 Darkroom Matrix: push/pull, agitation, orange lightbox, and --scan-ev
     dm = measure_darkroom_matrix("pro_400h", fast=True, seed=12345)
@@ -1796,6 +1800,12 @@ def test_eterna_500t_sensitometry_halation_3200k_and_midgray_gates() -> None:
         - pro_rep.halation.halo_density_lift_cmy_30_100[0]
         >= 0.015
     )
+    # Guard unboosted daylight base halation (prevents salmon-pink sunlit stone) & shadow crossover
+    radii_et = np.asarray(et_rep.halation.radii_um, dtype=np.float64)
+    profile_red_et = np.asarray(et_rep.halation.optical_excess_rgb_profile, dtype=np.float64)[:, 0]
+    far_red_et = float(np.mean(profile_red_et[(radii_et >= 150.0) & (radii_et <= 300.0)]))
+    assert far_red_et <= 0.008
+    assert et_rep.colorimetry.neutral_max_chroma_ab <= 6.5
 
     # --wb daylight cools 3200K tungsten stock (B > G > R) while --wb as-shot stays neutral
     gray = np.full((16, 16, 3), 0.18, dtype=np.float32)
